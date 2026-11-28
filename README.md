@@ -20,13 +20,22 @@ Preview builds are on the [Releases](https://github.com/izrikmizrik/Magnetite/re
 
 | Platform | File | How to install |
 | --- | --- | --- |
+| Windows (x86_64) | `Magnetite-<version>-windows-x86_64.zip` | Unzip and run `magnetite.exe` (includes `horizon-client.exe`, `horizon-ctl.exe` for CLI/MCP, and `horizon-wasm-std.wasm`). macOS and Linux build from source. |
 | Android 9+ (arm64) | `Magnetite-<version>-android-arm64.apk` | Allow installs from unknown sources and open the file. Later builds install over it. |
 | iOS 16+ | `Magnetite-<version>-ios-unsigned.ipa` | SideStore, AltStore or TrollStore. The launcher shows when the signature expires. |
-| PC | coming in the next releases | |
 
 Sign in with Microsoft (a code you type on any device), Ely.by, or play offline. On the first start the game
 downloads its own files (about 530 MB); nothing else needs installing. Early versions may crash: the launcher's
 "Share the log" sends the game's log.
+
+## Project status
+
+All three platforms build and run from the same `main` core:
+
+- **Platforms & releases:** Windows x86_64 (`magnetite.exe` unified launcher + game, `horizon-client.exe`, and `horizon-ctl.exe` with MCP), Android 9+ (`arm64` APK, Vulkan-first with automatic OpenGL ES fallback), and iOS 16+ (`arm64` IPA with dedicated guest stack and landscape window handling). Release artifacts are built automatically by the `pc-windows`, `android-apk`, and `ios-ipa` workflows.
+- **Graphics & performance:** half-precision (`f16`) anti-aliasing (FXAA, TAA, sharpening, MSAA resolve), SMAA presets, Qualcomm SGSR 1 and SGSR 2 (with Native mode), Arm ASR temporal upscaling (with Native mode), mobile TBDR optimizations (Frame Generation disabled on phones, MSAA `Clear` load ops, cached bind groups), plus LOD, networking, simulation, and storage optimizations.
+- **Modding:** Content, WebAssembly (`horizon-wasm-std.wasm` bundled on PC, Android, and iOS), Lua (LuaJIT on PC/Android, interpreted on iOS), native Rust on PC, cross-platform microphone hook, and Magnetite's mod platform.
+- **AI agent control & command building (PC MCP):** `horizon-ctl mcp` (also exposed as `game_*` by the launcher) supports Creative (unlimited placement & terraforming) and Survival (inventory-checked & consumed) command building (`build`), `#`-commented JSON build scripts in `builds/` with full pre-flight validation (`build_script`, `build_scripts`), named reusable blueprints with rotation/mirror/material remap/ground adaptation (`blueprint_save`, `blueprint_place`, `blueprint_list`, `blueprint_delete`), multi-step `build_undo`, terrain/block inspection (`terrain_map`, `search_blocks`), and detached freecam screenshots (`photo`) in both local and server worlds ([agent-control.md](docs/agent-control.md), [horizon-ctl-commands.md](docs/horizon-ctl-commands.md)).
 
 ## The launcher
 
@@ -102,9 +111,11 @@ until `/reload` (limits in `config/horizon-lua.json`). The whole API is in the g
 ## Building
 
 The workspace builds as Horizon's does ([build guide](docs/native-client.md#run-from-a-checkout)); the phones'
-packaging is in `packaging/android` and `packaging/ios`, and the `android-apk` and `ios-ipa` workflows build the
-APK and IPA (for a `v*` tag, onto its release). On Windows, LuaJIT builds with `msvcbuild.bat`, so run Cargo from a
-Visual Studio developer prompt.
+packaging is in `packaging/android` and `packaging/ios`, and the `pc-windows`, `android-apk`, and `ios-ipa` workflows
+build the Windows zip, APK, and IPA (for a `v*` tag, onto its release). On PC, release binaries build with
+`cargo build --locked --release -p horizon-game --bin magnetite --bin horizon-client` and
+`cargo build --locked --release -p horizon-client-lib --features agent-control --bin horizon-ctl`. On Windows, LuaJIT
+builds with `msvcbuild.bat`, so run Cargo from a Visual Studio developer prompt.
 
 NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
