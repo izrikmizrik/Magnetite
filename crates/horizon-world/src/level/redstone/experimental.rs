@@ -39,9 +39,10 @@ impl Evaluator {
         }
     }
     fn power<L: LevelAccess + ?Sized>(&self, sim: &Sim<'_, L>, pos: BlockPos) -> i32 {
-        self.indices
-            .get(&pos)
-            .map_or_else(|| sim.wire_power_of(sim.state(pos)), |&i| self.wires[i].power)
+        self.indices.get(&pos).map_or_else(
+            || sim.wire_power_of(sim.state(pos)),
+            |&i| self.wires[i].power,
+        )
     }
     fn incoming<L: LevelAccess + ?Sized>(&self, sim: &Sim<'_, L>, pos: BlockPos) -> i32 {
         let mut signal = 0;

@@ -1281,11 +1281,7 @@ impl PostEffects {
         if self.blit.is_none() {
             let pass = Pass::new(device, "vs_quad", "fs_blit", [(0, false); 2], 0);
             queue.write_buffer(&pass.vs_block, 0, &[0; BLOCK_BYTES]);
-            queue.write_buffer(
-                &pass.fs_block,
-                0,
-                bytemuck::cast_slice(&[1.0f32; 32]),
-            );
+            queue.write_buffer(&pass.fs_block, 0, bytemuck::cast_slice(&[1.0f32; 32]));
             self.blit = Some(pass);
         }
         let copy_size = wgpu::Extent3d {

@@ -64,8 +64,10 @@ impl DiskCache {
     }
 
     fn contains(&self, x: i32, z: i32) -> bool {
-        self.with_region(x, z, false, |region| Some(region.index.contains_key(&(x, z))))
-            .unwrap_or(false)
+        self.with_region(x, z, false, |region| {
+            Some(region.index.contains_key(&(x, z)))
+        })
+        .unwrap_or(false)
     }
 
     /// Writes a chunk not cached yet. One already cached stays as it is: the

@@ -600,13 +600,7 @@ impl Interpolation {
         }
         let params = || whole(&self.params);
         let sampler = || wgpu::BindingResource::Sampler(&self.sampler);
-        let colors = || {
-            [
-                (3, view(inputs.color)),
-                (4, view(previous)),
-                (1, sampler()),
-            ]
-        };
+        let colors = || [(3, view(inputs.color)), (4, view(previous)), (1, sampler())];
         if self
             .external
             .prepare
@@ -625,7 +619,8 @@ impl Interpolation {
                     (9, whole(&r.rec_prev_depth)),
                 ],
             );
-            self.external.prepare = Some((inputs.depth.clone(), inputs.object_motion.clone(), group));
+            self.external.prepare =
+                Some((inputs.depth.clone(), inputs.object_motion.clone(), group));
         }
         if self
             .external
@@ -675,7 +670,8 @@ impl Interpolation {
             ];
             entries.extend(colors());
             let group = bind(device, &p.optical_flow_vector_field, &entries);
-            self.external.flow_field = Some((inputs.color.clone(), inputs.flow_vectors.clone(), group));
+            self.external.flow_field =
+                Some((inputs.color.clone(), inputs.flow_vectors.clone(), group));
         }
         let game_mv = || {
             [
@@ -723,7 +719,11 @@ impl Interpolation {
         run(&p.prepare, prepare, (rx, ry));
         run(&p.setup, setup, (1, 1));
         if !reset {
-            run(&p.reconstruct_previous_depth, &r.reconstruct_group, (rx, ry));
+            run(
+                &p.reconstruct_previous_depth,
+                &r.reconstruct_group,
+                (rx, ry),
+            );
             run(&p.game_motion_vector_field, game_field, (rx, ry));
             for (i, (group, size)) in r
                 .game_pyramid_groups

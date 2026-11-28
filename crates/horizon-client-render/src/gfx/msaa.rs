@@ -533,7 +533,10 @@ impl Passes {
     ) {
         let t = self.targets.as_ref().expect("MSAA targets fitted");
         let colors = [
-            Some(attachment(color, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))),
+            Some(attachment(
+                color,
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            )),
             surface.map(|v| attachment(v, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))),
         ];
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

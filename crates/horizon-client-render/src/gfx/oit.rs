@@ -711,11 +711,7 @@ impl Oit {
         let terrain_depth = water_mask.map_or(depth, |(_, d)| &d.view);
         let [c0, c1] = &t.views.coefficients;
         let culled = &t.views.culled;
-        for stage in [
-            Stage::DepthBounds,
-            Stage::Transmittance,
-            Stage::Accumulate,
-        ] {
+        for stage in [Stage::DepthBounds, Stage::Transmittance, Stage::Accumulate] {
             let (label, group, first_len, first, then_len, then) = match stage {
                 Stage::DepthBounds => (
                     "OIT depth bounds",
