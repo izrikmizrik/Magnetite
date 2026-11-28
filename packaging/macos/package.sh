@@ -34,7 +34,11 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/horizon-launcher"
 chmod 755 "$app/Contents/MacOS/horizon-launcher"
-cp "$here/../icons/horizon.icns" "$app/Contents/Resources/horizon.icns"
+icon_src="$here/../icons/horizon.icns"
+if [[ "${MAGNETITE_ICON_VARIANT:-release}" == "ci" && -f "$here/../icons/magnetite/ci.icns" ]]; then
+  icon_src="$here/../icons/magnetite/ci.icns"
+fi
+cp "$icon_src" "$app/Contents/Resources/horizon.icns"
 sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 plutil -lint "$app/Contents/Info.plist"

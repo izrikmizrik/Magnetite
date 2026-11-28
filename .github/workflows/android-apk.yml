@@ -31,11 +31,12 @@ jobs:
       - name: The version (the tag's, or a numbered dev build)
         run: |
           case "$GITHUB_REF_NAME" in
-            v*) version="${GITHUB_REF_NAME#v}" ;;
-            e4mc-v*) version="${GITHUB_REF_NAME#e4mc-v}" ;;
-            *) version="0.1.0-dev.${GITHUB_RUN_NUMBER}" ;;
+            v*) version="${GITHUB_REF_NAME#v}"; icon_variant="release" ;;
+            e4mc-v*) version="${GITHUB_REF_NAME#e4mc-v}"; icon_variant="release" ;;
+            *) version="0.1.0-dev.${GITHUB_RUN_NUMBER}"; icon_variant="ci" ;;
           esac
           echo "MAGNETITE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "MAGNETITE_ICON_VARIANT=$icon_variant" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -81,7 +82,7 @@ jobs:
             export MAGNETITE_DEBUG_KEYSTORE_FILE="$RUNNER_TEMP/magnetite-test.p12"
             printf '%s' "$MAGNETITE_DEBUG_KEYSTORE" | base64 -d > "$MAGNETITE_DEBUG_KEYSTORE_FILE"
           fi
-          gradle -p packaging/android -PversionName="$MAGNETITE_VERSION" -PversionCode="${GITHUB_RUN_NUMBER}" assembleDebug
+          gradle -p packaging/android -PversionName="$MAGNETITE_VERSION" -PversionCode="${GITHUB_RUN_NUMBER}" -PiconVariant="$MAGNETITE_ICON_VARIANT" assembleDebug
           mkdir -p dist
           cp .local/android/gradle-build/outputs/apk/debug/*.apk "dist/Magnetite-$MAGNETITE_VERSION-android-arm64.apk"
       - uses: actions/upload-artifact@v4

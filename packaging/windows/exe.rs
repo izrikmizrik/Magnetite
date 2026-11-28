@@ -12,9 +12,14 @@ pub mod executable_link;
 /// for other targets than Windows.
 pub fn resources(bin: &str) {
     let manifest_dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let ico = manifest_dir
-        .join("../..")
-        .join("packaging/icons/horizon.ico");
+    println!("cargo:rerun-if-env-changed=MAGNETITE_ICON_VARIANT");
+    let icon_rel =
+        if std::env::var("MAGNETITE_ICON_VARIANT").is_ok_and(|v| v.eq_ignore_ascii_case("ci")) {
+            "packaging/icons/magnetite/ci.ico"
+        } else {
+            "packaging/icons/magnetite/release.ico"
+        };
+    let ico = manifest_dir.join("../..").join(icon_rel);
     let target_os =
         std::env::var("CARGO_CFG_TARGET_OS").expect("Cargo must provide the build target OS");
     println!("cargo:rerun-if-changed={}", ico.display());

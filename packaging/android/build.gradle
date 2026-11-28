@@ -13,12 +13,15 @@ android {
         versionName providers.gradleProperty('versionName').getOrElse('0.1.0-dev')
         ndk { abiFilters 'arm64-v8a' }
     }
+    def iconVariant = providers.gradleProperty('iconVariant')
+        .getOrElse(System.getenv('MAGNETITE_ICON_VARIANT') ?: 'release')
+    def iconResDir = iconVariant.equalsIgnoreCase('ci') ? 'res-ci' : 'res-release'
     sourceSets.main {
         manifest.srcFile 'AndroidManifest.xml'
         java.srcDirs = ['java']
         jniLibs.srcDirs = ['../../.local/android/jni']
         assets.srcDirs = ['../../.local/android/assets']
-        res.srcDirs = ['res']
+        res.srcDirs = ['res', iconResDir]
     }
     packaging { jniLibs { useLegacyPackaging = true } }
     // One kept key for test builds (MAGNETITE_DEBUG_KEYSTORE, a PKCS12 file, and its password in

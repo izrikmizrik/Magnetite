@@ -17,6 +17,11 @@ cp "$binary" "$app/magnetite"
 chmod 755 "$app/magnetite"
 strip -x "$app/magnetite" || true
 cp "$root/packaging/ios/Info.plist" "$app/Info.plist"
+icon_variant="release"
+if [ "${MAGNETITE_ICON_VARIANT:-release}" = "ci" ]; then
+  icon_variant="ci"
+fi
+cp "$root/packaging/ios/icons/$icon_variant"/*.png "$app/"
 if [ -n "$wasm_std" ]; then
   cp "$wasm_std" "$app/horizon-wasm-std.wasm"
 fi

@@ -33,11 +33,12 @@ jobs:
       - name: The version (the tag's, or a numbered dev build)
         run: |
           case "$GITHUB_REF_NAME" in
-            v*) version="${GITHUB_REF_NAME#v}" ;;
-            e4mc-v*) version="${GITHUB_REF_NAME#e4mc-v}" ;;
-            *) version="0.1.0-dev.${GITHUB_RUN_NUMBER}" ;;
+            v*) version="${GITHUB_REF_NAME#v}"; icon_variant="release" ;;
+            e4mc-v*) version="${GITHUB_REF_NAME#e4mc-v}"; icon_variant="release" ;;
+            *) version="0.1.0-dev.${GITHUB_RUN_NUMBER}"; icon_variant="ci" ;;
           esac
           echo "MAGNETITE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "MAGNETITE_ICON_VARIANT=$icon_variant" >> "$GITHUB_ENV"
       - name: Rust with the iOS target
         run: |
           rustup toolchain install stable --profile minimal --target aarch64-apple-ios

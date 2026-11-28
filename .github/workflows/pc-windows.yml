@@ -33,12 +33,16 @@ jobs:
           $ref = $env:GITHUB_REF_NAME
           if ($ref -like 'e4mc-v*') {
             $version = $ref.Substring(7)
+            $iconVariant = 'release'
           } elseif ($ref -like 'v*') {
             $version = $ref.Substring(1)
+            $iconVariant = 'release'
           } else {
             $version = "0.1.0-dev.$($env:GITHUB_RUN_NUMBER)"
+            $iconVariant = 'ci'
           }
           "MAGNETITE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "MAGNETITE_ICON_VARIANT=$iconVariant" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal

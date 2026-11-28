@@ -14,7 +14,7 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <!-- Turning the phone turns the view (horizon_client::phone); a phone without one plays on. -->
     <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
-    <application android:label="Magnetite" android:appCategory="game" android:hasCode="true" android:extractNativeLibs="true" android:usesCleartextTraffic="false">
+    <application android:label="Magnetite" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:appCategory="game" android:hasCode="true" android:extractNativeLibs="true" android:usesCleartextTraffic="false">
         <activity android:name="android.app.NativeActivity" android:exported="true" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|density|screenLayout" android:theme="@style/MagnetiteGameTheme">
             <meta-data android:name="android.app.lib_name" android:value="magnetite_android" />
             <intent-filter>

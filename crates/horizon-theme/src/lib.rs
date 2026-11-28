@@ -172,6 +172,20 @@ pub mod icons {
 /// `docs/media/brand/icon.svg` by `cargo run -p xtask -- icons`.
 pub const ICON_PNG: &[u8] = include_bytes!("../icons/horizon-64.png");
 
+/// Magnetite's CI/dev build icon at 64 px (PNG), used when built with
+/// `MAGNETITE_ICON_VARIANT=ci`.
+pub const ICON_CI_PNG: &[u8] = include_bytes!("../icons/magnetite-ci-64.png");
+
+/// The window icon for the current build variant (`ci` when `MAGNETITE_ICON_VARIANT=ci`,
+/// otherwise the release icon [`ICON_PNG`]).
+pub fn app_icon_png() -> &'static [u8] {
+    if option_env!("MAGNETITE_ICON_VARIANT").is_some_and(|v| v.eq_ignore_ascii_case("ci")) {
+        ICON_CI_PNG
+    } else {
+        ICON_PNG
+    }
+}
+
 /// How a type step sizes on the web.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Web {
