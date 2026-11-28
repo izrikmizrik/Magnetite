@@ -53,6 +53,8 @@ pub mod fast_hash;
 pub mod fluid_render;
 pub mod fog;
 pub mod font;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod fsr4_download;
 pub mod fusion;
 pub mod gfx;
 pub mod graphics;

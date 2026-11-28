@@ -629,7 +629,7 @@ impl SmaaQuality {
 }
 
 /// Which temporal method `taa` runs: Horizon's TAA, or a temporal upscaler that also
-/// anti-aliases at Native.
+/// anti-aliases at Native. FSR 2 / FSR 3 / FSR 4 are PC-only (`supported_on_platform`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Temporal {
     #[default]
@@ -638,28 +638,56 @@ pub enum Temporal {
     Sgsr2,
     /// Arm Accuracy Super Resolution.
     ArmAsr,
+    /// AMD FidelityFX Super Resolution 2 (PC-only).
+    Fsr2,
+    /// AMD FidelityFX Super Resolution 3.1 (PC-only).
+    Fsr3,
+    /// AMD FidelityFX Super Resolution 4 (latest 4.x SDK provider, PC-only).
+    Fsr4,
 }
 impl Temporal {
-    pub const ALL: [Temporal; 3] = [Temporal::Taa, Temporal::Sgsr2, Temporal::ArmAsr];
+    pub const ALL: [Temporal; 6] = [
+        Temporal::Taa,
+        Temporal::Sgsr2,
+        Temporal::ArmAsr,
+        Temporal::Fsr2,
+        Temporal::Fsr3,
+        Temporal::Fsr4,
+    ];
+    /// Whether this temporal method is available on the current platform (FSR 2/3/4 are PC-only).
+    pub const fn supported_on_platform(self) -> bool {
+        match self {
+            Temporal::Taa | Temporal::Sgsr2 | Temporal::ArmAsr => true,
+            Temporal::Fsr2 | Temporal::Fsr3 | Temporal::Fsr4 => {
+                cfg!(not(any(target_os = "android", target_os = "ios")))
+            }
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Temporal::Taa => "taa",
             Temporal::Sgsr2 => "sgsr2",
             Temporal::ArmAsr => "armAsr",
+            Temporal::Fsr2 => "fsr2",
+            Temporal::Fsr3 => "fsr3",
+            Temporal::Fsr4 => "fsr4",
         }
     }
-    /// The method's name, as the Anti-aliasing button shows it and its failure is recorded.
+    /// The method's name, as the Anti-aliasing control shows it and its failure is recorded.
     pub fn label(self) -> &'static str {
         match self {
             Temporal::Taa => "TAA",
             Temporal::Sgsr2 => "SGSR 2",
             Temporal::ArmAsr => "Arm ASR",
+            Temporal::Fsr2 => "FSR 2",
+            Temporal::Fsr3 => "FSR 3",
+            Temporal::Fsr4 => "FSR 4",
         }
     }
     fn parse(s: &str) -> Self {
         Self::ALL
             .into_iter()
-            .find(|t| t.name() == s)
+            .find(|t| t.name() == s && t.supported_on_platform())
             .unwrap_or_default()
     }
 }
@@ -669,19 +697,41 @@ impl Temporal {
 /// setting says so instead of the game stopping.
 static AA_FAILURES: std::sync::Mutex<Vec<(&'static str, String)>> =
     std::sync::Mutex::new(Vec::new());
+/// Most recent anti-aliasing failure (kept even after auto-disable turns AA back to Off so the
+/// Settings UI can still display why AA was turned off).
+static AA_LAST_FAILURE: std::sync::Mutex<Option<(&'static str, String)>> =
+    std::sync::Mutex::new(None);
+/// Pending auto-disable request set by the renderer whenever an AA method fails.
+static AA_DISABLE_PENDING: std::sync::Mutex<Option<(&'static str, String)>> =
+    std::sync::Mutex::new(None);
 
-/// `method` ("SMAA", "SGSR 1"...) couldn't start: `why` is the device's error.
+/// `method` ("SMAA", "SGSR 1"...) couldn't start or failed: `why` is the device's error.
+/// Records the failure so the engine disables anti-aliasing cleanly instead of crashing.
 pub fn antialiasing_failed(method: &'static str, why: String) {
-    log::warn!("Horizon renderer: {method} couldn't start, drawing without it: {why}");
+    log::error!(
+        "Horizon renderer: {method} couldn't start or failed, disabling anti-aliasing: {why}"
+    );
     let mut failures = AA_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
     failures.retain(|(m, _)| *m != method);
-    failures.push((method, why));
+    failures.push((method, why.clone()));
+    drop(failures);
+    *AA_LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some((method, why.clone()));
+    *AA_DISABLE_PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((method, why));
 }
 
 /// `method` started (again): what failed before is forgotten.
 pub fn antialiasing_started(method: &'static str) {
     let mut failures = AA_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
     failures.retain(|(m, _)| *m != method);
+    drop(failures);
+    let mut last = AA_LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_ref().is_some_and(|(m, _)| *m == method) {
+        *last = None;
+    }
+    let mut pending = AA_DISABLE_PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.as_ref().is_some_and(|(m, _)| *m == method) {
+        *pending = None;
+    }
 }
 
 /// Why `method` couldn't start on this device, if it couldn't.
@@ -691,6 +741,27 @@ pub fn antialiasing_failure(method: &str) -> Option<String> {
         .iter()
         .find(|(m, _)| *m == method)
         .map(|(_, why)| why.clone())
+}
+
+/// Most recent anti-aliasing failure (preserved across auto-disable until cleared or another mode starts).
+pub fn last_antialiasing_failure() -> Option<(&'static str, String)> {
+    AA_LAST_FAILURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Clears the last recorded anti-aliasing failure notice (e.g. when the player switches AA mode).
+pub fn clear_last_antialiasing_failure() {
+    *AA_LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Takes any pending anti-aliasing auto-disable triggered by an AA failure.
+pub fn take_antialiasing_disable() -> Option<(&'static str, String)> {
+    AA_DISABLE_PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
 }
 
 static REDUCED_SUGGESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1577,6 +1648,17 @@ impl Graphics {
         } else {
             limit.min(30)
         }
+    }
+    /// Turns off every active anti-aliasing / temporal upscaling mode. Returns true if any was on.
+    pub fn disable_antialiasing(&mut self) -> bool {
+        let was_on = self.fxaa || self.smaa || self.taa || self.sgsr1 || self.msaa4x;
+        self.fxaa = false;
+        self.smaa = false;
+        self.taa = false;
+        self.sgsr1 = false;
+        self.msaa4x = false;
+        self.upscaling = Upscaling::Native;
+        was_on
     }
 }
 

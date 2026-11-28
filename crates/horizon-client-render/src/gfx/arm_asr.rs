@@ -43,7 +43,7 @@ pub(super) struct Camera {
 impl Camera {
     /// ASR's `DeviceToViewSpaceTransformFactors` for inverted, finite depth
     /// (`setupDeviceDepthToViewSpaceDepthParams`).
-    fn device_to_view_depth(self) -> [f32; 4] {
+    pub(super) fn device_to_view_depth(self) -> [f32; 4] {
         // Inverted: the far plane takes the near's place.
         let (min, max) = (self.far, self.near);
         let q = max / (min - max);

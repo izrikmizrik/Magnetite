@@ -140,7 +140,8 @@ struct Color {
     });
     let reuse = Reuse::default();
     let kept = reuse.on(&device);
-    let mut both = [false, true].map(|linear| Passes::new(&kept, &device, format, linear, true));
+    let mut both =
+        [false, true].map(|linear| Passes::new(&kept, &device, format, linear, true).unwrap());
     // Edge pixels whose resolve kept the sky's sample, and those that kept the geometry's.
     let mut kept_by = [0; 2];
     // The gamma passes keep their targets from one case to the next: a new size or surface
@@ -236,7 +237,7 @@ struct Color {
                 ..Default::default()
             });
         }
-        assert!(passes.fit(&device, [8, height], surface));
+        assert_eq!(passes.fit(&device, [8, height], surface), Ok(true));
         passes.seed(&device, &mut encoder, &color_view);
         {
             let mut pass = passes.begin(&mut encoder);
@@ -320,9 +321,10 @@ struct Color {
                 } else if color[0] > 2.0 && color[0] < 8.0 {
                     geometric_edges += 1;
                     // Geometry covering half the pixel or more (its colour at `half` or past
-                    // it) owns its depth and light code, as the pixel centre would; less, the sky
-                    // keeps them, so what draws after the resolve isn't hidden behind the edge.
-                    let geometry = color[0] >= half - 1e-3;
+                    // it, allowing a few f16 ULPs of rounding in tone-weighted average) owns its
+                    // depth and light code, as the pixel centre would; less, the sky keeps them,
+                    // so what draws after the resolve isn't hidden behind the edge.
+                    let geometry = color[0] >= half - 5e-3;
                     kept_by[usize::from(geometry)] += 1;
                     assert_eq!(
                         (color[3], depth),

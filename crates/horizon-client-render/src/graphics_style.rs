@@ -451,6 +451,78 @@ pub fn cycler(
     };
     scrolling_label(batch, atlas, value, [x + 9.0, ty, w - 18.0], (y, h), color);
 }
+/// A closed dropdown control: the current choice with a compact chevron on the right.
+pub fn dropdown(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    rect: [f32; 4],
+    value: &Text,
+    (hover, live, open): (bool, bool, bool),
+) {
+    let [x, y, w, h] = rect;
+    well(batch, atlas, rect);
+    if (hover || open) && live {
+        ring(batch, atlas, rect, if open { accent() } else { WHITE });
+    }
+    let ty = y + ((h - 8.0) / 2.0).floor();
+    let chevron = if open { "^" } else { "v" };
+    let arrow_color = if !live {
+        muted()
+    } else if open {
+        accent()
+    } else if hover {
+        WHITE
+    } else {
+        soft()
+    };
+    batch.text_styled(
+        atlas,
+        &Text::literal(chevron),
+        x + w - 9.0,
+        ty,
+        arrow_color,
+        true,
+    );
+    let color = match (live, hover || open) {
+        (false, _) => muted(),
+        (true, true) => WHITE,
+        (true, false) => soft(),
+    };
+    scrolling_label(batch, atlas, value, [x + 4.0, ty, w - 16.0], (y, h), color);
+}
+/// The floating popup menu backing a dropdown list.
+pub fn dropdown_panel(batch: &mut HudBatch, atlas: &HudAtlas, rect: [f32; 4]) {
+    fill(batch, atlas, rect, hex(b().page, 242));
+    ring(batch, atlas, rect, edge());
+}
+/// One option row inside an open [`dropdown_panel`].
+pub fn dropdown_item(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    rect: [f32; 4],
+    label: &Text,
+    (hover, selected, focused): (bool, bool, bool),
+) {
+    let [x, y, w, h] = rect;
+    if hover || focused {
+        fill(batch, atlas, rect, button_hover());
+    } else if selected {
+        fill(batch, atlas, rect, hex(b().accent, 64));
+    }
+    if selected {
+        fill(batch, atlas, [x + 1.0, y + 1.0, 2.0, h - 2.0], accent());
+    }
+    let ty = y + ((h - 8.0) / 2.0).floor();
+    let color = if hover || focused || selected {
+        WHITE
+    } else {
+        soft()
+    };
+    scrolling_label(batch, atlas, label, [x + 6.0, ty, w - 10.0], (y, h), color);
+    if focused {
+        ring(batch, atlas, rect, WHITE);
+    }
+}
 /// A tab as vanilla's Create World screen draws it (`MenuTabBar.MenuTabButton`), in any look:
 /// the tab sprite, and on the open tab the menu background inside it and an underline under the
 /// label. `(selected, lit, live)`: open; pointed at or focused; usable.

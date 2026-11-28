@@ -104,6 +104,9 @@ pub enum H {
     DynamicResolution,
     TargetFps,
     Antialiasing,
+    /// Download AMD FidelityFX FSR 4 runtime DLLs on demand (PC only).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Fsr4Download,
     /// Anti-aliasing Precision: f16 or f32 (`Graphics::half_precision`).
     AntialiasingPrecision,
     /// SMAA's preset, while SMAA is the anti-aliasing.
@@ -393,6 +396,8 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Medium,
                             "FXAA: softer. TAA: may trail. 4x MSAA: terrain and foliage, more GPU memory.",
                         ),
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        h(H::Fsr4Download, None, "horizon.graphics.fsr4_download.desc"),
                         h(
                             H::SmaaQuality,
                             Low,
@@ -785,19 +790,7 @@ fn description(
                 "Skips offscreen, subpixel and terrain-hidden particles with less render-thread work."
             }
         },
-        (Item::Horizon(H::Antialiasing), _) => match antialiasing(&s.horizon, out) {
-            Antialiasing::Smaa => "SMAA: crisp edges from their shapes, a little slower than FXAA.",
-            Antialiasing::Sgsr1 => {
-                "SGSR 1: renders the world smaller and rebuilds it sharp in one pass. No anti-aliasing."
-            }
-            Antialiasing::Sgsr2 => {
-                "SGSR 2: temporal upscaling made for phones. At Native, temporal anti-aliasing."
-            }
-            Antialiasing::ArmAsr => {
-                "Arm ASR: FSR 2-style temporal upscaling for phones. Sharpest, heaviest. Native: anti-aliasing."
-            }
-            _ => text,
-        },
+        (Item::Horizon(H::Antialiasing), _) => antialiasing(&s.horizon, out).description(),
         (Item::Horizon(H::Upscaling), _) if s.horizon.sgsr1 => {
             "Renders the world smaller and rebuilds it with SGSR 1. Faster, a little softer."
         }
@@ -810,6 +803,24 @@ fn description(
             if s.horizon.taa && s.horizon.temporal == crate::graphics::Temporal::ArmAsr =>
         {
             "Renders the world smaller and rebuilds it with Arm ASR. Native: no upscaling."
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        (Item::Horizon(H::Upscaling), _)
+            if s.horizon.taa && s.horizon.temporal == crate::graphics::Temporal::Fsr2 =>
+        {
+            "Renders the world smaller and rebuilds it with FSR 2. Native: no upscaling."
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        (Item::Horizon(H::Upscaling), _)
+            if s.horizon.taa && s.horizon.temporal == crate::graphics::Temporal::Fsr3 =>
+        {
+            "Renders the world smaller and rebuilds it with FSR 3. Native: no upscaling."
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        (Item::Horizon(H::Upscaling), _)
+            if s.horizon.taa && s.horizon.temporal == crate::graphics::Temporal::Fsr4 =>
+        {
+            "Renders the world smaller and rebuilds it with FSR 4. Native: no upscaling."
         }
         _ => text,
     }
@@ -993,6 +1004,8 @@ impl H {
             H::DynamicResolution => labelled("Dynamic Resolution", on_off(g.dynamic_resolution)),
             H::TargetFps => labelled("Target FPS", g.target_fps),
             H::Antialiasing => labelled("Anti-aliasing", antialiasing(g, out).label()),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            H::Fsr4Download => Text::literal(lang::get("horizon.graphics.fsr4_download")),
             H::SmaaQuality => labelled("SMAA Quality", g.smaa_quality.label()),
             H::AntialiasingPrecision => labelled(
                 "Anti-aliasing Precision",
@@ -1138,11 +1151,10 @@ impl H {
             H::DynamicResolution => g.dynamic_resolution = !g.dynamic_resolution,
             H::DitherCutoutMips => g.dither_cutout_mips = !g.dither_cutout_mips,
             H::PresentMode => g.present_mode = step(&PresentMode::ALL, g.present_mode, back),
-            // Off, FXAA, SMAA, TAA, SGSR 1, SGSR 2, and 4x MSAA where the renderer can draw it.
+            // Off, FXAA, SMAA, TAA, SGSR 1, SGSR 2, Arm ASR, (PC: FSR 2/3/4), and 4x MSAA where supported.
             H::Antialiasing => {
-                let all = Antialiasing::ALL.len();
-                let modes = &Antialiasing::ALL[..if out.msaa { all } else { all - 1 }];
-                let next = step(modes, antialiasing(g, out), back);
+                let modes = Antialiasing::available(out);
+                let next = step(&modes, antialiasing(g, out), back);
                 next.apply(g);
             }
             H::SmaaQuality => {
@@ -1297,6 +1309,20 @@ impl Item {
             Item::Horizon(H::LeafCulling) if !s.horizon.vanilla_models(&s.resource_packs) => {
                 Some("Only with the default resource pack.")
             }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Item::Horizon(H::Fsr4Download) => match crate::fsr4_download::status() {
+                crate::fsr4_download::DownloadStatus::Installed => {
+                    Some("horizon.graphics.fsr4_download.installed")
+                }
+                crate::fsr4_download::DownloadStatus::Unsupported(_) => {
+                    Some("horizon.graphics.fsr4_download.unsupported")
+                }
+                crate::fsr4_download::DownloadStatus::Downloading { .. } => {
+                    Some("horizon.graphics.fsr4_download.desc")
+                }
+                crate::fsr4_download::DownloadStatus::Idle
+                | crate::fsr4_download::DownloadStatus::Failed(_) => None,
+            },
             _ => None,
         }
     }
@@ -1305,6 +1331,16 @@ impl Item {
         self.switch(s).is_none()
             && self.slider(s).is_none()
             && !matches!(self, Item::Horizon(H::HdrCalibrate | H::ShaderPacks))
+            && {
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    self != Item::Horizon(H::Fsr4Download)
+                }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    true
+                }
+            }
     }
     /// On/off settings and their value.
     pub fn switch(self, s: &Settings) -> Option<bool> {
@@ -1428,7 +1464,16 @@ impl Item {
                         | Opt::AttackIndicator
                         | Opt::FovEffects
                 )
-        );
+        ) || {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                matches!(self, Item::Horizon(H::Fsr4Download))
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                false
+            }
+        };
         if !presetless {
             s.horizon.preset = Preset::Custom;
         }
@@ -1453,7 +1498,7 @@ impl Item {
     }
 }
 
-/// The Anti-aliasing setting's choices, in the button's order.
+/// The Anti-aliasing setting's choices, in the dropdown's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Antialiasing {
     Off,
@@ -1463,20 +1508,38 @@ enum Antialiasing {
     Sgsr1,
     Sgsr2,
     ArmAsr,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Fsr2,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Fsr3,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Fsr4,
     Msaa4x,
 }
 
 impl Antialiasing {
-    const ALL: [Antialiasing; 8] = [
-        Antialiasing::Off,
-        Antialiasing::Fxaa,
-        Antialiasing::Smaa,
-        Antialiasing::Taa,
-        Antialiasing::Sgsr1,
-        Antialiasing::Sgsr2,
-        Antialiasing::ArmAsr,
-        Antialiasing::Msaa4x,
-    ];
+    /// All anti-aliasing modes available on this platform and output device, in dropdown order.
+    fn available(out: &EffectiveOutput) -> Vec<Antialiasing> {
+        let mut modes = vec![
+            Antialiasing::Off,
+            Antialiasing::Fxaa,
+            Antialiasing::Smaa,
+            Antialiasing::Taa,
+            Antialiasing::Sgsr1,
+            Antialiasing::Sgsr2,
+            Antialiasing::ArmAsr,
+        ];
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            modes.push(Antialiasing::Fsr2);
+            modes.push(Antialiasing::Fsr3);
+            modes.push(Antialiasing::Fsr4);
+        }
+        if out.msaa {
+            modes.push(Antialiasing::Msaa4x);
+        }
+        modes
+    }
 
     /// The method's name, as the button shows it and failures are recorded under.
     fn label(self) -> &'static str {
@@ -1488,19 +1551,71 @@ impl Antialiasing {
             Antialiasing::Sgsr1 => "SGSR 1",
             Antialiasing::Sgsr2 => "SGSR 2",
             Antialiasing::ArmAsr => "Arm ASR",
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Antialiasing::Fsr2 => "FSR 2",
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Antialiasing::Fsr3 => "FSR 3",
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Antialiasing::Fsr4 => "FSR 4",
             Antialiasing::Msaa4x => "4x MSAA",
         }
     }
 
+    fn description(self) -> &'static str {
+        match self {
+            Antialiasing::Off => {
+                "FXAA: softer. TAA: may trail. 4x MSAA: terrain and foliage, more GPU memory."
+            }
+            Antialiasing::Fxaa => {
+                "FXAA: softer. TAA: may trail. 4x MSAA: terrain and foliage, more GPU memory."
+            }
+            Antialiasing::Smaa => "SMAA: crisp edges from their shapes, a little slower than FXAA.",
+            Antialiasing::Taa => {
+                "FXAA: softer. TAA: may trail. 4x MSAA: terrain and foliage, more GPU memory."
+            }
+            Antialiasing::Sgsr1 => {
+                "SGSR 1: renders the world smaller and rebuilds it sharp in one pass. No anti-aliasing."
+            }
+            Antialiasing::Sgsr2 => {
+                "SGSR 2: temporal upscaling made for phones. At Native, temporal anti-aliasing."
+            }
+            Antialiasing::ArmAsr => {
+                "Arm ASR: FSR 2-style temporal upscaling for phones. Sharpest, heaviest. Native: anti-aliasing."
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Antialiasing::Fsr2 => {
+                "FSR 2: desktop temporal upscaling with Lanczos reconstruction. At Native, temporal anti-aliasing."
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Antialiasing::Fsr3 => {
+                "FSR 3: FidelityFX temporal upscaling with luma history and disocclusion handling. At Native, temporal anti-aliasing."
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Antialiasing::Fsr4 => {
+                "FSR 4: AMD FidelityFX Super Resolution 4 (requires downloading FSR 4 components in Settings)."
+            }
+            Antialiasing::Msaa4x => {
+                "FXAA: softer. TAA: may trail. 4x MSAA: terrain and foliage, more GPU memory."
+            }
+        }
+    }
+
     /// Turns this method on and the others off. Upscaling stays with a method that upscales:
-    /// TAA and SGSR 2 keep their ratio, Native included, SGSR 1 takes Quality where it was
+    /// TAA-family methods keep their ratio, Native included, SGSR 1 takes Quality where it was
     /// Native, the others go to Native.
     fn apply(self, g: &mut crate::graphics::Graphics) {
         use crate::graphics::Temporal;
+        crate::graphics::clear_last_antialiasing_failure();
         let temporal = match self {
             Antialiasing::Taa => Some(Temporal::Taa),
             Antialiasing::Sgsr2 => Some(Temporal::Sgsr2),
             Antialiasing::ArmAsr => Some(Temporal::ArmAsr),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Antialiasing::Fsr2 => Some(Temporal::Fsr2),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Antialiasing::Fsr3 => Some(Temporal::Fsr3),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Antialiasing::Fsr4 => Some(Temporal::Fsr4),
             _ => None,
         };
         (g.fxaa, g.smaa, g.taa, g.sgsr1, g.msaa4x) = (
@@ -1515,6 +1630,8 @@ impl Antialiasing {
         }
         match self {
             Antialiasing::Taa | Antialiasing::Sgsr2 | Antialiasing::ArmAsr => {}
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Antialiasing::Fsr2 | Antialiasing::Fsr3 | Antialiasing::Fsr4 => {}
             Antialiasing::Sgsr1 if g.upscaling == Upscaling::Native => {
                 g.upscaling = Upscaling::Quality;
             }
@@ -1533,6 +1650,14 @@ fn antialiasing(g: &crate::graphics::Graphics, out: &EffectiveOutput) -> Antiali
             crate::graphics::Temporal::Taa => Antialiasing::Taa,
             crate::graphics::Temporal::Sgsr2 => Antialiasing::Sgsr2,
             crate::graphics::Temporal::ArmAsr => Antialiasing::ArmAsr,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            crate::graphics::Temporal::Fsr2 => Antialiasing::Fsr2,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            crate::graphics::Temporal::Fsr3 => Antialiasing::Fsr3,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            crate::graphics::Temporal::Fsr4 => Antialiasing::Fsr4,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            _ => Antialiasing::Taa,
         }
     } else if g.sgsr1 {
         Antialiasing::Sgsr1
@@ -1569,9 +1694,28 @@ fn parts(item: Item, s: &Settings, out: &EffectiveOutput) -> (String, Option<Str
 fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<Item> {
     let item = setting.item;
     let (name, value) = parts(item, s, out);
-    let value = match (item.switch(s), item.slider(s)) {
-        (Some(on), _) => Value::Switch(on),
-        (None, Some(position)) => Value::Slider {
+    let value = match (item, item.switch(s), item.slider(s)) {
+        (Item::Horizon(H::Antialiasing), _, _) => {
+            let active = antialiasing(&s.horizon, out);
+            let available = Antialiasing::available(out);
+            let selected = available.iter().position(|&m| m == active).unwrap_or(0);
+            let options = available
+                .into_iter()
+                .map(|m| crate::settings_shell::DropdownOption {
+                    label: lang::get(m.label()),
+                    description: lang::get(m.description()),
+                })
+                .collect();
+            Value::Dropdown {
+                current: lang::get(active.label()),
+                selected,
+                options,
+            }
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        (Item::Horizon(H::Fsr4Download), _, _) => Value::Press,
+        (_, Some(on), _) => Value::Switch(on),
+        (_, None, Some(position)) => Value::Slider {
             position,
             steps: item.slider_steps(),
             text: value.unwrap_or_default(),
@@ -1580,6 +1724,34 @@ fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<Item> {
     };
     let about = lang::get(setting.text);
     let mut chosen = lang::get(description(item, s, out, setting.text));
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if item == Item::Horizon(H::Fsr4Download) {
+        chosen = match crate::fsr4_download::status() {
+            crate::fsr4_download::DownloadStatus::Idle => about.clone(),
+            crate::fsr4_download::DownloadStatus::Downloading {
+                file_index,
+                file_count,
+                received,
+                total,
+            } => {
+                let percent = if total > 0 {
+                    (received.saturating_mul(100) / total).min(100)
+                } else {
+                    (file_index as u64).saturating_mul(100) / (file_count.max(1) as u64)
+                };
+                lang::tr("horizon.graphics.fsr4_download.downloading", &[&percent])
+            }
+            crate::fsr4_download::DownloadStatus::Installed => {
+                lang::get("horizon.graphics.fsr4_download.installed")
+            }
+            crate::fsr4_download::DownloadStatus::Unsupported(_) => {
+                lang::get("horizon.graphics.fsr4_download.unsupported")
+            }
+            crate::fsr4_download::DownloadStatus::Failed(err) => {
+                lang::tr("horizon.graphics.fsr4_download.failed", &[&err])
+            }
+        };
+    }
     // A method the device couldn't start: the world draws without it, and the row says why.
     if let Item::Horizon(H::Antialiasing | H::Upscaling | H::SmaaQuality) = item {
         let method = antialiasing(&s.horizon, out).label();
@@ -1587,6 +1759,11 @@ fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<Item> {
             chosen = lang::tr(
                 "%s couldn't start on this GPU, so the world draws without it: %s",
                 &[&method, &why],
+            );
+        } else if let Some((failed_method, why)) = crate::graphics::last_antialiasing_failure() {
+            chosen = lang::tr(
+                "Anti-aliasing disabled: %s failed (%s)",
+                &[&failed_method, &why],
             );
         }
     }
@@ -1679,6 +1856,9 @@ impl Screen for GraphicsScreen {
             g::translucent_batching_offered(),
             g::gpu_culling_offer(),
             g::reduced_far_detail_suggested(),
+            g::last_antialiasing_failure(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            crate::fsr4_download::status(),
         );
         shell::stamp_of(&(read(s), s.fullbright_held, &s.running_pack, offers))
     }
@@ -1721,11 +1901,27 @@ impl Screen for GraphicsScreen {
                     Output::Push(OptionsPage::ShaderPacks),
                 ]
             }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Item::Horizon(H::Fsr4Download) => {
+                crate::fsr4_download::start_download();
+                Vec::new()
+            }
             _ => {
                 item.cycle(s, back, self.framebuffer, &self.output);
                 vec![Output::Event(Event::Changed)]
             }
         }
+    }
+    fn pick_dropdown(&mut self, s: &mut Settings, item: Item, index: usize) -> Vec<Output> {
+        if let Item::Horizon(H::Antialiasing) = item {
+            let modes = Antialiasing::available(&self.output);
+            if let Some(&choice) = modes.get(index) {
+                choice.apply(&mut s.horizon);
+                item.touched(s);
+                return vec![Output::Event(Event::Changed)];
+            }
+        }
+        Vec::new()
     }
     fn slide(&mut self, s: &mut Settings, item: Item, position: f32) {
         item.set_slider(s, position, &self.output);
@@ -2523,9 +2719,13 @@ mod tests {
         let mut s = Settings::default();
         let item = Item::Horizon(H::Antialiasing);
         let msaa = EffectiveOutput { msaa: true, ..NONE };
-        for label in [
-            "FXAA", "SMAA", "TAA", "SGSR 1", "SGSR 2", "Arm ASR", "4x MSAA", "Off",
-        ] {
+        let expected: Vec<&str> = Antialiasing::available(&msaa)
+            .into_iter()
+            .skip(1)
+            .chain(std::iter::once(Antialiasing::Off))
+            .map(Antialiasing::label)
+            .collect();
+        for label in expected {
             item.cycle(&mut s, false, [854, 480], &msaa);
             assert_eq!(
                 item.label(&s, &msaa).plain(),
@@ -2571,7 +2771,18 @@ mod tests {
         item.cycle(&mut s, false, [854, 480], &NONE);
         assert_eq!(item.label(&s, &NONE).plain(), "Anti-aliasing: Arm ASR");
         assert!(s.horizon.taa);
-        // A renderer that can't draw 4x MSAA goes from Arm ASR to Off, and to Native.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            for expected_label in ["FSR 2", "FSR 3", "FSR 4"] {
+                item.cycle(&mut s, false, [854, 480], &NONE);
+                assert_eq!(
+                    item.label(&s, &NONE).plain(),
+                    format!("Anti-aliasing: {expected_label}")
+                );
+                assert!(s.horizon.taa);
+            }
+        }
+        // A renderer that can't draw 4x MSAA goes from the last temporal mode to Off, and to Native.
         item.cycle(&mut s, false, [854, 480], &NONE);
         assert_eq!(s.horizon.upscaling, Upscaling::Native);
         assert_eq!(item.label(&s, &NONE).plain(), "Anti-aliasing: Off");
@@ -3335,6 +3546,81 @@ mod tests {
                 "{code}"
             );
         }
+    }
+
+    #[test]
+    fn antialiasing_dropdown_exposes_pc_fsr_modes_and_download_button_and_error_notice() {
+        let mut s = Settings::default();
+        let mut screen = GraphicsScreen {
+            framebuffer: [854, 480],
+            output: EffectiveOutput { msaa: true, ..NONE },
+        };
+        let sheets = screen.sheets(&s);
+        let quality = sheets.iter().find(|p| p.id == Page::Quality).unwrap();
+        let rows: Vec<_> = quality.groups.iter().flat_map(|g| &g.rows).collect();
+        let aa_row = rows
+            .iter()
+            .find(|r| r.id == Item::Horizon(H::Antialiasing))
+            .unwrap();
+        let Value::Dropdown {
+            current,
+            selected,
+            options,
+        } = &aa_row.value
+        else {
+            panic!(
+                "Anti-aliasing row must be a Dropdown, got {:?}",
+                aa_row.value
+            );
+        };
+        assert_eq!(current, "Off");
+        assert_eq!(*selected, 0);
+        let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            assert!(labels.contains(&"FSR 2"));
+            assert!(labels.contains(&"FSR 3"));
+            assert!(labels.contains(&"FSR 4"));
+            assert!(rows.iter().any(|r| r.id == Item::Horizon(H::Fsr4Download)));
+
+            let fsr3_idx = labels.iter().position(|&l| l == "FSR 3").unwrap();
+            let out = screen.pick_dropdown(&mut s, Item::Horizon(H::Antialiasing), fsr3_idx);
+            assert_eq!(out, [Output::Event(Event::Changed)]);
+            assert!(s.horizon.taa);
+            assert_eq!(s.horizon.temporal, crate::graphics::Temporal::Fsr3);
+
+            let fsr4_idx = labels.iter().position(|&l| l == "FSR 4").unwrap();
+            screen.pick_dropdown(&mut s, Item::Horizon(H::Antialiasing), fsr4_idx);
+            assert!(s.horizon.taa);
+            assert_eq!(s.horizon.temporal, crate::graphics::Temporal::Fsr4);
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            assert!(!labels.contains(&"FSR 2"));
+            assert!(!labels.contains(&"FSR 3"));
+            assert!(!labels.contains(&"FSR 4"));
+        }
+
+        // Simulated failure disables AA and surfaces error description without crashing.
+        crate::graphics::antialiasing_failed("FSR 4", "missing DLLs".into());
+        assert!(s.horizon.disable_antialiasing());
+        assert!(!s.horizon.taa && !s.horizon.msaa4x);
+        let sheets_after = screen.sheets(&s);
+        let aa_after = sheets_after
+            .iter()
+            .find(|p| p.id == Page::Quality)
+            .unwrap()
+            .groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .find(|r| r.id == Item::Horizon(H::Antialiasing))
+            .unwrap();
+        let chosen = aa_after.chosen.as_deref().unwrap_or("");
+        assert!(
+            chosen.contains("FSR 4") && chosen.contains("missing DLLs"),
+            "{chosen:?}"
+        );
+        crate::graphics::clear_last_antialiasing_failure();
     }
 }
 

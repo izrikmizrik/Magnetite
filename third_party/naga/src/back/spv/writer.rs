@@ -107,6 +107,7 @@ impl Writer {
             cached_constants: crate::FastHashMap::default(),
             global_variables: HandleVec::new(),
             std140_compat_uniform_types: crate::FastHashMap::default(),
+            sample_mask_vars: crate::FastHashMap::default(),
             fake_missing_bindings: options.fake_missing_bindings,
             binding_map: options.binding_map.clone(),
             saved_cached: CachedExpressions::default(),
@@ -206,6 +207,7 @@ impl Writer {
             cached_constants: take(&mut self.cached_constants).reclaim(),
             global_variables: take(&mut self.global_variables).reclaim(),
             std140_compat_uniform_types: take(&mut self.std140_compat_uniform_types).reclaim(),
+            sample_mask_vars: take(&mut self.sample_mask_vars).reclaim(),
             saved_cached: take(&mut self.saved_cached).reclaim(),
             temp_list: take(&mut self.temp_list).reclaim(),
             ray_query_functions: take(&mut self.ray_query_functions).reclaim(),
@@ -2173,6 +2175,10 @@ impl Writer {
                 Instruction::type_image(id, type_id, image.dim, image.flags, image.image_format)
             }
             LocalType::Sampler => Instruction::type_sampler(id),
+            LocalType::SampleMaskArray { element } => {
+                let length_id = self.get_constant_scalar(crate::Literal::U32(1));
+                Instruction::type_array(id, element, length_id)
+            }
             LocalType::SampledImage { image_type_id } => {
                 Instruction::type_sampled_image(id, image_type_id)
             }
@@ -2983,7 +2989,16 @@ impl Writer {
         let ty_inner = &ir_module.types[ty].inner;
         let needs_polyfill = self.needs_f16_polyfill(ty_inner);
 
-        let pointer_type_id = if needs_polyfill {
+        let is_scalar_sample_mask = *binding == crate::Binding::BuiltIn(crate::BuiltIn::SampleMask)
+            && !matches!(ty_inner, crate::TypeInner::Array { .. });
+        let sample_mask_elem = is_scalar_sample_mask.then(|| self.get_handle_type_id(ty));
+
+        let pointer_type_id = if let Some(elem_type_id) = sample_mask_elem {
+            let array_type_id = self.get_localtype_id(LocalType::SampleMaskArray {
+                element: elem_type_id,
+            });
+            self.get_pointer_type_id(array_type_id, class)
+        } else if needs_polyfill {
             let f32_value_local =
                 super::f16_polyfill::F16IoPolyfill::create_polyfill_type(ty_inner)
                     .expect("needs_polyfill returned true but create_polyfill_type returned None");
@@ -2996,6 +3011,10 @@ impl Writer {
         } else {
             self.get_handle_pointer_type_id(ty, class)
         };
+
+        if let Some(elem_type_id) = sample_mask_elem {
+            self.sample_mask_vars.insert(id, (elem_type_id, class));
+        }
 
         Instruction::variable(pointer_type_id, id, class, None)
             .to_words(&mut self.logical_layout.declarations);
@@ -3368,7 +3387,19 @@ impl Writer {
         target_type_id: Word,
     ) -> Word {
         let tmp = self.id_gen.next();
-        if let Some(f32_ty) = self.io_f16_polyfills.get_f32_io_type(varying_id) {
+        if let Some(&(elem_ty, class)) = self.sample_mask_vars.get(&varying_id) {
+            let zero_id = self.get_constant_scalar(crate::Literal::U32(0));
+            let elem_ptr_ty = self.get_pointer_type_id(elem_ty, class);
+            let ptr_id = self.id_gen.next();
+            body.push(Instruction::access_chain(
+                elem_ptr_ty,
+                ptr_id,
+                varying_id,
+                &[zero_id],
+            ));
+            body.push(Instruction::load(target_type_id, tmp, ptr_id, None));
+            tmp
+        } else if let Some(f32_ty) = self.io_f16_polyfills.get_f32_io_type(varying_id) {
             body.push(Instruction::load(f32_ty, tmp, varying_id, None));
             let converted = self.id_gen.next();
             super::f16_polyfill::F16IoPolyfill::emit_f32_to_f16_conversion(
@@ -3391,7 +3422,18 @@ impl Writer {
         varying_id: Word,
         value_id: Word,
     ) {
-        if let Some(f32_ty) = self.io_f16_polyfills.get_f32_io_type(varying_id) {
+        if let Some(&(elem_ty, class)) = self.sample_mask_vars.get(&varying_id) {
+            let zero_id = self.get_constant_scalar(crate::Literal::U32(0));
+            let elem_ptr_ty = self.get_pointer_type_id(elem_ty, class);
+            let ptr_id = self.id_gen.next();
+            body.push(Instruction::access_chain(
+                elem_ptr_ty,
+                ptr_id,
+                varying_id,
+                &[zero_id],
+            ));
+            body.push(Instruction::store(ptr_id, value_id, None));
+        } else if let Some(f32_ty) = self.io_f16_polyfills.get_f32_io_type(varying_id) {
             let converted = self.id_gen.next();
             super::f16_polyfill::F16IoPolyfill::emit_f16_to_f32_conversion(
                 value_id, f32_ty, converted, body,

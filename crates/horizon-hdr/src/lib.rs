@@ -6,14 +6,18 @@
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
-/// Opens a Vulkan device with `VK_EXT_hdr_metadata` too, when the GPU offers
-/// it, so [`set_metadata`] can tell the compositor the real peak brightness.
-/// `None` leaves opening to wgpu.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod fsr4;
+
+/// Opens a Vulkan device with `VK_EXT_hdr_metadata` (when HDR metadata is needed) plus
+/// opportunistic FSR 4 ML extensions (`VK_KHR_cooperative_matrix`, `VK_EXT_shader_float8`) when
+/// the physical device offers them. `None` leaves opening to wgpu.
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn open_vulkan_device(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
 ) -> Option<Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError>> {
+    use std::ffi::CStr;
     use wgpu::hal::api::Vulkan;
     let open = {
         // Safety: only read and opened from here; dropped before wgpu takes it back.
@@ -22,21 +26,42 @@ pub fn open_vulkan_device(
         // Safety: the adapter's own physical device on its own instance.
         let offered =
             unsafe { instance.enumerate_device_extension_properties(hal.raw_physical_device()) }
-                .ok()?
+                .ok()?;
+        let has_ext = |name: &CStr| {
+            offered
                 .iter()
-                .any(|e| e.extension_name_as_c_str() == Ok(ash::ext::hdr_metadata::NAME));
-        if !offered {
+                .any(|e| e.extension_name_as_c_str() == Ok(name))
+        };
+        let mut extra: Vec<&'static CStr> = Vec::new();
+        if has_ext(ash::ext::hdr_metadata::NAME) {
+            extra.push(ash::ext::hdr_metadata::NAME);
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            if has_ext(ash::khr::cooperative_matrix::NAME) {
+                extra.push(ash::khr::cooperative_matrix::NAME);
+            }
+            const VK_EXT_SHADER_FLOAT8: &CStr = c"VK_EXT_shader_float8";
+            if has_ext(VK_EXT_SHADER_FLOAT8) {
+                extra.push(VK_EXT_SHADER_FLOAT8);
+            }
+        }
+        if extra.is_empty() {
             return None;
         }
-        // Safety: what wgpu's own request_device does, with one more extension.
+        // Safety: what wgpu's own request_device does, with any offered extra extensions deduplicated.
         unsafe {
             hal.open_with_callback(
                 desc.required_features,
                 &desc.required_limits,
                 &desc.memory_hints,
                 Some(Box::new(
-                    |args: wgpu::hal::vulkan::CreateDeviceCallbackArgs| {
-                        args.extensions.push(ash::ext::hdr_metadata::NAME);
+                    move |args: wgpu::hal::vulkan::CreateDeviceCallbackArgs| {
+                        for name in &extra {
+                            if !args.extensions.contains(name) {
+                                args.extensions.push(name);
+                            }
+                        }
                     },
                 )),
             )

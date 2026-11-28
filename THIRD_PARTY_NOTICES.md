@@ -121,6 +121,9 @@ The shared interpolation defaults also compile with `glsl-in` alone, without nee
 SPIR-V or WGSL frontend to enable them.
 The HLSL backend's texture-sampling offset cast preserves the offset's scalar or vector width,
 including `int` for 1D and `int3` for 3D textures instead of always using `int2`.
+The SPIR-V backend also declares `BuiltIn::SampleMask` interface variables as a 1-element array
+(`OpTypeArray` of 32-bit integer) accessed at index 0 per Vulkan `VUID-SampleMask-SampleMask-04359`,
+preventing driver crashes (e.g. `amdvlk64.dll` in 4x MSAA pipelines).
 
 ## DirectX Shader Compiler
 
@@ -181,7 +184,7 @@ stroke in `currentColor`.
 [Simple Icons](https://github.com/simple-icons/simple-icons) 13.21.0 (CC0 1.0). The logo is Discord's
 trademark, used only on the button that opens Horizon's Discord server.
 
-## AMD FidelityFX SDK (FSR 3.1 frame generation)
+## AMD FidelityFX SDK (FSR 3.1 frame generation, FSR 2 and FSR 3.1 upscaling)
 
 `crates/horizon-client-render/src/gfx/frame_gen/optical_flow.wgsl` and `interpolation.wgsl` are
 ports to WGSL of the optical flow and frame interpolation shaders of the
@@ -190,7 +193,12 @@ ports to WGSL of the optical flow and frame interpolation shaders of the
 [c6efa6bf7f20](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/c6efa6bf7f2027b3ec94f28578bb5965eabb9e55)),
 and `optical_flow.rs` and `interpolation.rs` follow the SDK's
 `sdk/src/components/{opticalflow/ffx_opticalflow.cpp,frameinterpolation/ffx_frameinterpolation.cpp}`
-(their passes, their order and their dispatch sizes). Copyright (C) 2024 Advanced Micro Devices,
+(their passes, their order and their dispatch sizes).
+On PC builds, `crates/horizon-client-render/src/gfx/fsr2.wgsl` (`fsr2.rs`) and `fsr3.wgsl` (`fsr3.rs`)
+are ports to WGSL of the FSR 2 and FSR 3.1.6 temporal upscalers from the
+[AMD FidelityFX SDK v2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0)
+(`Kits/FidelityFX/upscalers/fsr3/include/gpu/{fsr2,fsr3upscaler}`).
+Copyright (C) 2022-2026 Advanced Micro Devices,
 Inc., under the MIT license, whose text heads each file. AMD and FidelityFX are AMD's
 trademarks; Horizon is not affiliated with AMD.
 

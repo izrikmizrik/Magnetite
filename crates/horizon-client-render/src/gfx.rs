@@ -252,6 +252,12 @@ pub use prepared_model::{
 };
 mod arm_asr;
 mod block_entity_positions;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod fsr2;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod fsr3;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod fsr4;
 mod half;
 #[cfg(test)]
 mod inter_stage_tests;
@@ -2695,6 +2701,7 @@ impl Renderer {
         };
         // A solid terrain pipeline (`cull` faces culled, depth written, no blend) without HDR
         // output's lighting, and with it where the display offers HDR output.
+        let msaa_err = std::cell::RefCell::new(None::<String>);
         let solid_in = |layout: &wgpu::PipelineLayout,
                         label: &str,
                         vertex: &str,
@@ -2726,10 +2733,23 @@ impl Renderer {
                 msaa: None,
             };
             // 4x MSAA draws the solid quads in one pass: the cutout pass's pipelines get none.
-            let multisampled =
-                msaa.built() && fragment == "fs_solid" && !vertex.ends_with("_cutout");
+            let multisampled = msaa.built()
+                && msaa_err.borrow().is_none()
+                && fragment == "fs_solid"
+                && !vertex.ends_with("_cutout");
+            let msaa_pipe = if multisampled {
+                match smaa::caught(&device, || pair("fs_solid_msaa", msaa::SAMPLES)) {
+                    Ok(p) => Some(Box::new(p)),
+                    Err(e) => {
+                        *msaa_err.borrow_mut() = Some(e);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             SolidPipeline {
-                msaa: multisampled.then(|| Box::new(pair("fs_solid_msaa", msaa::SAMPLES))),
+                msaa: msaa_pipe,
                 ..pair(fragment, 1)
             }
         };
@@ -4266,6 +4286,10 @@ impl Renderer {
         // frames settle it for the picked pack (`follow_packed_layout`).
         let packed_quads = flat.is_some() && !pack_starts_wide && packed_wanted();
         packed::pack_quads(packed_quads);
+        let mut msaa = msaa;
+        if let Some(why) = msaa_err.into_inner() {
+            msaa.fail_build(why);
+        }
         let visbuf = flat
             .as_ref()
             .filter(|_| visbuffer::wanted(&device))
@@ -4365,6 +4389,8 @@ impl Renderer {
         // the shader as on Metal (A/B checks).
         let cull_env = std::env::var("HORIZON_GPU_CULL");
         let adapter_info = adapter.get_info();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        crate::fsr4_download::set_active_backend(adapter_info.backend);
         let cull = cull::Cull::supported(&adapter, &device)
             .filter(|_| occlusion_culling_requested(&adapter_info, cull_env.as_deref().ok()))
             .map(|depth_test| match cull_env.as_deref() {
@@ -6365,8 +6391,22 @@ impl Renderer {
             }
         }
         let taa = taa && self.world_post.temporal_supported();
+        let fxaa_ok = if antialias && !taa {
+            match self.world_post.fxaa_error() {
+                Some(why) => {
+                    crate::graphics::antialiasing_failed("FXAA", why.to_owned());
+                    false
+                }
+                None => {
+                    crate::graphics::antialiasing_started("FXAA");
+                    true
+                }
+            }
+        } else {
+            false
+        };
         self.world_post.scale = scale.clamp(0.25, 2.0);
-        self.world_post.antialias = antialias && !taa;
+        self.world_post.antialias = fxaa_ok;
         self.world_post.taa = taa;
         self.world_post.upscale = if taa { upscale.clamp(1.0, 4.0) } else { 1.0 };
         self.world_post.set_ratio(upscale);
@@ -11056,8 +11096,13 @@ impl Renderer {
                 let fxaa = (engine_resolve && self.world_post.resolves_spatially())
                     .then(|| self.world_post.resolved(&self.device))
                     .flatten()?;
-                self.world_post
-                    .finish(&self.queue, &mut encoder, &fxaa, self.own_timing.as_mut());
+                self.world_post.finish(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &fxaa,
+                    self.own_timing.as_mut(),
+                );
                 Some(fxaa)
             });
             native.run_output(external::WorldOutput {
@@ -11093,6 +11138,7 @@ impl Renderer {
             fg_made = self.draw_generated(&mut encoder, frame, &camera, &overlay, onto);
         } else if scaled.is_some() {
             self.world_post.finish(
+                &self.device,
                 &self.queue,
                 &mut encoder,
                 &view_target,

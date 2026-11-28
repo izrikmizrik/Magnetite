@@ -536,6 +536,9 @@ enum LocalType {
         image_type_id: Word,
     },
     Sampler,
+    SampleMaskArray {
+        element: Word,
+    },
     BindingArray {
         base: Handle<crate::Type>,
         size: u32,
@@ -961,6 +964,8 @@ pub struct Writer {
     cached_constants: crate::FastHashMap<CachedConstant, Word>,
     global_variables: HandleVec<crate::GlobalVariable, GlobalVariable>,
     std140_compat_uniform_types: crate::FastHashMap<Handle<crate::Type>, Std140CompatTypeInfo>,
+    /// `BuiltIn::SampleMask` IO variables wrapped as `OpTypeArray <elem> 1` per Vulkan VUID-SampleMask-SampleMask-04359.
+    sample_mask_vars: crate::FastHashMap<Word, (Word, spirv::StorageClass)>,
     fake_missing_bindings: bool,
     binding_map: BindingMap,
 

@@ -682,6 +682,36 @@ impl Game<'_> {
         if self.title.is_none() {
             self.update_remote_skins();
         }
+        self.handle_antialiasing_failure();
+    }
+
+    /// Disables anti-aliasing cleanly and records/notifies the error whenever any AA backend fails
+    /// to initialize, rebuild, allocate targets, or dispatch.
+    pub(in crate::game) fn handle_antialiasing_failure(&mut self) {
+        let Some((method, why)) = horizon_client::graphics::take_antialiasing_disable() else {
+            return;
+        };
+        let changed = self.settings.horizon.disable_antialiasing();
+        if changed && let Some(dir) = Self::options_path().parent() {
+            self.settings.horizon.save(dir);
+        }
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_msaa4x(false);
+            let scale =
+                super::frame_autotune::world_scale(&self.settings.horizon, &self.dynamic_resolution);
+            super::frame_autotune::apply_world_post(r, &self.settings.horizon, scale);
+        }
+        if self.title.is_none() {
+            let msg = lang::tr(
+                "Anti-aliasing disabled: %s failed (%s)",
+                &[&method, &why],
+            );
+            self.local_chat_line(
+                horizon_client::text::Text::literal(msg).with_color(0xFF_5555),
+                None,
+                horizon_client::chat::ChatSource::Client,
+            );
+        }
     }
     pub(super) fn resize_state_of(&self, size: winit::dpi::PhysicalSize<u32>) -> ResizeState {
         let viewport = self

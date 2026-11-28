@@ -840,3 +840,115 @@ fn the_right_button_steps_no_choice_as_vanillas_cycle_button() {
     );
     assert!(shell.screen.pressed.is_empty());
 }
+
+#[derive(Default)]
+struct DropdownScreen {
+    selected: usize,
+}
+const DD_ROW: u32 = 1;
+const DD_OPTS: [(&str, &str); 3] = [
+    ("Off", "No anti-aliasing."),
+    ("FSR 2", "FidelityFX Super Resolution 2."),
+    ("FSR 4", "FidelityFX Super Resolution 4."),
+];
+impl Screen for DropdownScreen {
+    type Page = u8;
+    type Row = u32;
+    fn title(&self) -> &'static str {
+        "Dropdown"
+    }
+    fn stamp(&self, _: &Settings) -> u64 {
+        stamp_of(&self.selected)
+    }
+    fn sheets(&self, _: &Settings) -> Vec<Sheet<u8, u32>> {
+        let options = DD_OPTS
+            .iter()
+            .map(|(l, d)| DropdownOption {
+                label: (*l).to_owned(),
+                description: (*d).to_owned(),
+            })
+            .collect();
+        vec![Sheet::new(
+            0,
+            "Main".to_owned(),
+            "Main page.".to_owned(),
+            vec![Group {
+                name: "AA",
+                rows: vec![Row::new(
+                    DD_ROW,
+                    "Anti-aliasing".to_owned(),
+                    Value::Dropdown {
+                        current: DD_OPTS[self.selected].0.to_owned(),
+                        selected: self.selected,
+                        options,
+                    },
+                )],
+            }],
+        )]
+    }
+    fn press(&mut self, _: &mut Settings, _: u32, _: bool) -> Vec<Output> {
+        Vec::new()
+    }
+    fn pick_dropdown(&mut self, _: &mut Settings, row: u32, index: usize) -> Vec<Output> {
+        if row == DD_ROW && index < DD_OPTS.len() {
+            self.selected = index;
+            vec![CHANGED]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+#[test]
+fn dropdown_opens_picks_by_click_or_keys_and_escape_closes_popup_only() {
+    let mut s = Settings::default();
+    let mut shell = Shell::<DropdownScreen>::default();
+    let at = shell.point_at(&s, SIZE, DD_ROW);
+
+    // Click row: opens popup, does not change selection yet.
+    assert_eq!(shell.click(&mut s, at, SIZE, false, false, false), [CLICK]);
+    assert!(shell.dropdown.is_some());
+    assert_eq!(shell.screen.selected, 0);
+
+    // Draw once so widgets are registered, then click item #1 ("FSR 2").
+    drawn(&mut shell, &s, [854, 480]);
+    let dd = shell.dropdown.as_ref().unwrap();
+    let panel = Shell::<DropdownScreen>::dropdown_panel_rect(dd, SIZE);
+    let item1 = middle(Shell::<DropdownScreen>::dropdown_item_rect(panel, 1));
+    assert_eq!(
+        shell.click(&mut s, item1, SIZE, false, false, false),
+        [CLICK, CHANGED]
+    );
+    assert!(shell.dropdown.is_none());
+    assert_eq!(shell.screen.selected, 1);
+
+    // Click row again -> click outside -> closes without changing selection.
+    assert_eq!(shell.click(&mut s, at, SIZE, false, false, false), [CLICK]);
+    assert!(shell.dropdown.is_some());
+    assert_eq!(
+        shell.click(&mut s, (10.0, 10.0), SIZE, false, false, false),
+        [CLICK]
+    );
+    assert!(shell.dropdown.is_none());
+    assert_eq!(shell.screen.selected, 1);
+
+    // Keyboard: Enter opens, Escape closes ONLY popup (no Output::Done), Enter+Down+Enter picks #2.
+    shell.set_focus(Some(Target::Row(DD_ROW)));
+    assert_eq!(shell.key(&mut s, K::Enter, None, false, SIZE), [CLICK]);
+    assert!(shell.dropdown.is_some());
+    assert!(shell.key(&mut s, K::Escape, None, false, SIZE).is_empty());
+    assert!(shell.dropdown.is_none());
+
+    assert_eq!(shell.key(&mut s, K::Enter, None, false, SIZE), [CLICK]);
+    assert!(
+        shell
+            .key(&mut s, K::ArrowDown, None, false, SIZE)
+            .is_empty()
+    );
+    assert_eq!(
+        shell.key(&mut s, K::Enter, None, false, SIZE),
+        [CLICK, CHANGED]
+    );
+    assert!(shell.dropdown.is_none());
+    assert_eq!(shell.screen.selected, 2);
+}

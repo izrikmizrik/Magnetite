@@ -49,6 +49,7 @@
     "crates/horizon-account/src/lib.rs authserver.ely.by",
     "crates/horizon-client-render/src/auth.rs authserver.ely.by",
     "crates/horizon-client-render/src/auth.rs skinsystem.ely.by",
+    "crates/horizon-client-render/src/fsr4_download.rs raw.githubusercontent.com",
     "crates/horizon-client-render/src/pack_browser.rs api.modrinth.com",
     "crates/horizon-client-render/src/skins.rs ely.by",
     "crates/horizon-client-render/src/skins.rs skinsystem.ely.by",

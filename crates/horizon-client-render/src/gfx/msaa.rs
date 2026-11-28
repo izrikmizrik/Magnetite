@@ -71,21 +71,49 @@ impl Msaa {
         (requested, half): (bool, bool),
     ) -> Self {
         let supported = supported(adapter, format);
-        if requested && !supported {
-            log::warn!("Horizon: 4x terrain MSAA isn't supported by this adapter's formats");
-        }
+        let mut active_req = requested;
+        let passes = if requested && !supported {
+            let msg = "4x multisampled formats are not supported by this GPU";
+            log::warn!("Horizon: {msg}");
+            crate::graphics::antialiasing_failed("4x MSAA", msg.to_owned());
+            active_req = false;
+            None
+        } else if requested && supported {
+            match Passes::new(kept, device, format, linear, half) {
+                Ok(p) => {
+                    crate::graphics::antialiasing_started("4x MSAA");
+                    Some(p)
+                }
+                Err(why) => {
+                    crate::graphics::antialiasing_failed("4x MSAA", why);
+                    active_req = false;
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Self {
             supported,
-            requested,
+            requested: active_req,
             rebuild: false,
             rebuildable: true,
             half,
             format,
             linear,
             active: false,
-            passes: (requested && supported)
-                .then(|| Passes::new(kept, device, format, linear, half)),
+            passes,
         }
+    }
+
+    /// Records a 4x MSAA build failure and cleanly turns off 4x MSAA on this renderer so
+    /// terrain renders single-sampled instead of crashing.
+    pub(super) fn fail_build(&mut self, why: String) {
+        self.requested = false;
+        self.active = false;
+        self.rebuild = false;
+        self.passes = None;
+        crate::graphics::antialiasing_failed("4x MSAA", why);
     }
 
     /// The Anti-aliasing Precision setting: built passes are built again in the precision it
@@ -96,8 +124,13 @@ impl Msaa {
         }
         self.half = half;
         if self.passes.is_some() {
-            self.passes = Some(Passes::new(kept, device, self.format, self.linear, half));
-            self.active = false;
+            match Passes::new(kept, device, self.format, self.linear, half) {
+                Ok(p) => {
+                    self.passes = Some(p);
+                    self.active = false;
+                }
+                Err(why) => self.fail_build(why),
+            }
         }
     }
 
@@ -118,25 +151,32 @@ impl Msaa {
 
     /// The targets at the size of `depth`, the scaled world's (the seed samples its colour,
     /// which the swapchain can't be), with a surface target where a native pack writes one
-    /// (`surface`). `None`, or video memory running out, draws this frame single-sampled; `None`
-    /// lets the targets go too (the title screen, a classic shader pack).
+    /// (`surface`). `None`, or video memory running out, draws this frame single-sampled and
+    /// records the failure; `None` lets the targets go too (the title screen, a classic pack).
     pub(super) fn fit(
         &mut self,
         device: &wgpu::Device,
         depth: Option<&wgpu::TextureView>,
         surface: bool,
     ) {
-        self.active = match (depth.map(wgpu::TextureView::texture), &mut self.passes) {
+        let fitted = match (depth.map(wgpu::TextureView::texture), &mut self.passes) {
             (Some(depth), Some(passes)) => {
-                passes.fit(device, [depth.width(), depth.height()], surface)
+                match passes.fit(device, [depth.width(), depth.height()], surface) {
+                    Ok(ok) => Ok(ok),
+                    Err(why) => Err(why),
+                }
             }
             // The targets go; a failure stays, so the next frame at its size doesn't try again.
             (None, Some(passes)) => {
                 passes.targets = None;
-                false
+                Ok(false)
             }
-            (_, None) => false,
+            (_, None) => Ok(false),
         };
+        match fitted {
+            Ok(active) => self.active = active,
+            Err(why) => self.fail_build(why),
+        }
     }
 
     /// Its targets ran out of video memory at `size` with `surface` (`fit`): such a frame draws
@@ -158,6 +198,12 @@ impl Msaa {
         if self.requested == on {
             return;
         }
+        if on && !self.supported {
+            let msg = "4x multisampled formats are not supported by this GPU";
+            log::warn!("Horizon: {msg}");
+            crate::graphics::antialiasing_failed("4x MSAA", msg.to_owned());
+            return;
+        }
         self.requested = on;
         if !on {
             // Switched off before the renderer was made again: nothing left to make.
@@ -167,8 +213,6 @@ impl Msaa {
                 passes.targets = None;
                 passes.failed = None;
             }
-        } else if !self.supported {
-            log::warn!("Horizon: 4x terrain MSAA isn't supported by this adapter's formats");
         } else if self.passes.is_none() {
             self.rebuild = true;
         }
@@ -264,6 +308,18 @@ impl Passes {
     /// `linear`: the frame holds linear light, which resolves tone-weighted. `half`: the
     /// resolve's colour maths in half precision where the device has it (`half::shader`).
     fn new(
+        kept: &reuse::On<'_>,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        linear: bool,
+        half: bool,
+    ) -> Result<Self, String> {
+        super::smaa::caught(device, || {
+            Self::build_passes(kept, device, format, linear, half)
+        })
+    }
+
+    fn build_passes(
         kept: &reuse::On<'_>,
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
@@ -378,16 +434,21 @@ impl Passes {
     }
 
     /// Whether the targets are there at `size`, made again where its size or `surface` changed.
-    fn fit(&mut self, device: &wgpu::Device, size: [u32; 2], surface: bool) -> bool {
+    fn fit(
+        &mut self,
+        device: &wgpu::Device,
+        size: [u32; 2],
+        surface: bool,
+    ) -> Result<bool, String> {
         if self
             .targets
             .as_ref()
             .is_some_and(|t| t.size == size && t.surface == surface)
         {
-            return true;
+            return Ok(true);
         }
         if self.failed == Some((size, surface)) {
-            return false;
+            return Ok(false);
         }
         // The old targets go first: a resize would otherwise hold both, as world_post's would.
         self.targets = None;
@@ -398,15 +459,16 @@ impl Passes {
         let targets = self.build(device, size, surface);
         let error = pollster::block_on(memory.pop()).or(pollster::block_on(validation.pop()));
         if let Some(error) = error {
+            let msg = format!("{error}");
             log::warn!(
-                "Horizon renderer: no video memory for 4x MSAA at {size:?}; terrain draws single-sampled ({error})"
+                "Horizon renderer: no video memory for 4x MSAA at {size:?}; terrain draws single-sampled ({msg})"
             );
             self.failed = Some((size, surface));
-            return false;
+            return Err(msg);
         }
         self.failed = None;
         self.targets = Some(targets);
-        true
+        Ok(true)
     }
 
     fn build(&self, device: &wgpu::Device, size: [u32; 2], surface: bool) -> Targets {

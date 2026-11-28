@@ -55,6 +55,7 @@ impl Game<'_> {
     /// changes"): when HDR or the pick (unless refused) call for another frame than the
     /// renderer's, it is made again before this frame draws.
     pub(super) fn follow_frame(&mut self) {
+        self.handle_antialiasing_failure();
         let split = self.options.paced_by_split || self.options.split_guest;
         // Split-screen's renderer isn't made again here, so the Anti-aliasing button offers
         // 4x MSAA there only where the renderer already has its pipelines.
@@ -73,6 +74,8 @@ impl Game<'_> {
         {
             if let Err(e) = self.rebuild_renderer() {
                 log::warn!("Horizon: the renderer for 4x MSAA could not be made: {e}");
+                horizon_client::graphics::antialiasing_failed("4x MSAA", e.to_string());
+                self.handle_antialiasing_failure();
             }
             return;
         }

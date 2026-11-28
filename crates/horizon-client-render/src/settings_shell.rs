@@ -460,6 +460,8 @@ pub(crate) struct RowView<'a> {
     pub(crate) value: Option<&'a str>,
     pub(crate) switch: Option<bool>,
     pub(crate) slider: Option<f32>,
+    /// A dropdown selector instead of `< >` cycling; `Some(open)` says whether its popup is open.
+    pub(crate) dropdown: Option<bool>,
     /// Can be used now.
     pub(crate) live: bool,
     pub(crate) hover: bool,
@@ -481,6 +483,7 @@ pub(crate) fn row(batch: &mut HudBatch, atlas: &HudAtlas, cols: &Columns, y: f32
         value,
         switch,
         slider,
+        dropdown,
         live,
         hover,
         focused,
@@ -570,6 +573,16 @@ pub(crate) fn row(batch: &mut HudBatch, atlas: &HudAtlas, cols: &Columns, y: f32
                 };
                 let chip = style::value_rect(start, right, y);
                 style::button(batch, atlas, chip, &value, (lit, live, false));
+            }
+            (None, None) if dropdown.is_some() => {
+                let value = Text::literal(value);
+                style::dropdown(
+                    batch,
+                    atlas,
+                    style::value_rect(start, right, y),
+                    &value,
+                    (lit, live, dropdown == Some(true)),
+                );
             }
             (None, None) => {
                 let value = Text::literal(value);
@@ -1091,6 +1104,13 @@ pub(crate) fn scroll_into_view(
 const SCROLL_RATE: f32 = 18.0;
 
 /// A row's value, which says how the shell draws and drives it.
+/// An option in a [`Value::Dropdown`] setting row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DropdownOption {
+    pub(crate) label: String,
+    pub(crate) description: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
     /// A tick box.
@@ -1098,6 +1118,12 @@ pub(crate) enum Value {
     /// A value stepped between `<` `>`, as it reads now: a press steps it on, a Shift press back,
     /// and focused, Left and Right do the same.
     Choice(String),
+    /// A dropdown selector: clicking or pressing Enter/Space opens the full list of choices.
+    Dropdown {
+        current: String,
+        selected: usize,
+        options: Vec<DropdownOption>,
+    },
     /// A slider: left and right step it (`steps`: its stops, else a pixel of the track), a press
     /// on the track sets it (a controller's focus does the same).
     Slider {
@@ -1301,9 +1327,10 @@ impl<R> Row<R> {
             } else {
                 lang::get_or("Off", "Off")
             }),
-            Value::Choice(text) | Value::Slider { text, .. } | Value::Read(text) => {
-                Some(text.clone())
-            }
+            Value::Choice(text)
+            | Value::Dropdown { current: text, .. }
+            | Value::Slider { text, .. }
+            | Value::Read(text) => Some(text.clone()),
             Value::Binding(binding) => Some(binding.text()),
             Value::Press | Value::Note => None,
         }
@@ -1397,6 +1424,10 @@ pub(crate) trait Screen {
     /// steps it as Right does; a screen with a list of its values opens it here.
     fn choose(&mut self, _s: &mut Settings, _row: Self::Row) -> Option<Vec<Output>> {
         None
+    }
+    /// An option was picked from a [`Value::Dropdown`] row.
+    fn pick_dropdown(&mut self, _s: &mut Settings, _row: Self::Row, _index: usize) -> Vec<Output> {
+        Vec::new()
     }
     /// A slider row moved to `position`.
     fn slide(&mut self, _s: &mut Settings, _row: Self::Row, _position: f32) {}
@@ -1625,6 +1656,15 @@ struct Built<P, R> {
     kept: (Option<R>, Option<R>),
 }
 
+/// An open [`Value::Dropdown`] popup menu: which row opened it, its trigger box, and its options.
+struct OpenDropdown<R> {
+    row: R,
+    anchor: [f32; 4],
+    selected: usize,
+    focus: usize,
+    options: Vec<DropdownOption>,
+}
+
 /// A screen on the shell, with all that isn't the screen's: where the list is, what has the focus,
 /// what is held and what is searched.
 pub(crate) struct Shell<S: Screen> {
@@ -1664,6 +1704,8 @@ pub(crate) struct Shell<S: Screen> {
     /// The page list as last drawn: what a press or a key picks is what is on the screen (the
     /// collapsed row's arrows sit either side of a name as wide as the font draws it).
     drawn: Option<PageList<S::Page>>,
+    /// Currently open dropdown menu, if any.
+    dropdown: Option<OpenDropdown<S::Row>>,
 }
 impl<S: Screen + Default> Default for Shell<S> {
     fn default() -> Self {
@@ -1692,6 +1734,7 @@ impl<S: Screen + Default> Default for Shell<S> {
             path: Vec::new(),
             pending: false,
             drawn: None,
+            dropdown: None,
         }
     }
 }
@@ -1768,6 +1811,7 @@ impl<S: Screen> Shell<S> {
     }
     /// Undo, gone once it has put the settings back.
     fn undo(&mut self, s: &mut Settings) -> Vec<Output> {
+        self.dropdown = None;
         let mut outputs = vec![CLICK, Output::Event(crate::options_ui::Event::Changed)];
         if let Some(before) = self.before.take() {
             outputs.extend(self.screen.undo(s, &before));
@@ -1779,6 +1823,7 @@ impl<S: Screen> Shell<S> {
     }
     /// Apply, which stays while the screen says changes wait for it.
     fn apply(&mut self, s: &mut Settings) -> Vec<Output> {
+        self.dropdown = None;
         let mut outputs = vec![CLICK];
         outputs.extend(self.screen.apply(s));
         self.rebuild();
@@ -1792,10 +1837,12 @@ impl<S: Screen> Shell<S> {
     pub(crate) fn show(&mut self, page: S::Page) {
         self.page = Some(page);
         self.path.clear();
+        self.dropdown = None;
     }
     /// Follow `row`'s link to `page`: it opens alone, and Escape comes back to the page the row
     /// is on (while searching, the page it was found on).
     fn follow(&mut self, row: S::Row, page: S::Page) -> Vec<Output> {
+        self.dropdown = None;
         let on = self.built.as_ref().and_then(|(_, view)| {
             let mut lines = view.lines.iter();
             let line = lines.find(|l| l.setting.is_some_and(|i| view.rows[i].id == row));
@@ -2034,6 +2081,7 @@ impl<S: Screen> Shell<S> {
     }
     /// Pick `page`: the plate shows it alone or, while searching, scrolls to its matches.
     fn pick(&mut self, page: S::Page, view: &View<S::Page, S::Row>) {
+        self.dropdown = None;
         self.page = Some(page);
         self.path.clear();
         self.scroll.amount = 0.0;
@@ -2189,8 +2237,65 @@ impl<S: Screen> Shell<S> {
     }
     /// The search changed: the list starts over at its top.
     fn searched(&mut self) {
+        self.dropdown = None;
         self.scroll.amount = 0.0;
         self.picked = None;
+    }
+    fn dropdown_panel_rect(dd: &OpenDropdown<S::Row>, screen: (f32, f32)) -> [f32; 4] {
+        let item_h = style::CONTROL_H;
+        let pad = 2.0;
+        let w = dd.anchor[2].max(128.0);
+        let x = (dd.anchor[0] + dd.anchor[2] - w).clamp(4.0, (screen.0 - w - 4.0).max(4.0));
+        let full_h = dd.options.len() as f32 * item_h + pad * 2.0;
+        let h = full_h.min((screen.1 - 12.0).max(item_h + pad * 2.0));
+        let below_y = dd.anchor[1] + dd.anchor[3] + 2.0;
+        let y = if below_y + h <= screen.1 - 6.0 {
+            below_y
+        } else {
+            (dd.anchor[1] - 2.0 - h).max(6.0)
+        };
+        [x, y, w, h]
+    }
+    fn dropdown_item_rect(panel: [f32; 4], index: usize) -> [f32; 4] {
+        let pad = 2.0;
+        [
+            panel[0] + pad,
+            panel[1] + pad + index as f32 * style::CONTROL_H,
+            panel[2] - pad * 2.0,
+            style::CONTROL_H,
+        ]
+    }
+    fn toggle_dropdown(
+        &mut self,
+        row: S::Row,
+        anchor: [f32; 4],
+        selected: usize,
+        options: Vec<DropdownOption>,
+    ) {
+        if self.dropdown.as_ref().is_some_and(|d| d.row == row) {
+            self.dropdown = None;
+            return;
+        }
+        let focus = selected.min(options.len().saturating_sub(1));
+        self.dropdown = Some(OpenDropdown {
+            row,
+            anchor,
+            selected: focus,
+            focus,
+            options,
+        });
+    }
+    fn pick_open_dropdown(&mut self, s: &mut Settings, index: usize) -> Vec<Output> {
+        let Some(dd) = self.dropdown.take() else {
+            return Vec::new();
+        };
+        if index >= dd.options.len() {
+            return vec![CLICK];
+        }
+        let mut outputs = vec![CLICK];
+        outputs.extend(self.screen.pick_dropdown(s, dd.row, index));
+        self.did(&outputs);
+        outputs
     }
     /// What the strip and the narrator say about `row`: a binding's wait, its missing button or
     /// its shared one, else what the row does. A row's own `chosen` outranks the binding's note
@@ -2283,6 +2388,12 @@ impl<S: Screen> Shell<S> {
                 Value::Slider { position, .. } => Some(position),
                 _ => None,
             },
+            dropdown: match row.value {
+                Value::Dropdown { .. } => {
+                    Some(self.dropdown.as_ref().is_some_and(|d| d.row == row.id))
+                }
+                _ => None,
+            },
             live: row.live,
             hover,
             focused,
@@ -2305,6 +2416,7 @@ impl<S: Screen> Shell<S> {
         view: &View<S::Page, S::Row>,
         described: Option<usize>,
         current: Option<S::Page>,
+        override_note: Option<(&str, &str)>,
     ) {
         let cols = &view.cols;
         let [x, y, w, _] = cols.dock;
@@ -2313,24 +2425,32 @@ impl<S: Screen> Shell<S> {
         let row = described.map(|i| &view.rows[i]);
         let why = row.and_then(|row| row.why.as_deref().filter(|_| !row.live));
         let said = row.map(|row| self.strip_text(row));
-        let (name, about, warning) = match (row, &said) {
-            (Some(row), Some(said)) => (
-                row.name.as_str(),
-                why.unwrap_or(said),
-                row.warning.as_deref(),
-            ),
-            _ => {
-                let Some(page) = view.pages.iter().find(|p| Some(p.id) == current) else {
-                    return;
-                };
-                (
-                    page.name.as_str(),
-                    page.about.as_str(),
-                    page.warning.as_deref(),
-                )
+        let (name, about, warning) = if let Some((label, desc)) = override_note {
+            (label, desc, None)
+        } else {
+            match (row, &said) {
+                (Some(row), Some(said)) => (
+                    row.name.as_str(),
+                    why.unwrap_or(said),
+                    row.warning.as_deref(),
+                ),
+                _ => {
+                    let Some(page) = view.pages.iter().find(|p| Some(p.id) == current) else {
+                        return;
+                    };
+                    (
+                        page.name.as_str(),
+                        page.about.as_str(),
+                        page.warning.as_deref(),
+                    )
+                }
             }
         };
-        match row.and_then(|row| row.cost) {
+        match if override_note.is_some() {
+            None
+        } else {
+            row.and_then(|row| row.cost)
+        } {
             // Its cost in its colour, after a square of it.
             Some(cost) => {
                 let line = format!("{name} · {}", lang::get(cost.label()));
@@ -2434,7 +2554,7 @@ impl<S: Screen + Default> Hosted for Shell<S> {
             lang::get("Results for \"%s\"").replace("%s", query)
         };
         self::plate(batch, atlas, &cols, &heading);
-        let over_list = cursor.1 >= cols.top && cursor.1 < cols.bottom;
+        let over_list = cursor.1 >= cols.top && cursor.1 < cols.bottom && self.dropdown.is_none();
         let mut described = None;
         let mut waiting = None;
         self::list(
@@ -2464,7 +2584,26 @@ impl<S: Screen + Default> Hosted for Shell<S> {
         if let Some((_, row)) = self.first_row(&view) {
             crate::widgets::focus_link(cols.search(), true, row);
         }
-        self.draw_dock(batch, atlas, &view, waiting.or(described), current);
+        let screen_size = (batch.width, batch.height);
+        let dd_override = self.dropdown.as_ref().and_then(|dd| {
+            let panel = Self::dropdown_panel_rect(dd, screen_size);
+            let hovered = (0..dd.options.len()).find(|&i| {
+                let [ix, iy, iw, ih] = Self::dropdown_item_rect(panel, i);
+                ui::hovered(cursor, ix, iy, iw, ih)
+            });
+            let active = hovered.or(self.keyed.then_some(dd.focus));
+            active
+                .and_then(|i| dd.options.get(i))
+                .map(|opt| (opt.label.as_str(), opt.description.as_str()))
+        });
+        self.draw_dock(
+            batch,
+            atlas,
+            &view,
+            waiting.or(described),
+            current,
+            dd_override,
+        );
         // Undo and Apply, over Done, only once there is something for them to do. A controller's
         // X presses Apply where there is one, else Undo.
         for (target, rect) in self.foot(&cols) {
@@ -2485,6 +2624,37 @@ impl<S: Screen + Default> Hosted for Shell<S> {
             };
             foot_button(batch, atlas, rect, &label, cursor, flags, room);
         }
+        if let Some(dd) = &self.dropdown {
+            let panel = Self::dropdown_panel_rect(dd, screen_size);
+            style::dropdown_panel(batch, atlas, panel);
+            for (i, opt) in dd.options.iter().enumerate() {
+                let item_rect = Self::dropdown_item_rect(panel, i);
+                let item_hover = ui::hovered(
+                    cursor,
+                    item_rect[0],
+                    item_rect[1],
+                    item_rect[2],
+                    item_rect[3],
+                );
+                let item_focused = self.keyed && dd.focus == i;
+                let selected = dd.selected == i;
+                crate::widgets::record(&opt.label, item_rect, true);
+                crate::widgets::target(item_rect);
+                crate::widgets::widget_cursor(item_hover, true);
+                crate::widgets::narratable(|| {
+                    crate::widgets::Narratable::button(opt.label.clone(), item_rect, true)
+                        .hovered(item_hover)
+                        .focused(item_focused)
+                });
+                style::dropdown_item(
+                    batch,
+                    atlas,
+                    item_rect,
+                    &Text::literal(opt.label.clone()),
+                    (item_hover, selected, item_focused),
+                );
+            }
+        }
     }
     fn click(
         &mut self,
@@ -2499,6 +2669,24 @@ impl<S: Screen + Default> Hosted for Shell<S> {
         // A click of its own: the focus a page opened on is the mouse's now.
         if !drag {
             self.focus_opened = None;
+        }
+        if !drag && !right && self.dropdown.is_some() {
+            let picked = self.dropdown.as_ref().and_then(|dd| {
+                let panel = Self::dropdown_panel_rect(dd, size);
+                (0..dd.options.len()).find(|&i| {
+                    let [ix, iy, iw, ih] = Self::dropdown_item_rect(panel, i);
+                    ui::hovered((x, y), ix, iy, iw, ih)
+                })
+            });
+            return if let Some(index) = picked {
+                self.pick_open_dropdown(s, index)
+            } else {
+                self.dropdown = None;
+                vec![CLICK]
+            };
+        }
+        if drag && self.dropdown.is_some() {
+            return Vec::new();
         }
         let view = self.view(s, size);
         let cols = view.cols;
@@ -2582,6 +2770,27 @@ impl<S: Screen + Default> Hosted for Shell<S> {
         {
             return self.reset(s, row.id);
         }
+        if !right
+            && !shift
+            && !self.clicks_step
+            && let Value::Dropdown {
+                selected,
+                ref options,
+                ..
+            } = row.value
+        {
+            let row_id = row.id;
+            let options = options.clone();
+            let (tx, tw) = cols.track();
+            let anchor = [
+                tx,
+                row_y + (style::ROW - style::CONTROL_H) / 2.0,
+                tw,
+                style::CONTROL_H,
+            ];
+            self.toggle_dropdown(row_id, anchor, selected, options);
+            return vec![CLICK];
+        }
         // A press on the track sets the value there; on the name, only focuses.
         let track = (x >= cols.track().0).then(|| cols.slider_at(x));
         self.activate(s, row, shift, track, self.clicks_step)
@@ -2623,6 +2832,9 @@ impl<S: Screen + Default> Hosted for Shell<S> {
         at: (f32, f32),
         amount: f32,
     ) -> Vec<Output> {
+        if self.dropdown.is_some() {
+            return Vec::new();
+        }
         if amount != 0.0 && s.extras.wheel_cycles_settings {
             let view = self.view(s, size);
             if let Some((row, _)) = self.row_at(&view, at).filter(|(row, _)| row.live)
@@ -2652,6 +2864,35 @@ impl<S: Screen + Default> Hosted for Shell<S> {
     ) -> Vec<Output> {
         use winit::keyboard::KeyCode as K;
         self.keep(s);
+        if let Some(dd) = &mut self.dropdown {
+            if key == K::Escape {
+                self.dropdown = None;
+                return Vec::new();
+            }
+            if key == K::ArrowUp {
+                self.keyed = true;
+                dd.focus = if dd.focus == 0 {
+                    dd.options.len().saturating_sub(1)
+                } else {
+                    dd.focus - 1
+                };
+                return Vec::new();
+            }
+            if key == K::ArrowDown {
+                self.keyed = true;
+                dd.focus = if dd.options.is_empty() {
+                    0
+                } else {
+                    (dd.focus + 1) % dd.options.len()
+                };
+                return Vec::new();
+            }
+            if matches!(key, K::Enter | K::NumpadEnter | K::Space) {
+                let focus = dd.focus;
+                return self.pick_open_dropdown(s, focus);
+            }
+            return Vec::new();
+        }
         if key == K::Escape {
             self.can_change_value = false;
             // Back out of a page a link opened, then out of the screen.
@@ -2752,6 +2993,32 @@ impl<S: Screen + Default> Hosted for Shell<S> {
                 }) => {
                     self.can_change_value = !self.can_change_value;
                     Vec::new()
+                }
+                Some(Row {
+                    id,
+                    value:
+                        Value::Dropdown {
+                            selected, options, ..
+                        },
+                    ..
+                }) => {
+                    let row_id = *id;
+                    let selected = *selected;
+                    let options = options.clone();
+                    let row_y = self
+                        .placed(&view)
+                        .find(|(r, _)| r.id == row_id)
+                        .map(|(_, ry)| ry)
+                        .unwrap_or(view.cols.top);
+                    let (tx, tw) = view.cols.track();
+                    let anchor = [
+                        tx,
+                        row_y + (style::ROW - style::CONTROL_H) / 2.0,
+                        tw,
+                        style::CONTROL_H,
+                    ];
+                    self.toggle_dropdown(row_id, anchor, selected, options);
+                    vec![CLICK]
                 }
                 Some(row) => self.activate(s, row, shift, None, false),
                 None => Vec::new(),

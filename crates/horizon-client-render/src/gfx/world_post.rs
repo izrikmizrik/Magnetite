@@ -152,7 +152,7 @@ pub struct Post {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     copy: wgpu::RenderPipeline,
-    fxaa: wgpu::RenderPipeline,
+    fxaa: Result<wgpu::RenderPipeline, String>,
     /// Contrast-adaptive sharpening of TAA's upscaled picture: the jittered frames are
     /// spread over more output pixels, and the blend softens edges.
     sharpen: wgpu::RenderPipeline,
@@ -187,6 +187,12 @@ pub struct Post {
     sgsr2: Option<Result<super::sgsr2::Sgsr2, String>>,
     /// Arm ASR's passes once built, or what kept the device from building them.
     arm: Option<Result<super::arm_asr::Arm, String>>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fsr2: Option<Result<super::fsr2::Fsr2, String>>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fsr3: Option<Result<super::fsr3::Fsr3, String>>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fsr4: Option<Result<super::fsr4::Fsr4, String>>,
     /// The camera this frame (`set_camera`): SGSR 2's and Arm ASR's depth clips read it.
     camera: super::arm_asr::Camera,
     /// The jitter's sequence length this frame (TAA's Halton phases): Arm ASR's locks age by it.
@@ -335,11 +341,14 @@ impl Post {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let fxaa = super::smaa::caught(device, || {
+            post_pipeline(device, &shader, &pipeline_layout, "fs_fxaa", format)
+        });
         Self {
             shader: shader.clone(),
             pipeline_layout: pipeline_layout.clone(),
             copy: post_pipeline(device, &shader, &pipeline_layout, "fs_copy", format),
-            fxaa: post_pipeline(device, &shader, &pipeline_layout, "fs_fxaa", format),
+            fxaa,
             sharpen: sharpen_pipeline(device, &shader, &pipeline_layout, format, 0.85),
             sharpness: 0.85,
             layout,
@@ -358,6 +367,12 @@ impl Post {
             temporal: Temporal::Taa,
             sgsr2: None,
             arm: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            fsr2: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            fsr3: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            fsr4: None,
             camera: super::arm_asr::Camera {
                 fov_y: 1.2,
                 aspect: 1.0,
@@ -416,6 +431,11 @@ impl Post {
         self.taa_error.as_deref()
     }
 
+    /// Why FXAA couldn't be built on this device, where it couldn't.
+    pub(super) fn fxaa_error(&self) -> Option<&str> {
+        self.fxaa.as_ref().err().map(String::as_str)
+    }
+
     /// The temporal method `taa` runs, from the Anti-aliasing setting. SGSR 2 is built the
     /// first time it is asked for; one the device can't build is recorded with why
     /// (`graphics::antialiasing_failed`), and the world draws without temporal anti-aliasing.
@@ -435,6 +455,35 @@ impl Post {
             record(temporal, built.as_ref().err());
             self.arm = Some(built);
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            if crate::fsr4_download::take_just_installed() {
+                self.fsr4 = None;
+            }
+            if temporal == Temporal::Fsr2 && self.fsr2.is_none() {
+                let built = super::fsr2::Fsr2::new(device);
+                record(temporal, built.as_ref().err());
+                self.fsr2 = Some(built);
+            }
+            if temporal == Temporal::Fsr3 && self.fsr3.is_none() {
+                let built = super::fsr3::Fsr3::new(device);
+                record(temporal, built.as_ref().err());
+                self.fsr3 = Some(built);
+            }
+            if temporal == Temporal::Fsr4 {
+                if matches!(self.fsr4, Some(Err(_))) && crate::fsr4_download::is_installed() {
+                    self.fsr4 = None;
+                }
+                if self.fsr4.is_none() {
+                    let mut built = super::fsr4::Fsr4::new(device);
+                    if let Ok(fsr4) = &mut built {
+                        fsr4.set_sharpness(self.sharpness);
+                    }
+                    record(temporal, built.as_ref().err());
+                    self.fsr4 = Some(built);
+                }
+            }
+        }
     }
 
     /// The temporal method `taa` runs.
@@ -448,10 +497,18 @@ impl Post {
             Temporal::Taa => self.taa_resources.is_some(),
             Temporal::Sgsr2 => matches!(self.sgsr2, Some(Ok(_))),
             Temporal::ArmAsr => matches!(self.arm, Some(Ok(_))),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr2 => matches!(self.fsr2, Some(Ok(_))),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr3 => matches!(self.fsr3, Some(Ok(_))),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr4 => matches!(self.fsr4, Some(Ok(_))),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            Temporal::Fsr2 | Temporal::Fsr3 | Temporal::Fsr4 => false,
         }
     }
 
-    /// The temporal method is an upscaler of its own (SGSR 2, Arm ASR), built.
+    /// The temporal method is an upscaler of its own (SGSR 2, Arm ASR, FSR 2/3/4), built.
     fn external_active(&self) -> bool {
         self.temporal != Temporal::Taa && self.temporal_supported()
     }
@@ -465,11 +522,13 @@ impl Post {
     /// The external upscaler's passes for `frame`, and the bindings that show its picture.
     fn resolve_external(
         &self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         frame: &UpscaleFrame<'_>,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) -> Option<&wgpu::BindGroup> {
+        let _ = device;
         match self.temporal {
             Temporal::Taa => None,
             Temporal::Sgsr2 => {
@@ -487,6 +546,41 @@ impl Post {
                     timing,
                 )
             }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr2 => {
+                let fsr2 = self.fsr2.as_ref()?.as_ref().ok()?;
+                fsr2.resolve(
+                    queue,
+                    encoder,
+                    frame,
+                    (self.camera, self.jitter_phases),
+                    timing,
+                )
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr3 => {
+                let fsr3 = self.fsr3.as_ref()?.as_ref().ok()?;
+                fsr3.resolve(
+                    queue,
+                    encoder,
+                    frame,
+                    (self.camera, self.jitter_phases),
+                    timing,
+                )
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr4 => {
+                let fsr4 = self.fsr4.as_ref()?.as_ref().ok()?;
+                match fsr4.resolve(device, queue, encoder, frame, self.camera, timing) {
+                    Ok(bg) => bg,
+                    Err(e) => {
+                        crate::graphics::antialiasing_failed("FSR 4", e);
+                        None
+                    }
+                }
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            Temporal::Fsr2 | Temporal::Fsr3 | Temporal::Fsr4 => None,
         }
     }
 
@@ -496,6 +590,14 @@ impl Post {
             Temporal::Taa => None,
             Temporal::Sgsr2 => self.sgsr2.as_ref()?.as_ref().ok()?.history(index),
             Temporal::ArmAsr => self.arm.as_ref()?.as_ref().ok()?.output(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr2 => self.fsr2.as_ref()?.as_ref().ok()?.output(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr3 => self.fsr3.as_ref()?.as_ref().ok()?.output(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr4 => self.fsr4.as_ref()?.as_ref().ok()?.output(),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            Temporal::Fsr2 | Temporal::Fsr3 | Temporal::Fsr4 => None,
         }
     }
 
@@ -733,6 +835,18 @@ impl Post {
                 if let Some(Ok(arm)) = &mut self.arm {
                     arm.forget();
                 }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    if let Some(Ok(fsr2)) = &mut self.fsr2 {
+                        fsr2.forget();
+                    }
+                    if let Some(Ok(fsr3)) = &mut self.fsr3 {
+                        fsr3.forget();
+                    }
+                    if let Some(Ok(fsr4)) = &mut self.fsr4 {
+                        fsr4.forget();
+                    }
+                }
                 break;
             }
             drop(target);
@@ -801,6 +915,23 @@ impl Post {
                 Some(Ok(arm)) => arm.fit(device, (&color, &depth), sizes, bind),
                 _ => return,
             },
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr2 => match &mut self.fsr2 {
+                Some(Ok(fsr2)) => fsr2.fit(device, (&color, &depth), sizes, bind),
+                _ => return,
+            },
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr3 => match &mut self.fsr3 {
+                Some(Ok(fsr3)) => fsr3.fit(device, (&color, &depth), sizes, bind),
+                _ => return,
+            },
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Temporal::Fsr4 => match &mut self.fsr4 {
+                Some(Ok(fsr4)) => fsr4.fit(device, (&color, &depth), sizes, bind),
+                _ => return,
+            },
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            Temporal::Fsr2 | Temporal::Fsr3 | Temporal::Fsr4 => return,
         };
         match fitted {
             // New histories hold nothing yet.
@@ -811,6 +942,14 @@ impl Post {
                 match self.temporal {
                     Temporal::Sgsr2 => self.sgsr2 = Some(Err(e)),
                     Temporal::ArmAsr => self.arm = Some(Err(e)),
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    Temporal::Fsr2 => self.fsr2 = Some(Err(e)),
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    Temporal::Fsr3 => self.fsr3 = Some(Err(e)),
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    Temporal::Fsr4 => self.fsr4 = Some(Err(e)),
+                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    Temporal::Fsr2 | Temporal::Fsr3 | Temporal::Fsr4 => {}
                     Temporal::Taa => {}
                 }
             }
@@ -971,6 +1110,10 @@ impl Post {
                 sharpness,
             );
             self.sharpness = sharpness;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let Some(Ok(fsr4)) = &mut self.fsr4 {
+                fsr4.set_sharpness(sharpness);
+            }
         }
     }
 
@@ -984,7 +1127,15 @@ impl Post {
         let shader = post_shader(device, half);
         let layout = &self.pipeline_layout;
         self.copy = post_pipeline(device, &shader, layout, "fs_copy", self.format);
-        self.fxaa = post_pipeline(device, &shader, layout, "fs_fxaa", self.format);
+        self.fxaa = super::smaa::caught(device, || {
+            post_pipeline(device, &shader, layout, "fs_fxaa", self.format)
+        });
+        if self.antialias
+            && let Err(e) = &self.fxaa
+        {
+            crate::graphics::antialiasing_failed("FXAA", e.clone());
+            self.antialias = false;
+        }
         self.sharpen = sharpen_pipeline(device, &shader, layout, self.format, self.sharpness);
         if let Some(res) = &mut self.taa_resources {
             match taa_pipeline(device, &shader, &res.pipeline_layout) {
@@ -1100,6 +1251,7 @@ impl Post {
     /// Draw the scaled world onto `screen`, through TAA when this frame's `jitter` had it on.
     pub fn finish(
         &self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         screen: &wgpu::TextureView,
@@ -1110,9 +1262,11 @@ impl Post {
             && self.external_active()
             && let Some(frame) = self.upscale_frame(self.output)
             && let Some(shown) =
-                self.resolve_external(queue, encoder, &frame, timing.as_deref_mut())
+                self.resolve_external(device, queue, encoder, &frame, timing.as_deref_mut())
         {
-            let pipeline = if self.taa_upscale() > 1.0 {
+            // FSR 4 applies its own CAS pass during dispatch when sharpness > 0.
+            let apply_sharpen = self.taa_upscale() > 1.0 && self.temporal != Temporal::Fsr4;
+            let pipeline = if apply_sharpen {
                 &self.sharpen
             } else {
                 &self.copy
@@ -1172,7 +1326,8 @@ impl Post {
                 .then(|| self.resolved(device))
                 .flatten();
             let frame = self.upscale_frame(self.output)?;
-            let shown = self.resolve_external(queue, encoder, &frame, timing.as_deref_mut())?;
+            let shown =
+                self.resolve_external(device, queue, encoder, &frame, timing.as_deref_mut())?;
             let Some(sharpened) = sharpened else {
                 return self.external_output(frame.index).cloned();
             };
@@ -1226,10 +1381,9 @@ impl Post {
         group: &wgpu::BindGroup,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) {
-        let pipeline = if self.antialias {
-            &self.fxaa
-        } else {
-            &self.copy
+        let pipeline = match &self.fxaa {
+            Ok(fxaa) if self.antialias => fxaa,
+            _ => &self.copy,
         };
         self.draw_onto(encoder, screen, group, pipeline, timing);
     }

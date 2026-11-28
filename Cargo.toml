@@ -114,7 +114,7 @@ large_enum_variant = "allow"
 # Drop this and the folder once a wgpu release has these fixes.
 [patch.crates-io]
 wgpu-hal = { path = "third_party/wgpu-hal" }
-# naga 30.0.1, with the fixes to its GLSL frontend that shader packs need (THIRD_PARTY_NOTICES.md).
+# naga 30.0.1, with the fixes to its GLSL frontend and SPIR-V SampleMask array wrapping (THIRD_PARTY_NOTICES.md).
 naga = { path = "third_party/naga" }
 # The Android port's winit 0.30.13: native content rect, pointer devices, gamepads and insets
 # (third_party/winit/PATCHES.md). Every change is behind cfg(android_platform).
