@@ -1,0 +1,94 @@
+# Magnetite for PC (Windows x86_64): builds magnetite.exe, horizon-client.exe,
+# horizon-ctl.exe (with MCP), and horizon-wasm-std.wasm, then packages a zip artifact.
+# Run manually (Actions -> pc-windows -> Run workflow) or on release tags.
+name: pc-windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*', 'e4mc-v*']
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  MAGNETITE_MSA_CLIENT_ID: ${{ vars.MAGNETITE_MSA_CLIENT_ID }}
+  MAGNETITE_TABLES_URL: ${{ vars.MAGNETITE_TABLES_URL }}
+  MAGNETITE_TABLES_SHA256: ${{ vars.MAGNETITE_TABLES_SHA256 }}
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows (x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: The version (the tag's, or a numbered dev build)
+        run: |
+          $ref = $env:GITHUB_REF_NAME
+          if ($ref -like 'e4mc-v*') {
+            $version = $ref.Substring(7)
+          } elseif ($ref -like 'v*') {
+            $version = $ref.Substring(1)
+          } else {
+            $version = "0.1.0-dev.$($env:GITHUB_RUN_NUMBER)"
+          }
+          "MAGNETITE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pc-windows
+      - name: Build PC binaries
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked --release -p horizon-game --bin magnetite --bin horizon-client
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release -p horizon-client-lib --features agent-control --bin horizon-ctl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build wasm standard library member
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist\stage | Out-Null
+          cargo run --locked -p cargo-horizon-mod -- wasm-std "$PWD\dist\stage\horizon-wasm-std.wasm"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package Windows zip
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item target\release\magnetite.exe dist\stage\
+          Copy-Item target\release\horizon-client.exe dist\stage\
+          Copy-Item target\release\horizon-ctl.exe dist\stage\
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, packaging\PLAY.txt dist\stage\
+          $zip = "dist\Magnetite-$($env:MAGNETITE_VERSION)-windows-x86_64.zip"
+          Compress-Archive -Path dist\stage\* -DestinationPath $zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magnetite-windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error
+      - name: Attach to the tag's GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ref = $env:GITHUB_REF_NAME
+          $title = "Magnetite $($env:MAGNETITE_VERSION)"
+          if ($ref -like 'e4mc-v*') { $title = "$title (e4mc)" }
+          gh release view $ref *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $ref --prerelease --title $title --notes-file packaging/release-notes.md
+            if ($LASTEXITCODE -ne 0) {
+              gh release view $ref *> $null
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+            }
+          }
+          gh release upload $ref "dist\Magnetite-$($env:MAGNETITE_VERSION)-windows-x86_64.zip" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

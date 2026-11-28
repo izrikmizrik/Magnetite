@@ -14,7 +14,7 @@ pub(super) const HELP: &[&str] = &[
     "container X Y Z [ITEM COUNT]   list a container, or add items to it",
 ];
 
-fn parse_state(text: &str) -> Result<BlockState> {
+pub(super) fn parse_state(text: &str) -> Result<BlockState> {
     let (name, props) = match text.split_once('[') {
         Some((name, rest)) => (name, rest.trim_end_matches(']')),
         None => (text, ""),
@@ -36,7 +36,7 @@ fn parse_state(text: &str) -> Result<BlockState> {
 }
 
 impl Game<'_> {
-    fn state_text(&self, state: BlockStateId) -> String {
+    pub(super) fn state_text(&self, state: BlockStateId) -> String {
         let Some(s) = self.pack.assets.registry.state(state) else {
             return "?".into();
         };
@@ -50,7 +50,7 @@ impl Game<'_> {
             .collect();
         format!("{}[{}]", s.name, props.join(","))
     }
-    fn put_block(&mut self, pos: [i32; 3], state: BlockStateId) -> Result<()> {
+    pub(super) fn put_block(&mut self, pos: [i32; 3], state: BlockStateId) -> Result<()> {
         self.world.block_entities.remove(&(pos[0], pos[1], pos[2]));
         self.level_set(pos, state)?;
         if !self.world.block_entities.stateful_entity(state.0)

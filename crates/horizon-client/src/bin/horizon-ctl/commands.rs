@@ -13,6 +13,8 @@ pub enum Ty {
     Enum(&'static [&'static str]),
     /// The rest of the line, spaces included.
     Rest,
+    /// A JSON object (or compact JSON string).
+    Json,
 }
 
 #[derive(Clone, Copy)]
@@ -389,6 +391,32 @@ pub const COMMANDS: &[Cmd] = &[
     cmd!("blocks", Observe, "blocks X1 Y1 Z1 X2 Y2 Z2", "the non-air blocks of a box, with counts per block",
         "At most 32768 blocks per request.", ["horizon-ctl blocks 0 60 0 15 70 15"],
         &BOX, mcp: true, local: false),
+    cmd!("terrain-map", Observe, "terrain-map X1 Z1 X2 Z2 [--step N]", "compact 2D heightmap, surface block palette and water mask",
+        "Scans loaded chunks over X1..X2 and Z1..Z2 (at most 4096 cells; increase --step for large areas).",
+        ["horizon-ctl terrain-map -32 -32 32 32", "horizon-ctl terrain-map -128 -128 128 128 --step 4"],
+        &[p("x1", Ty::Int, "corner X"), p("z1", Ty::Int, "corner Z"), p("x2", Ty::Int, "opposite X"), p("z2", Ty::Int, "opposite Z"),
+          flag("step", Ty::Int, "grid step in blocks (default 1)")], mcp: true, local: false),
+    cmd!("search-blocks", Observe, "search-blocks QUERY [--tag TAG] [--limit N]", "search block ids, placeable item ids and blockstate properties",
+        "Use * as QUERY to list all blocks matching --tag.",
+        ["horizon-ctl search-blocks stairs", "horizon-ctl search-blocks * --tag minecraft:logs --limit 50"],
+        &[p("query", Ty::Str, "substring of block id, or * for all"), flag("tag", Ty::Str, "block tag filter such as minecraft:planks"), flag("limit", Ty::Int, "max results (default 40, max 200)")], mcp: true, local: false),
+    cmd!("blueprint-list", Observe, "blueprint-list", "list saved reusable building blueprints", "",
+        ["horizon-ctl blueprint-list"], &[], mcp: true, local: false),
+    cmd!("build-scripts", Observe, "build-scripts", "list JSON build scripts in builds/ and validate their syntax", "",
+        ["horizon-ctl build-scripts"], &[], mcp: true, local: false),
+    cmd!("photo", Observe, "photo PATH [--box X1,Y1,Z1,X2,Y2,Z2] [--view VIEW] [--distance SCALE] [--from X,Y,Z] [--target TX,TY,TZ] [--yaw Y] [--pitch P] [--fov F] [--show-hud]", "place a detached camera cleanly without moving the player and take a photo",
+        "Automatically hides the HUD (unless --show-hud) and restores the player's camera right after the frame. Use --box with --view to frame a build automatically, or --from with --target (or --yaw/--pitch) for exact angles.",
+        ["horizon-ctl photo view.png --box 0,64,0,20,80,20 --view iso_ne", "horizon-ctl photo street.png --from 5,66,-10 --target 10,69,5"],
+        &[p("path", Ty::Str, "output PNG path"),
+          flag("box", Ty::Str, "bounding box X1,Y1,Z1,X2,Y2,Z2 to frame automatically"),
+          flag("view", Ty::Enum(&["iso_ne", "iso_nw", "iso_se", "iso_sw", "top", "north", "south", "east", "west", "street"]), "camera angle when --box is set (default iso_ne)"),
+          flag("distance", Ty::Num, "distance multiplier for --box framing (default 1.0)"),
+          flag("from", Ty::Str, "exact camera position X,Y,Z"),
+          flag("target", Ty::Str, "look target TX,TY,TZ when --from is set"),
+          flag("yaw", Ty::Num, "yaw in degrees when --from is set without --target"),
+          flag("pitch", Ty::Num, "pitch in degrees when --from is set without --target"),
+          flag("fov", Ty::Num, "field of view in degrees (default 70)"),
+          flag("show-hud", Ty::Bool, "keep HUD and hands visible instead of hiding them")], mcp: true, local: false),
     cmd!("find-block", Observe, "find-block BLOCK [RADIUS]", "the nearest loaded blocks of a kind",
         "Searches a cube of RADIUS (default 32, at most 64) around the player; returns the count and the 16 nearest.",
         ["horizon-ctl find-block oak_log", "horizon-ctl find-block diamond_ore 48"],
@@ -574,6 +602,37 @@ pub const COMMANDS: &[Cmd] = &[
         &[p("item", Ty::Enum(&["potion", "splash_potion", "lingering_potion", "tipped_arrow"]), "which item"), p("potion", Ty::Str, "potion id")], mcp: true, local: false),
     cmd!("fill", World, "fill X1 Y1 Z1 X2 Y2 Z2 BLOCK", "set a box of loaded blocks", "", ["horizon-ctl fill 0 64 0 4 64 4 glass"],
         &[BOX[0], BOX[1], BOX[2], BOX[3], BOX[4], BOX[5], p("block", Ty::Str, "block state")], mcp: true, local: false),
+    cmd!("build", World, "build JSON", "build platforms, buildings, roofs, arches, roads, palettes or terraform",
+        "Creative mode allows unlimited placement and terraforming; survival mode uses only blocks present in inventory and refuses overwriting existing solid blocks unless filter=\"keep\". Supports origin, rotation (0/90/180/270), mirror (none/left_right/front_back), seed, dry_run, and ops: set, box (solid/hollow/walls/outline/floor), line, cylinder, sphere (dome), cone, roof (gable/hip/flat/pagoda), arch, road, repeat, terraform (flatten/smooth/paint_surface). Block fields accept strings, weighted palettes, gradients, or patterns.",
+        ["horizon-ctl build '{\"origin\":[0,64,0],\"ops\":[{\"op\":\"box\",\"from\":[0,0,0],\"to\":[8,0,8],\"block\":\"stone_bricks\"}]}'"],
+        &[p("spec", Ty::Json, "build specification object with origin, rotation, mirror, seed, dry_run and ops")], mcp: true, local: false),
+    cmd!("build-script", World, "build-script NAME [--x X --y Y --z Z] [--rotation 0|90|180|270] [--mirror none|left_right|front_back] [--check]", "pre-validate and run a JSON build script from builds/<NAME>.json",
+        "Supports # and // comments in the JSON file. Validates every step, block id, blueprint, and survival inventory requirement before placing a single block. Use --check for a dry-run validation.",
+        ["horizon-ctl build-script medieval_town --check", "horizon-ctl build-script medieval_town --x 100 --y 64 --z 200 --rotation 90"],
+        &[p("name", Ty::Str, "script name (without .json) from builds/"),
+          flag("x", Ty::Int, "override origin X (must pass --x, --y, --z together)"),
+          flag("y", Ty::Int, "override origin Y"),
+          flag("z", Ty::Int, "override origin Z"),
+          flag("rotation", Ty::Int, "additional rotation: 0, 90, 180 or 270"),
+          flag("mirror", Ty::Enum(&["none", "left_right", "front_back"]), "override mirror axis"),
+          flag("check", Ty::Bool, "validate syntax, blocks and survival inventory without placing anything")], mcp: true, local: false),
+    cmd!("build-undo", World, "build-undo [STEPS]", "undo the last 1..N builds and refund survival items locally", "",
+        ["horizon-ctl build-undo", "horizon-ctl build-undo 3"],
+        &[opt("steps", Ty::Int, "how many recent builds to undo (default 1)")], mcp: true, local: false),
+    cmd!("blueprint-save", World, "blueprint-save NAME X1 Y1 Z1 X2 Y2 Z2 [--include-air]", "save a world region as a reusable blueprint", "",
+        ["horizon-ctl blueprint-save cottage 0 64 0 8 72 8"],
+        &[p("name", Ty::Str, "blueprint name (letters, digits, - and _)"), BOX[0], BOX[1], BOX[2], BOX[3], BOX[4], BOX[5], flag("include-air", Ty::Bool, "store air blocks too")], mcp: true, local: false),
+    cmd!("blueprint-place", World, "blueprint-place NAME X Y Z [--rotation 0|90|180|270] [--mirror none|left_right|front_back] [--remap JSON] [--ground-adapt] [--dry-run]", "place a saved blueprint with rotation, palette remap and ground adaptation",
+        "Creative mode places freely; survival mode consumes inventory items. --ground-adapt extends lowest solid blocks downward to meet terrain.",
+        ["horizon-ctl blueprint-place cottage 20 64 10 --rotation 90 --ground-adapt"],
+        &[p("name", Ty::Str, "blueprint name from blueprint-list"), BLOCK_XYZ[0], BLOCK_XYZ[1], BLOCK_XYZ[2],
+          flag("rotation", Ty::Int, "0, 90, 180 or 270"), flag("mirror", Ty::Enum(&["none", "left_right", "front_back"]), "mirror axis"),
+          flag("remap", Ty::Json, "block palette replacement map, e.g. {\"oak_planks\":\"spruce_planks\"}"),
+          flag("ground-adapt", Ty::Bool, "extend foundation columns down to solid ground"),
+          flag("dry-run", Ty::Bool, "preview block counts and required items without placing")], mcp: true, local: false),
+    cmd!("blueprint-delete", World, "blueprint-delete NAME", "delete a saved blueprint from memory and disk", "",
+        ["horizon-ctl blueprint-delete cottage"],
+        &[p("name", Ty::Str, "blueprint name from blueprint-list")], mcp: true, local: false),
     cmd!("container", World, "container X Y Z [ITEM COUNT]", "list a container's items, or add items to it", "", ["horizon-ctl container 3 64 1", "horizon-ctl container 3 64 1 diamond 3"],
         &[BLOCK_XYZ[0], BLOCK_XYZ[1], BLOCK_XYZ[2], opt("item", Ty::Str, "item to add"), opt("count", Ty::Int, "how many")], mcp: true, local: false),
     cmd!("render-distance", World, "render-distance N", "chunks, 2..128", "", ["horizon-ctl render-distance 8"], &[p("chunks", Ty::Int, "render distance")], mcp: false, local: false),
@@ -760,6 +819,7 @@ pub fn markdown() -> String {
                         Ty::Rest => "text".to_owned(),
                         Ty::Bool => "boolean".to_owned(),
                         Ty::Enum(v) => v.join(", "),
+                        Ty::Json => "json".to_owned(),
                     };
                     let name = if p.flag {
                         format!("--{}", p.name)
@@ -851,6 +911,7 @@ pub fn schema(c: &Cmd) -> Value {
             Ty::Str | Ty::Rest => json!({ "type": "string" }),
             Ty::Bool => json!({ "type": "boolean" }),
             Ty::Enum(values) => json!({ "type": "string", "enum": values }),
+            Ty::Json => json!({ "type": "object" }),
         };
         s["description"] = json!(p.help);
         props.insert(p.name.to_owned(), s);
@@ -898,8 +959,19 @@ pub fn line_for(c: &Cmd, args: &Value) -> Result<Vec<String>, String> {
                 }
                 continue;
             }
-            Some(Value::String(s)) => s.clone(),
+            Some(Value::String(s)) => {
+                if p.ty == Ty::Json {
+                    let parsed: Value = serde_json::from_str(s)
+                        .map_err(|e| format!("{} must be valid JSON: {e}", p.name))?;
+                    serde_json::to_string(&parsed).map_err(|e| e.to_string())?
+                } else {
+                    s.clone()
+                }
+            }
             Some(Value::Number(n)) => n.to_string(),
+            Some(other @ Value::Object(_)) if p.ty == Ty::Json => {
+                serde_json::to_string(other).map_err(|e| e.to_string())?
+            }
             Some(other) => {
                 return Err(format!(
                     "{} must be a {}, not {other}",
@@ -921,13 +993,16 @@ pub fn line_for(c: &Cmd, args: &Value) -> Result<Vec<String>, String> {
             _ => {}
         }
         if p.flag {
+            if p.ty == Ty::Json && text.chars().any(char::is_whitespace) {
+                return Err(format!("{} JSON flag must not contain whitespace", p.name));
+            }
             flags.push(format!("--{}", p.name));
             flags.push(text);
         } else {
             if let Some(missing) = gap {
                 return Err(format!("{} needs {missing} to be given too", p.name));
             }
-            if p.ty == Ty::Rest {
+            if matches!(p.ty, Ty::Rest | Ty::Json) {
                 rest = Some(text);
             } else if text.contains(char::is_whitespace) || text.is_empty() {
                 return Err(format!("{} must be a single word", p.name));
@@ -947,6 +1022,7 @@ fn ty_name(ty: Ty) -> &'static str {
         Ty::Int => "integer",
         Ty::Num => "number",
         Ty::Bool => "boolean",
+        Ty::Json => "object",
         _ => "string",
     }
 }
@@ -1033,6 +1109,63 @@ mod tests {
             line_for(open, &json!({ "world": "A", "mode": "creative" }))
                 .unwrap_err()
                 .contains("seed")
+        );
+        let build = find("build").unwrap();
+        assert_eq!(
+            line_for(
+                build,
+                &json!({ "spec": { "origin": [0, 64, 0], "ops": [] } })
+            )
+            .unwrap(),
+            ["build", "{\"ops\":[],\"origin\":[0,64,0]}"]
+        );
+        let bp = find("blueprint-place").unwrap();
+        assert_eq!(
+            line_for(
+                bp,
+                &json!({
+                    "name": "hut",
+                    "x": 10,
+                    "y": 64,
+                    "z": 20,
+                    "rotation": 90,
+                    "remap": { "oak_planks": "spruce_planks" },
+                    "ground-adapt": true
+                })
+            )
+            .unwrap(),
+            [
+                "blueprint-place",
+                "hut",
+                "10",
+                "64",
+                "20",
+                "--rotation",
+                "90",
+                "--remap",
+                "{\"oak_planks\":\"spruce_planks\"}",
+                "--ground-adapt"
+            ]
+        );
+        let photo = find("photo").unwrap();
+        assert_eq!(
+            line_for(
+                photo,
+                &json!({
+                    "path": "shot.png",
+                    "box": "0,64,0,10,74,10",
+                    "view": "iso_ne"
+                })
+            )
+            .unwrap(),
+            [
+                "photo",
+                "shot.png",
+                "--box",
+                "0,64,0,10,74,10",
+                "--view",
+                "iso_ne"
+            ]
         );
     }
 

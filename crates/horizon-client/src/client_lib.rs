@@ -62,6 +62,8 @@ pub mod boot_screen;
 pub mod boss_overlay;
 pub mod breathing;
 pub mod build_mismatch;
+#[cfg(feature = "agent-control")]
+pub mod builder;
 pub mod cauldron;
 pub mod chunk_io;
 pub mod client_perf;

@@ -113,7 +113,7 @@ impl Args<'_> {
     fn has(&self, flag: &str) -> bool {
         self.flags.contains_key(flag)
     }
-    fn num(&self, flag: &str, default: f64) -> Result<f64> {
+    pub(super) fn num(&self, flag: &str, default: f64) -> Result<f64> {
         match self.flags.get(flag) {
             Some(Some(v)) => Ok(v.parse()?),
             Some(None) => Err(format!("--{flag} needs a value").into()),
@@ -1022,6 +1022,7 @@ impl Game<'_> {
         if let Some(g) = self.agent.glide.take() {
             let _ = g.reply.send(reply);
         }
+        self.builder_cancel(why);
         self.release_agent_keys();
     }
     fn release_agent_keys(&mut self) {

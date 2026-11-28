@@ -1774,6 +1774,9 @@ struct Game<'a> {
     /// Who caused each input event: a person, an agent or the game (game/runtime/input_trace.rs).
     #[cfg(feature = "agent-control")]
     input_trace: input_trace::InputTrace,
+    /// Command-based building state: undo stack, blueprints, and remote queue (game/runtime/builder_control.rs).
+    #[cfg(feature = "agent-control")]
+    builder: builder_control::BuilderState,
     /// A repro recording, export or replay (game/runtime/repro.rs).
     repro: repro::Repro,
     /// The health history and client captures (game/profile_capture.rs).
@@ -2731,10 +2734,8 @@ impl Game<'_> {
                 y: p.position.y,
                 descending: p.velocity.y < 0.0,
                 fall_distance: p.fall_distance,
-                main_hand_item: main_hand.map_or_else(
-                    || Arc::clone(air_item),
-                    |stack| Arc::clone(&stack.item),
-                ),
+                main_hand_item: main_hand
+                    .map_or_else(|| Arc::clone(air_item), |stack| Arc::clone(&stack.item)),
                 main_hand_count: main_hand.map_or(0, |stack| stack.count as i32),
                 leather_boots: worn_boots::leather_boots(&self.armor),
             }
@@ -2924,13 +2925,18 @@ impl Game<'_> {
         if self.with_level_scratch.vecs.fire_players.capacity() < scratch.fire_players.capacity() {
             self.with_level_scratch.vecs.fire_players = scratch.fire_players;
         }
-        if self.with_level_scratch.vecs.trigger_hooks.capacity() < scratch.trigger_hooks.capacity() {
+        if self.with_level_scratch.vecs.trigger_hooks.capacity() < scratch.trigger_hooks.capacity()
+        {
             self.with_level_scratch.vecs.trigger_hooks = scratch.trigger_hooks;
         }
-        if self.with_level_scratch.vecs.trigger_extras.capacity() < scratch.trigger_extras.capacity() {
+        if self.with_level_scratch.vecs.trigger_extras.capacity()
+            < scratch.trigger_extras.capacity()
+        {
             self.with_level_scratch.vecs.trigger_extras = scratch.trigger_extras;
         }
-        if self.with_level_scratch.vecs.open_containers.capacity() < scratch.open_containers.capacity() {
+        if self.with_level_scratch.vecs.open_containers.capacity()
+            < scratch.open_containers.capacity()
+        {
             self.with_level_scratch.vecs.open_containers = scratch.open_containers;
         }
         if self.with_level_scratch.vecs.golem_chests.capacity() < scratch.golem_chests.capacity() {
@@ -10306,6 +10312,8 @@ impl Game<'_> {
                     if let Some(result) = &finished
                         && let Some(reply) = self.pending_screenshot.take()
                     {
+                        #[cfg(feature = "agent-control")]
+                        self.restore_photo_camera();
                         let _ = reply.send(
                             match result {
                                 Ok([w, h]) => {
@@ -10947,6 +10955,8 @@ impl<'a> Game<'a> {
             events: Default::default(),
             #[cfg(feature = "agent-control")]
             input_trace: Default::default(),
+            #[cfg(feature = "agent-control")]
+            builder: Default::default(),
             repro: Default::default(),
             profile: profile_capture::Profile::new(slow_frame_ms),
             tick_script: tick_script::TickScript::from_env(),

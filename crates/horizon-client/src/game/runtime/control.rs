@@ -19,8 +19,8 @@ const PROTOCOL: &str = "0.1.0";
 
 /// The command groups the game serves, as `help` chains them: what `hello` reports as its features.
 const FEATURES: &[&str] = &[
-    "game", "station", "blocks", "lan", "friends", "render", "sculk", "agent", "ui", "options",
-    "events", "saves", "pad", "studio",
+    "game", "station", "blocks", "builder", "lan", "friends", "render", "sculk", "agent", "ui",
+    "options", "events", "saves", "pad", "studio",
 ];
 
 /// `hello`: the protocol the socket speaks, the game's release and the command groups it serves.
@@ -221,6 +221,7 @@ impl Game<'_> {
         self.poll_repro(event_loop);
         self.poll_profile();
         self.advance_agent();
+        self.poll_builder();
         for request in self.ui_wait.ready() {
             self.answer(request, event_loop);
         }
@@ -401,6 +402,11 @@ impl Game<'_> {
         if let Some(value) = self.block_command(&words)? {
             return Ok(Some(value));
         }
+        match self.builder_command(&words, line, reply)? {
+            super::agent::Handled::Reply(value) => return Ok(Some(value)),
+            super::agent::Handled::Deferred => return Ok(None),
+            super::agent::Handled::No => {}
+        }
         match self.ui_command(&words, line, reply, event_loop)? {
             super::agent::Handled::Reply(value) => return Ok(Some(value)),
             super::agent::Handled::Deferred => return Ok(None),
@@ -449,6 +455,7 @@ impl Game<'_> {
                 .iter()
                 .chain(super::station_control::HELP)
                 .chain(super::blockctl::HELP)
+                .chain(super::builder_control::HELP)
                 .chain(super::lan::HELP)
                 .chain(super::friends::HELP)
                 .chain(super::render_control::HELP)
@@ -1394,7 +1401,7 @@ impl Game<'_> {
         self.save_game()
     }
 
-    fn require_world(&self) -> Result<()> {
+    pub(super) fn require_world(&self) -> Result<()> {
         if self.title.is_some() {
             return Err("no world open; use: open WORLD [SEED] [creative]".into());
         }

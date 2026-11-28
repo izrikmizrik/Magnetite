@@ -6,7 +6,7 @@ use crate::{Session, commands};
 use serde_json::{Value, json};
 
 /// What an agent reads before its first call.
-const INSTRUCTIONS: &str = "Play Horizon, a Rust reimplementation of Minecraft Java Edition. Start with launch (it finds the game installed by the Horizon launcher and opens or creates a world), then read the world with state, inventory, screen, entities and find_block, and act with goto, look_at_block, break, place, interact, click_slot and click_button. Actions block until they finish and report what happened. Coordinates are block coordinates; yaw 0 faces south (+Z).";
+const INSTRUCTIONS: &str = "Play Horizon, a Rust reimplementation of Minecraft Java Edition. Start with launch (it finds the game installed by the Horizon launcher and opens or creates a world), then read the world with state, inventory, screen, entities, find_block, terrain_map and search_blocks, and act with goto, look_at_block, break, place, interact, click_slot and click_button. For command-based construction (unlimited blocks/terraforming in creative, inventory-limited in survival, working locally and on servers), use build, build_script (JSON scripts with # comments in builds/, pre-validated before placing), build_scripts, blueprint_save, blueprint_place, blueprint_list, blueprint_delete, build_undo, and photo (detached camera screenshot). Actions block until they finish and report what happened. Coordinates are block coordinates; yaw 0 faces south (+Z).";
 
 /// The revisions this server advertises: `horizon_mcp` serves them (`2026-07-28` stateless,
 /// `2025-06-18` for the clients that still open with `initialize`).
@@ -28,6 +28,13 @@ fn tools() -> Vec<Value> {
             if c.name == "screenshot" {
                 schema = json!({ "type": "object", "properties": {} });
                 description = "Capture the game window and return it as a PNG image.".into();
+            } else if c.name == "photo" {
+                if let Some(req) = schema["required"].as_array_mut() {
+                    req.retain(|v| v != "path");
+                }
+                if let Some(p) = schema["properties"].get_mut("path") {
+                    p["description"] = json!("Optional PNG file path to also save on disk; omit to return the image inline only");
+                }
             }
             let mut tool = json!({ "name": commands::tool_name(c), "description": description, "inputSchema": schema });
             if let Some(out) = commands::reply_schema(c) {
@@ -86,6 +93,10 @@ fn still(cmd: &commands::Cmd) -> bool {
                 | "resume"
                 | "inventory"
                 | "ui"
+                | "terrain-map"
+                | "search-blocks"
+                | "blueprint-list"
+                | "build-scripts"
         )
 }
 
@@ -142,6 +153,52 @@ impl Session {
                         })
                 });
             let _ = std::fs::remove_file(&path);
+            return match result {
+                Ok((reply, png)) => (
+                    vec![
+                        json!({ "type": "image", "data": base64(&png), "mimeType": "image/png" }),
+                        text(&reply),
+                    ],
+                    false,
+                ),
+                Err(f) => (vec![text(&f.reply)], true),
+            };
+        }
+        if cmd.name == "photo" {
+            let explicit_path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from);
+            let temp_path =
+                std::env::temp_dir().join(format!("horizon-ctl-photo-{}.png", std::process::id()));
+            let target_path = explicit_path.clone().unwrap_or_else(|| temp_path.clone());
+            let mut forwarded = args.clone();
+            if let Some(obj) = forwarded.as_object_mut() {
+                obj.insert(
+                    "path".into(),
+                    Value::String(target_path.display().to_string()),
+                );
+            }
+            let words = match commands::line_for(cmd, &forwarded) {
+                Ok(w) => w,
+                Err(e) => return (vec![text(&json!({ "error": e, "kind": "usage" }))], true),
+            };
+            let result = self.run(&words).and_then(|mut reply| {
+                if let Some(p) = &explicit_path {
+                    reply["saved_path"] = Value::String(p.display().to_string());
+                }
+                std::fs::read(&target_path)
+                    .map(|png| (reply, png))
+                    .map_err(|e| crate::Failure {
+                        reply: json!({ "error": format!("{}: {e}", target_path.display()) }),
+                        status: 1,
+                    })
+            });
+            if explicit_path.is_none() {
+                let _ = std::fs::remove_file(&temp_path);
+            }
             return match result {
                 Ok((reply, png)) => (
                     vec![
