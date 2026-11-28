@@ -11,6 +11,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
   MAGNETITE_MSA_CLIENT_ID: ${{ vars.MAGNETITE_MSA_CLIENT_ID }}
   MAGNETITE_TABLES_URL: ${{ vars.MAGNETITE_TABLES_URL }}
   MAGNETITE_TABLES_SHA256: ${{ vars.MAGNETITE_TABLES_SHA256 }}
@@ -49,13 +50,12 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: pc-windows
+          key: pc-windows-v2
+          cache-workspace-crates: true
       - name: Build PC binaries
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --locked --release -p horizon-game --bin magnetite --bin horizon-client
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --locked --release -p horizon-client-lib --features agent-control --bin horizon-ctl
+          cargo build --locked --release -p horizon-game --bin magnetite --bin horizon-client -p horizon-client-lib --features horizon-client-lib/agent-control --bin horizon-ctl
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build wasm standard library member
         run: |

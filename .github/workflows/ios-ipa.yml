@@ -12,6 +12,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
   # Built into the game (option_env!): the Azure app for Microsoft sign-in and the tables release
   # for the game files. Repository variables, not secrets: client IDs and release URLs are public.
   MAGNETITE_MSA_CLIENT_ID: ${{ vars.MAGNETITE_MSA_CLIENT_ID }}
@@ -45,7 +46,8 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ios-ipa
+          key: ios-ipa-v2
+          cache-workspace-crates: true
       - name: Build the magnetite executable
         # LuaJIT (horizon-mod-lua) builds its host tools for an iOS target only when told so.
         env:
