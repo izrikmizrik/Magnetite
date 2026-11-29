@@ -440,7 +440,8 @@ impl Post {
     /// first time it is asked for; one the device can't build is recorded with why
     /// (`graphics::antialiasing_failed`), and the world draws without temporal anti-aliasing.
     pub(super) fn set_temporal(&mut self, device: &wgpu::Device, temporal: Temporal) {
-        if temporal != self.temporal {
+        let switched = temporal != self.temporal;
+        if switched {
             // The history the other method kept means nothing to this one.
             self.taa_previous = None;
             self.temporal = temporal;
@@ -471,7 +472,7 @@ impl Post {
                 self.fsr3 = Some(built);
             }
             if temporal == Temporal::Fsr4 {
-                if matches!(self.fsr4, Some(Err(_))) && crate::fsr4_download::is_installed() {
+                if switched && matches!(self.fsr4, Some(Err(_))) {
                     self.fsr4 = None;
                 }
                 if self.fsr4.is_none() {

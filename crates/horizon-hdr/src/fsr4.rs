@@ -472,8 +472,8 @@ mod win64 {
                     let cmd = hal_enc.raw_handle();
                     let raw_dev = hal_device.raw_device();
 
-                    // `cs_prep` wrote `color` & `motion_vectors` in GENERAL layout; transition them
-                    // to SHADER_READ_ONLY_OPTIMAL before handing them to FidelityFX.
+                    // `fs_prep` rendered `color` & `motion_vectors` into COLOR_ATTACHMENT_OPTIMAL;
+                    // transition them to SHADER_READ_ONLY_OPTIMAL before handing them to FidelityFX.
                     let subresource = vk::ImageSubresourceRange {
                         aspect_mask: vk::ImageAspectFlags::COLOR,
                         base_mip_level: 0,
@@ -483,18 +483,18 @@ mod win64 {
                     };
                     let pre_barriers = [
                         vk::ImageMemoryBarrier::default()
-                            .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                            .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
                             .dst_access_mask(vk::AccessFlags::SHADER_READ)
-                            .old_layout(vk::ImageLayout::GENERAL)
+                            .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                             .image(color_img)
                             .subresource_range(subresource),
                         vk::ImageMemoryBarrier::default()
-                            .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                            .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
                             .dst_access_mask(vk::AccessFlags::SHADER_READ)
-                            .old_layout(vk::ImageLayout::GENERAL)
+                            .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -514,7 +514,8 @@ mod win64 {
                     ];
                     raw_dev.cmd_pipeline_barrier(
                         cmd,
-                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                            | vk::PipelineStageFlags::COMPUTE_SHADER,
                         vk::PipelineStageFlags::COMPUTE_SHADER,
                         vk::DependencyFlags::empty(),
                         &[],
@@ -589,15 +590,16 @@ mod win64 {
 
                     let rc = (self.dispatch_fn)(&mut self.context, &desc.header);
 
-                    // Restore `color` & `motion_vectors` back to GENERAL to match wgpu's tracker.
+                    // Restore `color` & `motion_vectors` back to COLOR_ATTACHMENT_OPTIMAL for wgpu.
                     let post_barriers = [
                         vk::ImageMemoryBarrier::default()
                             .src_access_mask(vk::AccessFlags::SHADER_READ)
                             .dst_access_mask(
-                                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                                vk::AccessFlags::COLOR_ATTACHMENT_READ
+                                    | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
                             )
                             .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                            .new_layout(vk::ImageLayout::GENERAL)
+                            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                             .image(color_img)
@@ -605,10 +607,11 @@ mod win64 {
                         vk::ImageMemoryBarrier::default()
                             .src_access_mask(vk::AccessFlags::SHADER_READ)
                             .dst_access_mask(
-                                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                                vk::AccessFlags::COLOR_ATTACHMENT_READ
+                                    | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
                             )
                             .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                            .new_layout(vk::ImageLayout::GENERAL)
+                            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                             .image(mv_img)

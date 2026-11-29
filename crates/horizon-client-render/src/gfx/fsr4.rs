@@ -29,14 +29,22 @@ struct Fsr4Runtime {
     last_frame: Instant,
 }
 
+const INIT_WGSL: &str = "
+@group(0) @binding(0) var out_upscaled_init: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(1, 1) fn cs_init() {
+    textureStore(out_upscaled_init, vec2(0, 0), vec4(0.0));
+}
+";
+
 pub(super) struct Fsr4 {
     prep_layout: wgpu::BindGroupLayout,
+    init_layout: wgpu::BindGroupLayout,
     finish_layout: wgpu::BindGroupLayout,
     empty_group: wgpu::BindGroup,
-    prep: wgpu::ComputePipeline,
+    init_out: wgpu::ComputePipeline,
+    prep: wgpu::RenderPipeline,
     finish: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
-    linear: wgpu::Sampler,
     targets: Option<Targets>,
     runtime: Mutex<Fsr4Runtime>,
     sharpness: f32,
@@ -49,8 +57,11 @@ struct Targets {
     mv_tex: wgpu::Texture,
     fsr4_out_tex: wgpu::Texture,
     depth_tex: wgpu::Texture,
+    linear_color_view: wgpu::TextureView,
+    mv_view: wgpu::TextureView,
     shown: wgpu::TextureView,
     prep_group: wgpu::BindGroup,
+    init_group: wgpu::BindGroup,
     finish_group: wgpu::BindGroup,
     show: wgpu::BindGroup,
 }
@@ -110,35 +121,35 @@ impl Fsr4 {
             entries: &[
                 entry(
                     0,
-                    wgpu::ShaderStages::COMPUTE,
+                    wgpu::ShaderStages::FRAGMENT,
                     wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                 ),
-                tex_ro(1, wgpu::ShaderStages::COMPUTE),
-                tex_ro(2, wgpu::ShaderStages::COMPUTE),
-                tex_storage(3, COLOR_FORMAT),
-                tex_storage(4, MV_FORMAT),
-                tex_storage(5, COLOR_FORMAT),
+                tex_ro(1, wgpu::ShaderStages::FRAGMENT),
+                tex_ro(2, wgpu::ShaderStages::FRAGMENT),
             ],
+        });
+        let init_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("FSR 4 init"),
+            entries: &[tex_storage(0, COLOR_FORMAT)],
         });
         let finish_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FSR 4 finish"),
             entries: &[
                 tex_ro(0, wgpu::ShaderStages::FRAGMENT),
                 tex_ro(1, wgpu::ShaderStages::FRAGMENT),
-                entry(
-                    2,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                ),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Horizon FSR 4 prep"),
             source: wgpu::ShaderSource::Wgsl(include_str!("fsr4_prep.wgsl").into()),
+        });
+        let init_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Horizon FSR 4 init"),
+            source: wgpu::ShaderSource::Wgsl(INIT_WGSL.into()),
         });
         let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FSR 4 empty"),
@@ -148,6 +159,11 @@ impl Fsr4 {
             label: Some("FSR 4 empty"),
             layout: &empty_layout,
             entries: &[],
+        });
+        let init_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("FSR 4 init"),
+            bind_group_layouts: &[Some(&init_layout)],
+            ..Default::default()
         });
         let prep_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("FSR 4 prep"),
@@ -159,12 +175,44 @@ impl Fsr4 {
             bind_group_layouts: &[Some(&empty_layout), Some(&finish_layout)],
             ..Default::default()
         });
-        let prep = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let init_out = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("FSR 4 init"),
+            layout: Some(&init_pl),
+            module: &init_module,
+            entry_point: Some("cs_init"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let prep = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("FSR 4 prep"),
             layout: Some(&prep_pl),
-            module: &module,
-            entry_point: Some("cs_prep"),
-            compilation_options: Default::default(),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_prep"),
+                compilation_options: Default::default(),
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: COLOR_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: MV_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ],
+            }),
+            multiview_mask: None,
             cache: None,
         });
         let finish = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -172,7 +220,7 @@ impl Fsr4 {
             layout: Some(&finish_pl),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs_finish"),
+                entry_point: Some("vs_full"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
@@ -198,20 +246,15 @@ impl Fsr4 {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let linear = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("FSR 4"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         Self {
             prep_layout,
+            init_layout,
             finish_layout,
             empty_group,
+            init_out,
             prep,
             finish,
             uniform,
-            linear,
             targets: None,
             runtime: Mutex::new(Fsr4Runtime {
                 ctx: None,
@@ -265,6 +308,24 @@ impl Fsr4 {
         (render, output): ([u32; 2], [u32; 2]),
         bind: &impl Fn(&wgpu::TextureView) -> wgpu::BindGroup,
     ) -> Targets {
+        let render_tex = |label, size: [u32; 2], format| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
         let storage_tex = |label, size: [u32; 2], format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -283,25 +344,10 @@ impl Fsr4 {
                 view_formats: &[],
             })
         };
-        let linear_color_tex = storage_tex("FSR 4 linear color", render, COLOR_FORMAT);
-        let mv_tex = storage_tex("FSR 4 motion vectors", render, MV_FORMAT);
+        let linear_color_tex = render_tex("FSR 4 linear color", render, COLOR_FORMAT);
+        let mv_tex = render_tex("FSR 4 motion vectors", render, MV_FORMAT);
         let fsr4_out_tex = storage_tex("FSR 4 raw output", output, COLOR_FORMAT);
-        let shown_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("FSR 4 output"),
-            size: wgpu::Extent3d {
-                width: output[0],
-                height: output[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COLOR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        let shown_tex = render_tex("FSR 4 output", output, COLOR_FORMAT);
 
         let linear_color_view = linear_color_tex.create_view(&Default::default());
         let mv_view = mv_tex.create_view(&Default::default());
@@ -324,19 +370,15 @@ impl Fsr4 {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(depth),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&linear_color_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&mv_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&fsr4_out_view),
-                },
             ],
+        });
+        let init_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("FSR 4 init"),
+            layout: &self.init_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&fsr4_out_view),
+            }],
         });
         let finish_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("FSR 4 finish"),
@@ -350,10 +392,6 @@ impl Fsr4 {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(color),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.linear),
-                },
             ],
         });
         let show = bind(&shown);
@@ -365,8 +403,11 @@ impl Fsr4 {
             mv_tex,
             fsr4_out_tex,
             depth_tex: depth.texture().clone(),
+            linear_color_view,
+            mv_view,
             shown,
             prep_group,
+            init_group,
             finish_group,
             show,
         }
@@ -406,12 +447,43 @@ impl Fsr4 {
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("FSR 4 init"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.init_out);
+            pass.set_bind_group(0, &t.init_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        {
+            let prep_attachments = [
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &t.linear_color_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &t.mv_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+            ];
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("FSR 4 prep"),
                 timestamp_writes: None,
+                color_attachments: &prep_attachments,
+                ..Default::default()
             });
             pass.set_pipeline(&self.prep);
             pass.set_bind_group(0, &t.prep_group, &[]);
-            pass.dispatch_workgroups(t.render[0].div_ceil(8), t.render[1].div_ceil(8), 1);
+            pass.draw(0..3, 0..1);
         }
 
         ctx.dispatch(
@@ -457,5 +529,151 @@ impl Fsr4 {
         drop(pass);
 
         Ok(Some(&t.show))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::smaa::tests::{device, float_texture, read};
+
+    #[test]
+    fn fsr4_prep_and_finish_pipelines_build_and_validate() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue, _)) = device() else {
+            eprintln!("FSR 4 GPU test skipped: no device");
+            return;
+        };
+        const RENDER: [u32; 2] = [16, 16];
+        const OUTPUT: [u32; 2] = [32, 32];
+        let fsr4 = caught(&device, || Fsr4::build(&device))
+            .expect("Fsr4::build pipelines must validate cleanly");
+        let color = float_texture(&device, &queue, RENDER, |x, _| {
+            let c = if x < RENDER[0] / 2 { 1.5 } else { 0.25 };
+            [c, c, c, 0.25]
+        });
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: RENDER[0],
+                height: RENDER[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            depth.as_image_copy(),
+            bytemuck::cast_slice(&vec![0.01f32; (RENDER[0] * RENDER[1]) as usize]),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(RENDER[0] * 4),
+                rows_per_image: None,
+            },
+            depth.size(),
+        );
+        let (color_view, depth_view) = (
+            color.create_view(&Default::default()),
+            depth.create_view(&Default::default()),
+        );
+        let post = crate::gfx::world_post::Post::new(&device, COLOR_FORMAT, false);
+        let bind = |view: &wgpu::TextureView| post.bind(&device, view);
+        let targets = caught(&device, || {
+            fsr4.targets_for(&device, (&color_view, &depth_view), (RENDER, OUTPUT), &bind)
+        })
+        .expect("Fsr4::targets_for must succeed");
+
+        let params = Params {
+            clip_to_prev_clip: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            render_size: RENDER.map(|v| v as f32),
+            display_size: OUTPUT.map(|v| v as f32),
+            jitter: [0.0, 0.0],
+            pad: [0.0; 2],
+        };
+        queue.write_buffer(&fsr4.uniform, 0, bytemuck::bytes_of(&params));
+
+        let shown_tex = targets.shown.texture().clone();
+        caught(&device, || {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("FSR 4 init test"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&fsr4.init_out);
+                pass.set_bind_group(0, &targets.init_group, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            let prep_attachments = [
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.linear_color_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.mv_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+            ];
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("FSR 4 prep test"),
+                    timestamp_writes: None,
+                    color_attachments: &prep_attachments,
+                    ..Default::default()
+                });
+                pass.set_pipeline(&fsr4.prep);
+                pass.set_bind_group(0, &targets.prep_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            let attachments = [Some(wgpu::RenderPassColorAttachment {
+                view: &targets.shown,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })];
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("FSR 4 finish test"),
+                    timestamp_writes: None,
+                    color_attachments: &attachments,
+                    ..Default::default()
+                });
+                pass.set_pipeline(&fsr4.finish);
+                pass.set_bind_group(0, &fsr4.empty_group, &[]);
+                pass.set_bind_group(1, &targets.finish_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            queue.submit([encoder.finish()]);
+        })
+        .expect("cs_prep + fs_finish dispatch must validate cleanly");
+
+        let encoder = device.create_command_encoder(&Default::default());
+        let pixels = read(&device, &queue, encoder, &shown_tex);
+        for p in &pixels {
+            assert!(p.iter().all(|c| c.is_finite()), "{p:?}");
+            assert!((p[3] - 0.25).abs() < 1e-3, "alpha preserved: {p:?}");
+        }
     }
 }
