@@ -422,6 +422,7 @@ impl Fsr4 {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
+        extra_commands: &mut Vec<wgpu::CommandBuffer>,
         frame: &UpscaleFrame<'_>,
         camera: Camera,
         timing: Option<&mut super::pack_timing::PassTiming>,
@@ -486,26 +487,52 @@ impl Fsr4 {
             pass.draw(0..3, 0..1);
         }
 
-        ctx.dispatch(
-            device,
-            encoder,
-            &DispatchParams {
-                color: &t.linear_color_tex,
-                depth: &t.depth_tex,
-                motion_vectors: &t.mv_tex,
-                output: &t.fsr4_out_tex,
-                render_size: frame.render_size,
-                upscale_size: frame.output_size,
-                jitter_offset: frame.jitter_pixels,
-                sharpness: self.sharpness,
-                frame_time_ms,
-                reset: frame.reset,
-                camera_near: camera.near,
-                camera_far: camera.far,
-                camera_fov_y: camera.fov_y,
-            },
-        )?;
+        let mut raw_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("FSR 4 raw dispatch"),
+        });
+        let dispatch_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ctx.dispatch(
+                device,
+                &mut raw_encoder,
+                &DispatchParams {
+                    color: &t.linear_color_tex,
+                    depth: &t.depth_tex,
+                    motion_vectors: &t.mv_tex,
+                    output: &t.fsr4_out_tex,
+                    render_size: frame.render_size,
+                    upscale_size: frame.output_size,
+                    jitter_offset: frame.jitter_pixels,
+                    sharpness: self.sharpness,
+                    frame_time_ms,
+                    reset: frame.reset,
+                    camera_near: camera.near,
+                    camera_far: camera.far,
+                    camera_fov_y: camera.fov_y,
+                },
+            )
+        }))
+        .unwrap_or_else(|payload| {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("FSR 4 dispatch panicked");
+            Err(msg.to_owned())
+        });
         drop(rt);
+        dispatch_res?;
+
+        // `raw_encoder` used `as_hal_mut` (`EncodingApi::Raw`). Finish the prior `wgpu` encoder
+        // and the raw encoder separately, then continue on a fresh `wgpu` encoder so `wgpu-core`
+        // never mixes `Wgpu` and `Raw` encoding APIs on the same `CommandEncoder`.
+        let prev_encoder = std::mem::replace(
+            encoder,
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Horizon frame post-FSR4"),
+            }),
+        );
+        extra_commands.push(prev_encoder.finish());
+        extra_commands.push(raw_encoder.finish());
 
         let attachments = [Some(wgpu::RenderPassColorAttachment {
             view: &t.shown,
@@ -671,6 +698,147 @@ mod tests {
 
         let encoder = device.create_command_encoder(&Default::default());
         let pixels = read(&device, &queue, encoder, &shown_tex);
+        for p in &pixels {
+            assert!(p.iter().all(|c| c.is_finite()), "{p:?}");
+            assert!((p[3] - 0.25).abs() < 1e-3, "alpha preserved: {p:?}");
+        }
+    }
+
+    #[test]
+    fn fsr4_live_dispatch_with_split_encoders_does_not_mix_apis() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue, _)) = device() else {
+            eprintln!("FSR 4 live dispatch test skipped: no device");
+            return;
+        };
+        const RENDER: [u32; 2] = [32, 32];
+        const OUTPUT: [u32; 2] = [64, 64];
+
+        let mut fsr4 = caught(&device, || Fsr4::build(&device)).expect("Fsr4::build");
+        let color = float_texture(&device, &queue, RENDER, |x, _| {
+            let c = if x < RENDER[0] / 2 { 1.5 } else { 0.25 };
+            [c, c, c, 0.25]
+        });
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("FSR 4 test depth"),
+            size: wgpu::Extent3d {
+                width: RENDER[0],
+                height: RENDER[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let (color_view, depth_view) = (
+            color.create_view(&Default::default()),
+            depth.create_view(&Default::default()),
+        );
+        let post = crate::gfx::world_post::Post::new(&device, COLOR_FORMAT, false);
+        let bind = |view: &wgpu::TextureView| post.bind(&device, view);
+
+        // Find downloaded FSR 4 DLLs (game_home/fsr4 or %APPDATA%/magnetite/game/fsr4).
+        let dll_dir = [
+            Some(crate::fsr4_download::install_dir()),
+            std::env::var_os("APPDATA")
+                .map(|a| std::path::PathBuf::from(a).join("magnetite/game/fsr4")),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|d| {
+            d.join("amd_fidelityfx_loader_vk.dll").is_file()
+                && d.join("amd_fidelityfx_upscaler_vk.dll").is_file()
+        });
+
+        let Some(dll_dir) = dll_dir else {
+            eprintln!("FSR 4 live dispatch test skipped (FSR 4 DLLs not downloaded)");
+            return;
+        };
+
+        let ctx = match Fsr4Context::new(&device, &dll_dir, RENDER, OUTPUT) {
+            Ok(ctx) => ctx,
+            Err(why) => {
+                eprintln!("FSR 4 live dispatch test skipped on test device: {why}");
+                return;
+            }
+        };
+        {
+            let mut rt = fsr4.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.ctx = Some(ctx);
+        }
+        fsr4.targets = Some(
+            caught(&device, || {
+                fsr4.targets_for(&device, (&color_view, &depth_view), (RENDER, OUTPUT), &bind)
+            })
+            .expect("targets_for"),
+        );
+
+        let frame = UpscaleFrame {
+            color: &color_view,
+            depth: &depth_view,
+            render_size: RENDER,
+            output_size: OUTPUT,
+            jitter_clip: [0.0, 0.0],
+            jitter_pixels: [0.0, 0.0],
+            reproject: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            reset: true,
+            index: 0,
+        };
+        let camera = Camera {
+            fov_y: 1.2,
+            aspect: 1.0,
+            near: 0.05,
+            far: 512.0,
+        };
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        // Record a prior wgpu pass on `encoder` (same scenario that crashed in-game).
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("prior world depth clear"),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.01),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+        }
+        let mut extra = Vec::new();
+        let bg = fsr4
+            .resolve(
+                &device,
+                &queue,
+                &mut encoder,
+                &mut extra,
+                &frame,
+                camera,
+                None,
+            )
+            .expect("live FSR 4 resolve must not error or panic");
+        assert!(bg.is_some());
+        assert_eq!(
+            extra.len(),
+            2,
+            "must split into prev_encoder and raw_encoder"
+        );
+        extra.push(encoder.finish());
+        queue.submit(extra);
+
+        let shown_tex = fsr4.targets.as_ref().unwrap().shown.texture().clone();
+        let read_enc = device.create_command_encoder(&Default::default());
+        let pixels = read(&device, &queue, read_enc, &shown_tex);
         for p in &pixels {
             assert!(p.iter().all(|c| c.is_finite()), "{p:?}");
             assert!((p[3] - 0.25).abs() < 1e-3, "alpha preserved: {p:?}");

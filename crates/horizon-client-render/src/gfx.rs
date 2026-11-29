@@ -11295,7 +11295,8 @@ impl Renderer {
         // Frame generation presents its own frames (`frame_gen.present` below).
         // A `screenshot-sequence` frame is submitted here, so it can wait for it to
         // finish.
-        let (encoder, surface_frame, after) = if readback.is_none()
+        let extra = self.world_post.take_extra_commands();
+        let (extra, encoder, surface_frame, after) = if readback.is_none()
             && frame.pack.frame_timing.is_none()
             && fg_frames.is_none()
             && hdr_readback.is_none()
@@ -11324,6 +11325,7 @@ impl Renderer {
                 }) as submit::AfterSubmit
             });
             let job = submit::Job {
+                extra,
                 encoder,
                 surface: surface_frame,
                 after,
@@ -11339,17 +11341,18 @@ impl Renderer {
                     self.shadow_visible = shadow_visible;
                     return Ok(true);
                 }
-                Err(back) => (back.encoder, back.surface, back.after),
+                Err(back) => (back.extra, back.encoder, back.surface, back.after),
             }
         } else {
-            (encoder, surface_frame, None)
+            (extra, encoder, surface_frame, None)
         };
-        let commands = crate::spans::time("encode", || encoder.finish());
+        let mut all_commands = extra;
+        all_commands.push(crate::spans::time("encode", || encoder.finish()));
         if first_frame {
             startup_step(format_args!("submitting the first frame"));
             self.first_frame = FirstFrame::Drawn;
         }
-        let submission = crate::spans::time("submit", || self.queue.submit([commands]));
+        let submission = crate::spans::time("submit", || self.queue.submit(all_commands));
         if let Some(read) = after.or_else(|| self.after_submit()) {
             read();
         }

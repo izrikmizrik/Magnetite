@@ -218,6 +218,8 @@ pub struct Post {
     taa_previous: Option<(DMat4, DVec3)>,
     taa_this_frame: TaaUniform,
     light_key: Option<LightKey>,
+    /// Pre-split command buffers queued when an external pass (FSR 4) swaps the frame encoder.
+    extra_commands: std::sync::Mutex<Vec<wgpu::CommandBuffer>>,
 }
 
 /// What the colour TAA's history keeps was drawn under: a change makes the history unusable.
@@ -392,7 +394,17 @@ impl Post {
             taa_previous: None,
             taa_this_frame: bytemuck::Zeroable::zeroed(),
             light_key: None,
+            extra_commands: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    pub(super) fn take_extra_commands(&self) -> Vec<wgpu::CommandBuffer> {
+        std::mem::take(
+            &mut *self
+                .extra_commands
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     // History stores baked light, so a change must reject it before jitter records the next frame.
@@ -572,8 +584,25 @@ impl Post {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Temporal::Fsr4 => {
                 let fsr4 = self.fsr4.as_ref()?.as_ref().ok()?;
-                match fsr4.resolve(device, queue, encoder, frame, self.camera, timing) {
-                    Ok(bg) => bg,
+                let mut extra = Vec::new();
+                match fsr4.resolve(
+                    device,
+                    queue,
+                    encoder,
+                    &mut extra,
+                    frame,
+                    self.camera,
+                    timing,
+                ) {
+                    Ok(bg) => {
+                        if !extra.is_empty() {
+                            self.extra_commands
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .extend(extra);
+                        }
+                        bg
+                    }
                     Err(e) => {
                         crate::graphics::antialiasing_failed("FSR 4", e);
                         None

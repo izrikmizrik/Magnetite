@@ -340,6 +340,7 @@ mod tests {
                 let after = center.submitted().expect("one copied sample");
                 if threaded {
                     let job = super::super::submit::Job {
+                        extra: Vec::new(),
                         encoder,
                         surface: None,
                         after: Some(Box::new(after)),
@@ -413,6 +414,7 @@ mod tests {
                 .submitted()
                 .map(|f| Box::new(f) as super::super::submit::AfterSubmit);
             let job = super::super::submit::Job {
+                extra: Vec::new(),
                 encoder,
                 surface: None,
                 after,
