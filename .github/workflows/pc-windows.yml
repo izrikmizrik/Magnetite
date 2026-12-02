@@ -29,8 +29,6 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-tags: true
       - name: The version (the tag's, or a numbered dev build)
         run: |
           $ref = $env:GITHUB_REF_NAME
@@ -41,8 +39,10 @@ jobs:
             $version = $ref.Substring(1)
             $iconVariant = 'release'
           } else {
-            $latest = git tag -l 'v[0-9]*' --sort=-v:refname |
+            $latest = git ls-remote --tags --refs origin 'v[0-9]*' |
+              ForEach-Object { ($_ -split '\s+')[1] -replace '^refs/tags/', '' } |
               Where-Object { $_ -match '^v(\d+)\.(\d+)\.(\d+)$' } |
+              Sort-Object { [version]($_ -replace '^v', '') } -Descending |
               Select-Object -First 1
             if ($latest -match '^v(\d+)\.(\d+)\.(\d+)$') {
               $next = "$($Matches[1]).$($Matches[2]).$([int]$Matches[3] + 1)"

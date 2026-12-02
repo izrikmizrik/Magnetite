@@ -28,17 +28,20 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-tags: true
       - name: The version (the tag's, or a numbered dev build)
         run: |
           case "$GITHUB_REF_NAME" in
             v*) version="${GITHUB_REF_NAME#v}"; icon_variant="release" ;;
             e4mc-v*) version="${GITHUB_REF_NAME#e4mc-v}"; icon_variant="release" ;;
             *)
-              latest=$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+              latest=$(git ls-remote --tags --refs origin 'v[0-9]*' \
+                | awk '{sub("refs/tags/", "", $2); print $2}' \
+                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+                | sed 's/^v//' \
+                | sort -t. -k1,1n -k2,2n -k3,3n \
+                | tail -n1 || true)
               if [ -n "$latest" ]; then
-                IFS=. read -r maj min pat <<< "${latest#v}"
+                IFS=. read -r maj min pat <<< "$latest"
                 next="${maj}.${min}.$((pat + 1))"
               else
                 next="0.1.0"
