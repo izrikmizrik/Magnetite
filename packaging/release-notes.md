@@ -1,29 +1,36 @@
-Выпуск Magnetite для ПК (Windows x86_64), Android и iOS.
-Magnetite release for PC (Windows x86_64), Android, and iOS.
+Выпуск Magnetite 1.0.0 для ПК (Windows x86_64), Android и iOS.
+Magnetite 1.0.0 release for PC (Windows x86_64), Android, and iOS.
 
-## Что внутри / What's inside
+## Что нового в 1.0.0 (с v0.1.2)
 
-- **Обновлённый дизайн лаунчера:** тёмная тема Magnetic Field, фирменная иконка бренда, адаптивная сетка для широких и полноэкранных окон и быстрый запуск выбранного профиля.
-  **Redesigned launcher:** Magnetic Field dark theme, brand mark integration, responsive fullscreen layout, and quick-launch profile dock.
-- **ПК (Windows x86_64):** архив с единым лаунчером-игрой `magnetite.exe`, отдельным клиентом `horizon-client.exe`, CLI/MCP-утилитой `horizon-ctl.exe` и `horizon-wasm-std.wasm`.
-  **PC (Windows x86_64):** zip bundle with `magnetite.exe` (unified launcher + game), `horizon-client.exe`, `horizon-ctl.exe` (CLI/MCP), and `horizon-wasm-std.wasm`.
-- **Графика и производительность:** антиалиасинг в half-precision (`f16`: FXAA, TAA, sharpening, MSAA resolve), SMAA, апскейлеры Qualcomm SGSR 1 / SGSR 2 и Arm ASR (с режимом Native), оптимизации рендера, LOD, сети, симуляции, хранения и мобильных GPU.
-  **Graphics & performance:** half-precision (`f16`) anti-aliasing (FXAA, TAA, sharpening, MSAA resolve), SMAA, Qualcomm SGSR 1 / SGSR 2 and Arm ASR upscalers (with Native mode), plus render, LOD, networking, simulation, storage, and mobile GPU optimizations.
-- **ИИ-строительство в ПК MCP:** командная постройка (`build`), JSON-скрипты в `builds/` с `#`-комментариями и полной предварительной проверкой (`build_script`), библиотека шаблонов (`blueprint_*`), карта высот `terrain_map`, `build_undo` и свободная камера `photo` — в креативе без лимитов и в выживании по инвентарю (локально и на серверах).
-  **PC MCP command building:** `build`, `#`-commented JSON scripts in `builds/` with full pre-flight validation (`build_script`), reusable blueprints (`blueprint_*`), `terrain_map`, `build_undo`, and detached `photo` camera — unlimited in Creative and inventory-limited in Survival (local and servers).
-- **Вход и файлы игры:** через Microsoft (по коду), Ely.by или офлайн; при первом запуске игра сама скачивает свои файлы (около 530 МБ).
-  **Sign-in & game files:** Microsoft device code, Ely.by, or offline; the first start downloads the game's files (about 530 MB).
-- **Лаунчер, сенсор и моды:** аккаунты, профили со своими настройками и тач-раскладкой, выбор графики (Vulkan / OpenGL ES на Android), моды (контентные, WebAssembly с `horizon-wasm-std.wasm` на всех платформах и Lua). Гайд: `docs/magnetite/modding.md` (`docs/magnetite/modding.en.md`).
-  **Launcher, touch & mods:** accounts, profiles with per-profile settings and touch layouts, graphics selection (Vulkan / OpenGL ES on Android), mods (content, WebAssembly with bundled `horizon-wasm-std.wasm` on all platforms, and Lua). Guide: `docs/magnetite/modding.en.md`.
+- **Новый дизайн лаунчера (Magnetic Field):** тёмная обсидиановая палитра с индиго-акцентом, обновлённый сайдбар с фирменным знаком **M**, карточкой аккаунта, индикатором статуса и счётчиком активных модов.
+- **Исправлена вёрстка на широких экранах и в полноэкранном режиме:** центрированный интерфейс до `1120 dp` без пустой правой половины, полноширинный разделитель шапки, Hero-блок с водяным знаком и панелью быстрого запуска, 2-колоночная Bento-сетка на Главной и адаптивные 2–3-колоночные сетки для Модов, Профилей, Настроек и Аккаунтов.
+- **Графика, апскейлеры и сглаживание (ПК):** добавлены **AMD FSR 2, FSR 3 и FSR 4** (с загрузчиком ресурсов), выпадающий список сглаживания (AA) с безопасным откатом, исправлен краш **4x MSAA** и стабилизирован raw Vulkan dispatch в FSR 4.
+- **Иконки и брендинг:** новые фирменные иконки Magnetite для всех платформ (отдельно для релизных и CI/dev-сборок), а также знак бренда внутри лаунчера.
+- **Сборка и релизы:** полноценные релизы для `v1.0.0+` (без `Pre-release`), автоматическая нумерация dev-сборок от следующего патча и ускоренная сборка для ПК и iOS.
+- **Основа движка:** единый лаунчер-игра `magnetite.exe`, `horizon-client.exe`, CLI/MCP `horizon-ctl.exe`, вход через Microsoft / Ely.by / офлайн, профили с изолированными настройками и моды (контентные, WebAssembly с `horizon-wasm-std.wasm` и Lua).
 
-## Установка / Installing
-
+### Установка
 - **Windows (`Magnetite-*-windows-x86_64.zip`):** распакуйте архив и запустите `magnetite.exe` (или `horizon-client.exe` / `horizon-ctl.exe`).
-  Unzip the archive and run `magnetite.exe` (or `horizon-client.exe` / `horizon-ctl.exe`).
 - **Android (`Magnetite-*-android-arm64.apk`, Android 9+, arm64):** разрешите установку из неизвестных источников и откройте файл. Сборка подписана тестовым ключом проекта: следующие сборки ставятся поверх.
-  Allow installs from unknown sources and open the file. The build is signed with the project's test key; later builds install over it.
 - **iOS (`Magnetite-*-ios-unsigned.ipa`, iOS 16+):** ставится через SideStore, AltStore или TrollStore. Срок подписи показан в лаунчере.
-  Install through SideStore, AltStore or TrollStore. The launcher shows when the signature expires.
 
 Журнал игры можно отправить прямо из лаунчера («Поделиться журналом»).
+
+---
+
+## What's New in 1.0.0 (since v0.1.2)
+
+- **New Magnetic Field launcher design:** deep obsidian palette with an indigo accent, refreshed sidebar featuring the **M** brand mark, account card with status indicator, and active mod count badge.
+- **Fixed wide-screen and fullscreen layouts:** centered layout scaling up to `1120 dp` (eliminating the empty right-hand void), full-width header dividers, Home Hero card with brand watermark and launch dock, 2-column Bento grid, and responsive 2–3 column grids across Mods, Profiles, Settings, and Accounts.
+- **Graphics, upscalers & AA (PC):** added **AMD FSR 2, FSR 3, and FSR 4** (including asset downloader), anti-aliasing dropdown with safe fallback, fixed the **4x MSAA** crash, and stabilized raw Vulkan dispatch in FSR 4.
+- **Icons & branding:** new Magnetite icons across all platforms with distinct release and CI/dev variants, plus the vector brand mark inside the launcher.
+- **Build & releases:** full GitHub Releases for `v1.0.0+` (no longer marked pre-release), automatic next-patch versioning for dev builds, and faster PC/iOS builds.
+- **Core features:** unified `magnetite.exe`, standalone `horizon-client.exe`, `horizon-ctl.exe` (CLI/MCP), Microsoft / Ely.by / offline sign-in, isolated profiles, and mods (content, WebAssembly with bundled `horizon-wasm-std.wasm`, and Lua).
+
+### Installation
+- **Windows (`Magnetite-*-windows-x86_64.zip`):** unzip the archive and run `magnetite.exe` (or `horizon-client.exe` / `horizon-ctl.exe`).
+- **Android (`Magnetite-*-android-arm64.apk`, Android 9+, arm64):** allow installs from unknown sources and open the APK. Signed with the project's test key; later builds install over it.
+- **iOS (`Magnetite-*-ios-unsigned.ipa`, iOS 16+):** install through SideStore, AltStore, or TrollStore. The launcher shows when the signature expires.
+
 The launcher's "Share the log" sends the game's log if needed.
