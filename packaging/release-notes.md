@@ -1,8 +1,10 @@
-Предварительный выпуск Magnetite для ПК (Windows x86_64), Android и iOS.
-A preview release of Magnetite for PC (Windows x86_64), Android, and iOS.
+Выпуск Magnetite для ПК (Windows x86_64), Android и iOS.
+Magnetite release for PC (Windows x86_64), Android, and iOS.
 
 ## Что внутри / What's inside
 
+- **Обновлённый дизайн лаунчера:** тёмная тема Magnetic Field, фирменная иконка бренда, адаптивная сетка для широких и полноэкранных окон и быстрый запуск выбранного профиля.
+  **Redesigned launcher:** Magnetic Field dark theme, brand mark integration, responsive fullscreen layout, and quick-launch profile dock.
 - **ПК (Windows x86_64):** архив с единым лаунчером-игрой `magnetite.exe`, отдельным клиентом `horizon-client.exe`, CLI/MCP-утилитой `horizon-ctl.exe` и `horizon-wasm-std.wasm`.
   **PC (Windows x86_64):** zip bundle with `magnetite.exe` (unified launcher + game), `horizon-client.exe`, `horizon-ctl.exe` (CLI/MCP), and `horizon-wasm-std.wasm`.
 - **Графика и производительность:** антиалиасинг в half-precision (`f16`: FXAA, TAA, sharpening, MSAA resolve), SMAA, апскейлеры Qualcomm SGSR 1 / SGSR 2 и Arm ASR (с режимом Native), оптимизации рендера, LOD, сети, симуляции, хранения и мобильных GPU.
@@ -23,5 +25,5 @@ A preview release of Magnetite for PC (Windows x86_64), Android, and iOS.
 - **iOS (`Magnetite-*-ios-unsigned.ipa`, iOS 16+):** ставится через SideStore, AltStore или TrollStore. Срок подписи показан в лаунчере.
   Install through SideStore, AltStore or TrollStore. The launcher shows when the signature expires.
 
-Это ранняя версия: возможны вылеты. Журнал игры можно отправить из лаунчера («Поделиться журналом»).
-This is an early version and may crash. The launcher's "Share the log" sends the game's log.
+Журнал игры можно отправить прямо из лаунчера («Поделиться журналом»).
+The launcher's "Share the log" sends the game's log if needed.

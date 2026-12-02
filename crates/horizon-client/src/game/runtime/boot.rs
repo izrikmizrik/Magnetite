@@ -17,8 +17,8 @@
 //! draws. That split is what the tests exercise without a window.
 use super::*;
 use horizon_account::{
-    Account, DeviceCode, Endpoints, Keyring, Kind, NEEDS_2FA, REFUSED, SecretStore, Stored, client_id,
-    device_code, ely_sign_in, refresh_account, sign_in,
+    Account, DeviceCode, Endpoints, Keyring, Kind, NEEDS_2FA, REFUSED, SecretStore, Stored,
+    client_id, device_code, ely_sign_in, refresh_account, sign_in,
 };
 use horizon_client::boot_screen::{AccountKind, BootAction, BootScreen, BootState, ElyField};
 use horizon_client::clipboard::SystemClipboard;
@@ -28,11 +28,11 @@ use horizon_client::game_files::{
 use horizon_client::lang;
 use horizon_client::launcher_mod_settings::{self, ModSetting};
 use horizon_client::launcher_screen::{self, LauncherScreen};
-use horizon_client::phone::{self, PhoneSettings};
-use horizon_client::{launcher_data, launcher_updates};
-use horizon_client::osk::Output;
 use horizon_client::mod_registry;
+use horizon_client::osk::Output;
+use horizon_client::phone::{self, PhoneSettings};
 use horizon_client::profiles::Profiles;
+use horizon_client::{launcher_data, launcher_updates};
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
@@ -1147,6 +1147,9 @@ impl Boot {
             app: None,
             error: None,
         };
+        if config.launcher {
+            boot.read_mods();
+        }
         boot.resume_saved();
         boot.resume_pending_code();
         boot.apply_cutout();
@@ -1162,8 +1165,7 @@ impl Boot {
 
     /// The phone's settings kept, in the profile that plays.
     fn save_phone(&self) {
-        self.phone
-            .save(&self.profiles.dir(self.profiles.current));
+        self.phone.save(&self.profiles.dir(self.profiles.current));
     }
 
     /// Sign the kept account in again on a thread: success restores it, a refused token forgets
@@ -1201,9 +1203,9 @@ impl Boot {
             return;
         };
         let code = DeviceCode::from_json(&text);
-        let Some(code) = code.filter(|_| {
-            matches!(self.ctrl.phase, Phase::Choose) && self.ctrl.client_id.is_some()
-        }) else {
+        let Some(code) = code
+            .filter(|_| matches!(self.ctrl.phase, Phase::Choose) && self.ctrl.client_id.is_some())
+        else {
             let _ = std::fs::remove_file(&path);
             return;
         };
@@ -1388,7 +1390,10 @@ impl Boot {
                 picture: None,
             });
         }
-        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
+        let scale = self
+            .window
+            .as_ref()
+            .map_or(1.0, |w| w.scale_factor() as f32);
         let fsize = size.map(|v| v as f32);
         self.with_ui(batch, |ui| {
             ui.set_density(scale);
@@ -1459,7 +1464,10 @@ impl Boot {
                 launcher.set_insets(insets);
             }
             let [width, height] = self.size();
-            let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
+            let scale = self
+                .window
+                .as_ref()
+                .map_or(1.0, |w| w.scale_factor() as f32);
             if let Some(launcher) = &self.launcher {
                 self.with_ui(&mut batch, |ui| {
                     ui.set_density(LauncherScreen::density_for(
@@ -1530,7 +1538,11 @@ impl Boot {
         };
         let size = horizon_client::window::surface_size(window);
         let frame = [renderer.config.width, renderer.config.height];
-        if size.width == 0 || size.height == 0 || renderer.suspended || frame == [size.width, size.height] {
+        if size.width == 0
+            || size.height == 0
+            || renderer.suspended
+            || frame == [size.width, size.height]
+        {
             return;
         }
         log::info!(
@@ -1631,6 +1643,7 @@ impl Boot {
             choices,
             chosen,
             version: launcher_updates::VERSION.to_owned(),
+            files_ready: self.ctrl.files_ready,
             files_line: lang::tr(
                 if self.ctrl.files_ready {
                     "horizon.launcher.files.ready"
@@ -1681,10 +1694,7 @@ impl Boot {
         let chosen = |setting| (setting, self.chosen_label(setting));
         let switch = |setting| (setting, String::new());
         let mut out = vec![
-            (
-                Setting::Accounts,
-                self.keyring.accounts.len().to_string(),
-            ),
+            (Setting::Accounts, self.keyring.accounts.len().to_string()),
             (Setting::GraphicsApi, lang::get(api)),
         ];
         // A phone's resolution is the game's own setting (Video Settings), which scales the world
@@ -1788,7 +1798,9 @@ impl Boot {
         match self.launcher.as_ref().map(LauncherScreen::page) {
             Some(Page::Updates) => {
                 let text = match &self.updates.found {
-                    _ if self.updates.job.is_some() => lang::get("horizon.launcher.updates.looking"),
+                    _ if self.updates.job.is_some() => {
+                        lang::get("horizon.launcher.updates.looking")
+                    }
                     None => String::new(),
                     Some(Err(e)) => lang::tr("horizon.launcher.updates.failed", &[e]),
                     Some(Ok(_)) => match self.updates.newer() {
@@ -1941,14 +1953,12 @@ impl Boot {
         let (send, receive) = channel();
         self.updates.job = Some(receive);
         spawn_mods_job("updates", move || {
-            let read = mod_registry::download(
-                launcher_updates::RELEASES,
-                launcher_updates::MAX_RELEASES,
-            )
-            .and_then(|bytes| {
-                let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-                launcher_updates::newest(&text)
-            });
+            let read =
+                mod_registry::download(launcher_updates::RELEASES, launcher_updates::MAX_RELEASES)
+                    .and_then(|bytes| {
+                        let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+                        launcher_updates::newest(&text)
+                    });
             let _ = send.send(read);
         });
     }
@@ -2377,9 +2387,7 @@ impl Boot {
 
     /// The current profile's `options.txt`.
     fn options_path(&self) -> PathBuf {
-        self.profiles
-            .dir(self.profiles.current)
-            .join("options.txt")
+        self.profiles.dir(self.profiles.current).join("options.txt")
     }
 
     /// Play the profile `profiles` now has as current: its folder is the player's, its settings
@@ -2582,9 +2590,7 @@ impl Boot {
             }
             Action::Setting(Setting::About) => page(self, Page::About),
             Action::Setting(Setting::Jit) => note(self, "horizon.launcher.jit.note"),
-            Action::Setting(
-                setting @ (Setting::Gyro | Setting::Vibration | Setting::Cutout),
-            ) => {
+            Action::Setting(setting @ (Setting::Gyro | Setting::Vibration | Setting::Cutout)) => {
                 match setting {
                     Setting::Gyro => self.phone.gyro = !self.phone.gyro,
                     Setting::Vibration => {
@@ -2645,6 +2651,15 @@ impl Boot {
                 }
                 self.use_profile();
                 page(self, Page::Home);
+            }
+            Action::EditProfile(i) => {
+                if i != self.profiles.current {
+                    if let Err(e) = self.profiles.select(i) {
+                        failed(self, e);
+                    }
+                    self.use_profile();
+                }
+                page(self, Page::EditProfile);
             }
             Action::NewProfile => {
                 let name = lang::tr(
@@ -2714,7 +2729,8 @@ impl Boot {
                 | Setting::Language),
             ) => page(self, Page::Pick(setting)),
             Action::Choose(i) => {
-                if let Some(Page::Pick(setting)) = self.launcher.as_ref().map(LauncherScreen::page) {
+                if let Some(Page::Pick(setting)) = self.launcher.as_ref().map(LauncherScreen::page)
+                {
                     self.choose(setting, i);
                     page(self, Page::Settings);
                 }
@@ -2804,7 +2820,11 @@ impl Boot {
         use horizon_client::system_keyboard::Mode;
         let wanted = match &self.ctrl.phase {
             Phase::Ely(form) => Some(match form.focus {
-                ElyField::Login => (KeyboardFor::Ely(form.focus), form.login.clone(), Mode::Literal),
+                ElyField::Login => (
+                    KeyboardFor::Ely(form.focus),
+                    form.login.clone(),
+                    Mode::Literal,
+                ),
                 ElyField::Password => (
                     KeyboardFor::Ely(form.focus),
                     form.password.clone(),
@@ -2902,7 +2922,11 @@ impl Boot {
             Key::Named(NamedKey::Enter) => Edit::Enter,
             // iOS's keyboard types its Return as a line break.
             _ if matches!(event.text.as_deref(), Some("\n" | "\r")) => Edit::Enter,
-            _ => match event.text.as_deref().filter(|t| !t.chars().any(char::is_control)) {
+            _ => match event
+                .text
+                .as_deref()
+                .filter(|t| !t.chars().any(char::is_control))
+            {
                 Some(text) => Edit::Text(text.to_owned()),
                 None => return,
             },
@@ -2950,7 +2974,9 @@ impl Boot {
         };
         let to = match launcher.page() {
             Page::Home => return false,
-            Page::Pick(_) | Page::Updates | Page::Data | Page::About => Page::Settings,
+            Page::Pick(_) | Page::Updates | Page::Data | Page::About | Page::Accounts => {
+                Page::Settings
+            }
             Page::BrowseMods | Page::Mod => Page::Mods,
             Page::EditProfile => Page::Profiles,
             _ => Page::Home,

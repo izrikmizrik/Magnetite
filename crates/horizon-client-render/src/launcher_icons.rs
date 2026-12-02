@@ -75,6 +75,7 @@ pub const ICONS: &[(&str, &[u8])] = &[
     ),
     ("link", include_bytes!("../assets/launcher/link-01.png")),
     ("github", include_bytes!("../assets/launcher/github.png")),
+    ("brand", include_bytes!("../assets/launcher/brand.png")),
 ];
 
 /// The rows the icons take at the foot of an atlas `width` texels wide.

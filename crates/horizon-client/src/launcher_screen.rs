@@ -1,49 +1,90 @@
-//! The phone launcher (docs/unification/launcher.md): the screen between signing in and the game,
-//! portrait, in the design system's glass look (black, greys, white). Drawn on the boot screen's
-//! window and atlas (`game/runtime/boot.rs`), with the boot screen's way of working: one layout for
-//! drawing and for taps, kept from the last draw, and plain actions out that the boot loop acts on.
+//! The launcher (`docs/unification/launcher.md`): the screen between signing in and the game on
+//! Android, iOS and PC, in the Magnetic Field look (deep obsidian surfaces, cool indigo accent,
+//! geometric Magnetite brand mark). Drawn on the boot screen's window and atlas
+//! (`game/runtime/boot.rs`): one layout for drawing and for taps, kept from the last draw, and
+//! plain actions out that the boot loop acts on.
 //!
 //! What it shows comes in as a [`View`]; what a tap asks for goes out as an [`Action`]. It holds no
 //! settings of its own: their values are the game's files', read and written by the boot loop.
 use crate::boot_screen::{BootAction, Content, ElyField, Rect, wrap};
 use crate::lang;
-use crate::ui_theme::{Face, Ui, color};
+use crate::ui_theme::{Face, Ui};
 use std::cell::{Cell, RefCell};
 
-/// The column the launcher lays out for, in dp: a phone held upright, as its own apps are drawn.
+/// The column the launcher lays out for on a portrait phone, in dp.
 const COLUMN_DP: f32 = 420.0;
 /// The side margin and the gap between plates.
 const MARGIN: f32 = 16.0;
-const GAP: f32 = 8.0;
-/// A row's and a button's height.
-const ROW: f32 = 56.0;
-/// The status bar and the notch at the top (the window draws under them on a phone).
+const GAP: f32 = 10.0;
+/// A standard row's and button's height.
+const ROW: f32 = 54.0;
+/// The status bar and notch at the top on a phone without explicit insets.
 const TOP: f32 = 36.0;
-/// A wide window (a PC's): the sidebar's width, and the widest the page column grows.
-const SIDEBAR: f32 = 232.0;
-const CONTENT_MAX: f32 = 760.0;
-/// The narrowest window, in dp, laid out wide.
+/// A wide window: the sidebar's width, the widest the centred content grows, and thresholds.
+const SIDEBAR: f32 = 248.0;
+const CONTENT_MAX: f32 = 1120.0;
 const WIDE_MIN: f32 = 640.0;
+const TWO_COL_MIN: f32 = 700.0;
+
+/// Magnetic Field palette (obsidian surfaces + cool magnetic indigo accent `#9a86ff`).
+mod palette {
+    use crate::ui_theme::color::hex;
+
+    pub const BG: u32 = hex(0x0b0c12, 255);
+    pub const SIDEBAR: u32 = hex(0x10111a, 255);
+    pub const SURFACE: u32 = hex(0x151724, 255);
+    pub const SURFACE_2: u32 = hex(0x1d2033, 255);
+    pub const INSET: u32 = hex(0x0b0c12, 165);
+    pub const HOVER: u32 = hex(0x9a86ff, 22);
+    pub const ACTIVE: u32 = hex(0x9a86ff, 40);
+    pub const BORDER: u32 = hex(0xa79bff, 28);
+    pub const BORDER_STRONG: u32 = hex(0x9a86ff, 92);
+    pub const TEXT: u32 = hex(0xf1f2f9, 255);
+    pub const MUTED: u32 = hex(0x9296ae, 255);
+    pub const DIM: u32 = hex(0x626680, 255);
+    pub const ACCENT: u32 = hex(0x9a86ff, 255);
+    pub const ACCENT_HOVER: u32 = hex(0xaba0ff, 255);
+    pub const ON_ACCENT: u32 = hex(0x0b0c12, 255);
+    pub const STATUS_OK: u32 = hex(0x45c27a, 255);
+    pub const STATUS_WARN: u32 = hex(0xf2c46b, 255);
+    pub const DANGER: u32 = hex(0xf07a68, 255);
+    pub const HERO_GLOW: u32 = hex(0x7c62ff, 34);
+    pub const HERO_GLOW_END: u32 = hex(0x7c62ff, 0);
+    pub const WATERMARK: u32 = hex(0x9a86ff, 26);
+}
 
 /// Whether `ui` lays out wide: a window wider than tall and wide enough for the sidebar.
 fn wide(ui: &Ui) -> bool {
     ui.w > ui.h && ui.w >= WIDE_MIN
 }
 
-/// The page column: the screen less its margins on a phone, right of the sidebar on a PC. `insets`
-/// (left, top, right, bottom, in dp) are the system's own over the window: iOS's status bar,
-/// Dynamic Island and home indicator, where the window is the whole screen; none on a PC.
+/// The full content pane beside the sidebar on a wide window, or the full window on a phone.
+fn pane_for(ui: &Ui, insets: [f32; 4]) -> Rect {
+    let [left, top, right, bottom] = insets;
+    if wide(ui) {
+        let x = left + SIDEBAR;
+        Rect::new(
+            x,
+            top,
+            (ui.w - x - right).max(200.0),
+            (ui.h - top - bottom).max(200.0),
+        )
+    } else {
+        Rect::new(0.0, 0.0, ui.w, ui.h)
+    }
+}
+
+/// The page column: centred inside the content pane up to `CONTENT_MAX` on wide windows, or
+/// screen less safe margins on a phone.
 fn area_for(ui: &Ui, insets: [f32; 4]) -> Rect {
     let [left, top, right, bottom] = insets;
     if wide(ui) {
-        let x = left + SIDEBAR + 28.0;
-        let y = top + 20.0;
-        Rect::new(
-            x,
-            y,
-            (ui.w - x - 28.0 - right).min(CONTENT_MAX),
-            ui.h - y - 20.0 - bottom,
-        )
+        let pane = pane_for(ui, insets);
+        let pad = if pane.w > 960.0 { 36.0 } else { 24.0 };
+        let w = (pane.w - 2.0 * pad).clamp(200.0, CONTENT_MAX);
+        let x = pane.x + ((pane.w - w) / 2.0).max(pad);
+        let y = pane.y + 20.0;
+        Rect::new(x, y, w, (ui.h - y - 20.0 - bottom).max(160.0))
     } else {
         let x = MARGIN.max(left);
         let y = TOP.max(top + 8.0);
@@ -54,6 +95,24 @@ fn area_for(ui: &Ui, insets: [f32; 4]) -> Rect {
             ui.h - y - MARGIN.max(bottom),
         )
     }
+}
+
+fn hovered(ui: &Ui, rect: Rect) -> bool {
+    wide(ui) && ui.cursor.0 > 0.0 && ui.cursor.1 > 0.0 && rect.contains(ui.cursor)
+}
+
+fn hovered_below(ui: &Ui, rect: Rect, min_y: f32) -> bool {
+    hovered(ui, rect) && ui.cursor.1 > min_y
+}
+
+fn fill_gradient(ui: &mut Ui, rect: Rect, top: u32, bottom: u32) {
+    let k = ui.density / ui.batch.scale;
+    ui.batch.fill_gradient(
+        ui.atlas,
+        (rect.x * k, rect.y * k, rect.w * k, rect.h * k),
+        top,
+        bottom,
+    );
 }
 
 /// The launcher's pages.
@@ -204,6 +263,8 @@ pub enum Action {
     OpenFolder,
     /// Make the profile at this index the one that plays.
     PickProfile(usize),
+    /// Select the profile at this index and open its edit page.
+    EditProfile(usize),
     /// A new profile, from the current one's settings.
     NewProfile,
     /// Type the current profile's name (the system keyboard).
@@ -318,7 +379,7 @@ pub struct View {
     /// The account's name and kind (Microsoft, Ely.by, offline), already in the player's language.
     pub name: String,
     pub account_kind: String,
-    /// The profile's name and its line under it ("26.3 · 3 mods").
+    /// The profile's name and its line under it ("Minecraft 26.3").
     pub profile: String,
     pub profile_detail: String,
     /// iOS: the signature row, already worded ("Re-sign in 5 d 3 h"), and whether that is under
@@ -351,8 +412,9 @@ pub struct View {
     pub renaming: bool,
     pub profile_removable: bool,
     pub confirm_remove_profile: bool,
-    /// The app's version, and the game files' line on a wide home ("Minecraft 26.3 · ready").
+    /// The app's version, whether game files are ready, and the files line ("Minecraft 26.3 · ready").
     pub version: String,
+    pub files_ready: bool,
     pub files_line: String,
     /// The pick page's values as shown, and the chosen one.
     pub choices: Vec<String>,
@@ -391,8 +453,9 @@ pub struct LauncherScreen {
     /// How far the page is scrolled, in dp, and how far it can be (from the last draw).
     scroll: Cell<f32>,
     max_scroll: Cell<f32>,
-    /// The page column the last draw laid out (`area_for`).
+    /// The page column and full pane the last draw laid out (`area_for`, `pane_for`).
     area: Cell<Rect>,
+    pane: Cell<Rect>,
     /// The system's insets over the window, in physical pixels (left, top, right, bottom).
     insets: Cell<[f32; 4]>,
 }
@@ -408,6 +471,7 @@ impl LauncherScreen {
             scroll: Cell::new(0.0),
             max_scroll: Cell::new(0.0),
             area: Cell::new(Rect::default()),
+            pane: Cell::new(Rect::default()),
             insets: Cell::new([0.0; 4]),
         }
     }
@@ -440,6 +504,9 @@ impl LauncherScreen {
     /// Where a scrolled page's content starts.
     fn content_top(&self) -> f32 {
         self.area.get().y + 72.0 - self.scroll.get()
+    }
+    fn bar_bottom(&self) -> f32 {
+        self.area.get().y + 57.0
     }
     pub fn set_view(&mut self, view: View) {
         self.view = view;
@@ -480,60 +547,95 @@ impl LauncherScreen {
             .map(|(action, _)| action.clone())
     }
 
+    fn setting_value(&self, setting: Setting) -> Option<&str> {
+        self.view
+            .values
+            .iter()
+            .find(|(s, _)| *s == setting)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn enabled_mods_count(&self) -> usize {
+        self.view.mods.iter().filter(|m| m.enabled).count()
+    }
+
     /// Draws the page on `ui` (already at the launcher's density, `Ui::set_density`).
     pub fn draw(&self, ui: &mut Ui) {
         let mut targets = Vec::new();
-        ui.rounded(0.0, 0.0, ui.w, ui.h, 0.0, color::bg());
+        ui.rounded(0.0, 0.0, ui.w, ui.h, 0.0, palette::BG);
         let wide = wide(ui);
         let insets = self.insets.get().map(|px| px / ui.density);
-        self.area.set(area_for(ui, insets));
+        let pane = pane_for(ui, insets);
+        let col = area_for(ui, insets);
+        self.pane.set(pane);
+        self.area.set(col);
         // A wide window lists the top pages in its sidebar: they have no back arrow.
         let top = |back: Action| (!wide).then_some(back);
         // A page with a bar scrolls under it: its content first, then the bar over it, whose
         // targets come first so a row scrolled under the bar never takes its taps.
-        let bar = match (&self.flow, self.page) {
+        let (bar, scrollable_no_bar) = match (&self.flow, self.page) {
             (Some(flow), _) => {
-                draw_flow(ui, self.area.get(), flow, &mut targets);
-                None
+                draw_flow(ui, pane, col, flow, &mut targets);
+                (None, false)
             }
             (None, Page::Home) if wide => {
-                self.draw_home_wide(ui, &mut targets);
-                None
+                let bottom = self.draw_home_wide(ui, &mut targets);
+                (None, bottom > 0.0)
             }
             (None, Page::Home) => {
                 self.draw_home(ui, &mut targets);
-                None
+                (None, false)
             }
             (None, Page::Settings) => {
                 self.draw_settings(ui, &mut targets);
-                Some(("horizon.launcher.settings", top(Action::Back)))
+                (
+                    Some(("horizon.launcher.settings", top(Action::Back))),
+                    false,
+                )
             }
             (None, Page::Accounts) => {
                 self.draw_accounts(ui, &mut targets);
-                Some(("horizon.launcher.accounts", top(Action::Back)))
+                let back = if wide {
+                    Some(Action::Open(Page::Settings))
+                } else {
+                    Some(Action::Back)
+                };
+                (Some(("horizon.launcher.accounts", back)), false)
             }
             (None, Page::Profiles) => {
                 self.draw_profiles(ui, &mut targets);
-                Some(("horizon.launcher.profiles", top(Action::Back)))
+                (
+                    Some(("horizon.launcher.profiles", top(Action::Back))),
+                    false,
+                )
             }
             (None, Page::EditProfile) => {
                 self.draw_edit_profile(ui, &mut targets);
-                Some((
-                    "horizon.launcher.profile.edit",
-                    Some(Action::Open(Page::Profiles)),
-                ))
+                (
+                    Some((
+                        "horizon.launcher.profile.edit",
+                        Some(Action::Open(Page::Profiles)),
+                    )),
+                    false,
+                )
             }
             (None, Page::Mods) => {
                 self.draw_mods(ui, &mut targets);
-                Some(("horizon.launcher.mods", top(Action::Back)))
+                (Some(("horizon.launcher.mods", top(Action::Back))), false)
             }
             (None, Page::BrowseMods) => {
                 self.draw_browse(ui, &mut targets);
-                Some(("horizon.launcher.browse", Some(Action::Open(Page::Mods))))
+                (
+                    Some(("horizon.launcher.browse", Some(Action::Open(Page::Mods)))),
+                    false,
+                )
             }
             (None, Page::Mod) => {
                 self.draw_mod(ui, &mut targets);
-                Some(("horizon.launcher.mods.page", Some(Action::Open(Page::Mods))))
+                (
+                    Some(("horizon.launcher.mods.page", Some(Action::Open(Page::Mods)))),
+                    false,
+                )
             }
             (None, page @ (Page::Updates | Page::Data | Page::About)) => {
                 self.draw_info(ui, &mut targets);
@@ -542,16 +644,21 @@ impl LauncherScreen {
                     Page::Data => Setting::Data,
                     _ => Setting::About,
                 };
-                Some((title.label_key(), Some(Action::Open(Page::Settings))))
+                (
+                    Some((title.label_key(), Some(Action::Open(Page::Settings)))),
+                    false,
+                )
             }
             (None, Page::Pick(setting)) => {
                 self.draw_pick(ui, &mut targets);
                 // The settings page, not home, is where its back arrow goes.
-                Some((setting.label_key(), Some(Action::Open(Page::Settings))))
+                (
+                    Some((setting.label_key(), Some(Action::Open(Page::Settings)))),
+                    false,
+                )
             }
         };
-        let col = self.area.get();
-        let bar_bottom = col.y + 57.0;
+        let bar_bottom = self.bar_bottom();
         if let Some((title, back)) = bar {
             let bottom = targets
                 .iter()
@@ -564,19 +671,32 @@ impl LauncherScreen {
                 self.scroll.set(self.max_scroll.get());
             }
             let content = std::mem::take(&mut targets);
-            ui.rounded(
-                col.x - MARGIN,
-                0.0,
-                col.w + 2.0 * MARGIN,
-                bar_bottom,
-                0.0,
-                color::bg(),
+            let bar_x = if wide { pane.x } else { 0.0 };
+            let bar_w = if wide { pane.w } else { ui.w };
+            ui.rounded(bar_x, 0.0, bar_w, bar_bottom, 0.0, palette::BG);
+            top_bar(
+                ui,
+                pane,
+                col,
+                &lang::get(title),
+                back.is_some(),
+                &mut targets,
             );
-            top_bar(ui, col, &lang::get(title), back.is_some(), &mut targets);
             if let (Some(last), Some(back)) = (targets.last_mut(), back) {
                 last.0 = back;
             }
             targets.extend(content.into_iter().filter(|(_, r)| r.y + r.h > bar_bottom));
+        } else if scrollable_no_bar {
+            let bottom = targets
+                .iter()
+                .map(|(_, r)| r.y + r.h)
+                .fold(0.0f32, f32::max)
+                + self.scroll.get();
+            self.max_scroll
+                .set((bottom + 24.0 + insets[3] - ui.h).max(0.0));
+            if self.scroll.get() > self.max_scroll.get() {
+                self.scroll.set(self.max_scroll.get());
+            }
         } else {
             self.max_scroll.set(0.0);
             self.scroll.set(0.0);
@@ -595,12 +715,11 @@ impl LauncherScreen {
                 col.x + (col.w - nw) / 2.0,
                 col.y + col.h - ROW - GAP - 64.0 - GAP - 8.0 - nh,
             );
-            // Over the rows it covers, not through them.
-            ui.rounded(x, y, nw, nh, 18.0, color::bg());
-            ui.rounded(x, y, nw, nh, 18.0, color::hover());
+            ui.rounded(x, y, nw, nh, 14.0, palette::SURFACE_2);
+            ui.border(x, y, nw, nh, 14.0, palette::BORDER_STRONG);
             for (i, line) in lines.iter().enumerate() {
                 let ty = y + 8.0 + i as f32 * 19.0;
-                ui.text(Face::Regular, 13.0, x + 16.0, ty, color::text(), line);
+                ui.text(Face::Regular, 13.0, x + 16.0, ty, palette::TEXT, line);
             }
         }
         *self.frame.borrow_mut() = Layout {
@@ -612,24 +731,32 @@ impl LauncherScreen {
     fn draw_home(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         // The header: the account and the two buttons on its right.
-        let head = 64.0;
+        let head = 60.0;
         let avatar = 40.0;
-        ui.rounded(
-            col.x,
-            col.y + (head - avatar) / 2.0,
-            avatar,
-            avatar,
-            8.0,
-            color::hover(),
-        );
+        let ay = col.y + (head - avatar) / 2.0;
+        ui.rounded(col.x, ay, avatar, avatar, 10.0, palette::ACTIVE);
+        ui.border(col.x, ay, avatar, avatar, 10.0, palette::BORDER_STRONG);
         ui.icon(
             "launcher/user",
-            col.x + 8.0,
-            col.y + (head - avatar) / 2.0 + 8.0,
-            24.0,
-            color::text(),
+            col.x + 9.0,
+            ay + 9.0,
+            22.0,
+            palette::ACCENT,
         );
+        if self.view.signed_in {
+            ui.rounded(col.x + 31.0, ay + 31.0, 9.0, 9.0, 4.5, palette::BG);
+            ui.rounded(col.x + 32.5, ay + 32.5, 6.0, 6.0, 3.0, palette::STATUS_OK);
+        }
         let tx = col.x + avatar + 12.0;
+        let button = 40.0;
+        let settings = Rect::new(
+            col.x + col.w - button,
+            col.y + (head - button) / 2.0,
+            button,
+            button,
+        );
+        let accounts = Rect::new(settings.x - button - 6.0, settings.y, button, button);
+        let room = (accounts.x - tx - 8.0).max(40.0);
         let (name, kind) = if self.view.signed_in {
             (self.view.name.clone(), self.view.account_kind.clone())
         } else {
@@ -638,17 +765,10 @@ impl LauncherScreen {
                 lang::get("horizon.launcher.no_account.hint"),
             )
         };
-        ui.text(Face::SemiBold, 17.0, tx, col.y + 10.0, color::text(), &name);
-        ui.text(Face::Regular, 12.0, tx, col.y + 34.0, color::muted(), &kind);
-        let button = 44.0;
-        let settings = Rect::new(
-            col.x + col.w - button,
-            col.y + (head - button) / 2.0,
-            button,
-            button,
-        );
-        let accounts = Rect::new(settings.x - button - 4.0, settings.y, button, button);
-        // The account's plate: the kept accounts, or signing in when there is none.
+        let name = first_line(ui, Face::SemiBold, 16.0, &name, room);
+        let kind = first_line(ui, Face::Regular, 12.0, &kind, room);
+        ui.text(Face::SemiBold, 16.0, tx, col.y + 9.0, palette::TEXT, &name);
+        ui.text(Face::Regular, 12.0, tx, col.y + 33.0, palette::MUTED, &kind);
         let plate = Rect::new(col.x, col.y, accounts.x - col.x - 4.0, head);
         targets.push((
             if self.view.signed_in || !self.view.accounts.is_empty() {
@@ -662,39 +782,94 @@ impl LauncherScreen {
             (accounts, "launcher/accounts", Action::AddAccount),
             (settings, "launcher/settings", Action::Open(Page::Settings)),
         ] {
-            ui.icon(icon, rect.x + 10.0, rect.y + 10.0, 24.0, color::text());
+            ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, palette::SURFACE);
+            ui.border(rect.x, rect.y, rect.w, rect.h, 10.0, palette::BORDER);
+            ui.icon(icon, rect.x + 10.0, rect.y + 10.0, 20.0, palette::TEXT);
             targets.push((action, rect));
         }
-        let mut y = col.y + head;
-        ui.rounded(
-            col.x - MARGIN,
-            y,
-            col.w + 2.0 * MARGIN,
-            1.0,
-            0.0,
-            color::border(),
-        );
+        let mut y = col.y + head + 4.0;
+        ui.rounded(0.0, y, ui.w, 1.0, 0.0, palette::BORDER);
         y += 12.0;
+
+        // Compact Magnetite status card with the geometric brand watermark.
+        let hero_h = 74.0;
+        let hero = Rect::new(col.x, y, col.w, hero_h);
+        ui.rounded(hero.x, hero.y, hero.w, hero.h, 14.0, palette::SURFACE);
+        fill_gradient(ui, hero, palette::HERO_GLOW, palette::HERO_GLOW_END);
+        ui.border(hero.x, hero.y, hero.w, hero.h, 14.0, palette::BORDER_STRONG);
+        ui.icon(
+            "launcher/brand",
+            hero.x + hero.w - 64.0,
+            hero.y + 7.0,
+            56.0,
+            palette::WATERMARK,
+        );
+        let dot_color = if self.view.files_ready {
+            palette::STATUS_OK
+        } else {
+            palette::STATUS_WARN
+        };
+        ui.rounded(hero.x + 14.0, hero.y + 18.0, 7.0, 7.0, 3.5, dot_color);
+        let ver_line = format!(
+            "Magnetite {} · {}",
+            self.view.version, self.view.profile_detail
+        );
+        ui.text(
+            Face::Mono,
+            11.0,
+            hero.x + 28.0,
+            hero.y + 13.0,
+            palette::MUTED,
+            &ver_line,
+        );
+        let status_text = if self.view.files_line.is_empty() {
+            lang::get("horizon.launcher.home.hero")
+        } else {
+            self.view.files_line.clone()
+        };
+        let status_text = first_line(ui, Face::Medium, 14.0, &status_text, hero.w - 86.0);
+        ui.text(
+            Face::Medium,
+            14.0,
+            hero.x + 14.0,
+            hero.y + 39.0,
+            palette::TEXT,
+            &status_text,
+        );
+        y += hero_h + 12.0;
+
         // The rows.
-        for (icon, key, action) in [
+        let mods_val = if self.view.mods.is_empty() {
+            None
+        } else {
+            Some(lang::tr(
+                "horizon.launcher.mods.count",
+                &[&self.enabled_mods_count()],
+            ))
+        };
+        for (icon, key, val, action) in [
             (
                 "launcher/mods",
                 "horizon.launcher.mods",
+                mods_val.as_deref(),
                 Action::Open(Page::Mods),
             ),
             (
                 "launcher/controls",
                 "horizon.launcher.controls",
+                None,
                 Action::Controls,
             ),
             (
                 "launcher/share",
                 "horizon.launcher.share_log",
+                None,
                 Action::ShareLog,
             ),
             (
                 "launcher/folder",
                 "horizon.launcher.open_folder",
+                None,
                 Action::OpenFolder,
             ),
         ] {
@@ -702,155 +877,644 @@ impl LauncherScreen {
                 continue;
             }
             let rect = Rect::new(col.x, y, col.w, ROW);
-            row(ui, rect, icon, &lang::get(key), None, true);
+            row_card(ui, rect, icon, &lang::get(key), val, true, false);
             targets.push((action, rect));
             y += ROW + GAP;
         }
         // iOS: the time left on the app's signature.
         if let Some((left, soon)) = &self.view.resign {
             let rect = Rect::new(col.x, y, col.w, ROW);
-            row(ui, rect, "launcher/clock", left, None, false);
+            row_card(ui, rect, "launcher/clock", left, None, false, false);
             if *soon {
-                ui.border(rect.x, rect.y, rect.w, rect.h, 10.0, color::text());
+                ui.border(rect.x, rect.y, rect.w, rect.h, 12.0, palette::STATUS_WARN);
             }
         }
         // The foot: the profile and Play.
         let play = Rect::new(col.x, col.y + col.h - ROW, col.w, ROW);
         let card = Rect::new(col.x, play.y - GAP - 64.0, col.w, 64.0);
-        self.profile_card(ui, card, targets);
+        self.profile_card(ui, card, false, targets);
         play_button(ui, play, targets);
     }
 
     /// The profile's card: its name and line; a tap picks another, its pencil edits it.
-    fn profile_card(&self, ui: &mut Ui, card: Rect, targets: &mut Vec<(Action, Rect)>) {
-        ui.border(card.x, card.y, card.w, card.h, 10.0, color::border());
+    fn profile_card(
+        &self,
+        ui: &mut Ui,
+        card: Rect,
+        inset: bool,
+        targets: &mut Vec<(Action, Rect)>,
+    ) {
+        let pick_hover = hovered(ui, card);
+        let fill = if inset {
+            if pick_hover {
+                palette::SURFACE_2
+            } else {
+                palette::INSET
+            }
+        } else if pick_hover {
+            palette::SURFACE_2
+        } else {
+            palette::SURFACE
+        };
+        let border = if pick_hover {
+            palette::BORDER_STRONG
+        } else {
+            palette::BORDER
+        };
+        ui.rounded(card.x, card.y, card.w, card.h, 12.0, fill);
+        ui.border(card.x, card.y, card.w, card.h, 12.0, border);
         ui.rounded(
             card.x + 12.0,
-            card.y + 14.0,
+            card.y + 13.0,
             36.0,
             36.0,
-            8.0,
-            color::hover(),
+            9.0,
+            palette::SURFACE_2,
         );
         ui.icon(
             "launcher/profile",
             card.x + 20.0,
-            card.y + 22.0,
+            card.y + 21.0,
             20.0,
-            color::text(),
+            palette::ACCENT,
         );
+        let edit = Rect::new(card.x + card.w - 48.0, card.y + 10.0, 40.0, 42.0);
+        let text_room = (edit.x - (card.x + 58.0) - 28.0).max(60.0);
+        let pname = first_line(ui, Face::Medium, 14.0, &self.view.profile, text_room);
+        let pdetail = first_line(ui, Face::Mono, 11.5, &self.view.profile_detail, text_room);
         ui.text(
             Face::Medium,
             14.0,
-            card.x + 60.0,
-            card.y + 13.0,
-            color::text(),
-            &self.view.profile,
+            card.x + 58.0,
+            card.y + 11.0,
+            palette::TEXT,
+            &pname,
         );
         ui.text(
-            Face::Regular,
-            12.0,
-            card.x + 60.0,
-            card.y + 35.0,
-            color::muted(),
-            &self.view.profile_detail,
+            Face::Mono,
+            11.5,
+            card.x + 58.0,
+            card.y + 33.0,
+            palette::MUTED,
+            &pdetail,
         );
-        let pick = Rect::new(card.x, card.y, card.w - 56.0, card.h);
-        let edit = Rect::new(card.x + card.w - 52.0, card.y + 10.0, 44.0, 44.0);
+        let pick = Rect::new(card.x, card.y, card.w - 52.0, card.h);
         ui.icon(
             "launcher/expand",
-            pick.x + pick.w - 30.0,
-            card.y + 22.0,
-            20.0,
-            color::muted(),
+            pick.x + pick.w - 26.0,
+            card.y + 21.0,
+            18.0,
+            palette::MUTED,
         );
+        if hovered(ui, edit) {
+            ui.rounded(edit.x, edit.y, edit.w, edit.h, 8.0, palette::HOVER);
+        }
         ui.icon(
             "launcher/edit",
-            edit.x + 12.0,
-            edit.y + 12.0,
+            edit.x + 10.0,
+            edit.y + 11.0,
             20.0,
-            color::text(),
+            palette::TEXT,
         );
         targets.push((Action::Open(Page::EditProfile), edit));
         targets.push((Action::Open(Page::Profiles), pick));
     }
 
-    /// A wide window's home: the game's state, what is new, the profile and Play.
-    fn draw_home_wide(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
+    /// A wide window's home: Hero card with Magnetite watermark + Launch Dock, and Bento grid.
+    fn draw_home_wide(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) -> f32 {
         let col = self.area.get();
+        let mut y = col.y - self.scroll.get();
+
+        // ---- Hero Card ----
+        let hero_h = 264.0;
+        let hero = Rect::new(col.x, y, col.w, hero_h);
+        ui.rounded(hero.x, hero.y, hero.w, hero.h, 16.0, palette::SURFACE);
+        fill_gradient(ui, hero, palette::HERO_GLOW, palette::HERO_GLOW_END);
+        ui.border(hero.x, hero.y, hero.w, hero.h, 16.0, palette::BORDER_STRONG);
+
+        // Large Magnetite geometric M watermark inside the right side of the Hero card, clear of top chips.
+        let wm_size = 148.0;
+        ui.icon(
+            "launcher/brand",
+            hero.x + hero.w - wm_size - 24.0,
+            hero.y + 44.0,
+            wm_size,
+            palette::WATERMARK,
+        );
+
+        let pad = 24.0;
+        // Top status strip inside Hero.
+        let status_label = if self.view.files_line.is_empty() {
+            self.view.profile_detail.clone()
+        } else {
+            self.view.files_line.clone()
+        };
+        let status_text = first_line(
+            ui,
+            Face::Mono,
+            11.5,
+            &status_label,
+            (hero.w - 220.0).max(120.0),
+        );
+        let pill_w = ui.measure(Face::Mono, 11.5, &status_text) + 34.0;
+        let pill = Rect::new(hero.x + pad, hero.y + pad, pill_w, 26.0);
+        ui.rounded(pill.x, pill.y, pill.w, pill.h, 13.0, palette::SURFACE_2);
+        ui.border(pill.x, pill.y, pill.w, pill.h, 13.0, palette::BORDER);
+        let dot_color = if self.view.files_ready {
+            palette::STATUS_OK
+        } else {
+            palette::STATUS_WARN
+        };
+        ui.rounded(pill.x + 10.0, pill.y + 9.5, 7.0, 7.0, 3.5, dot_color);
+        ui.text(
+            Face::Mono,
+            11.5,
+            pill.x + 23.0,
+            pill.y + 4.5,
+            palette::TEXT,
+            &status_text,
+        );
+
+        // Right-side technical badges on wide screens.
+        if hero.w >= 620.0 {
+            let mut rx = hero.x + hero.w - pad;
+            let mods_badge = lang::tr("horizon.launcher.mods.count", &[&self.enabled_mods_count()]);
+            let chips = [
+                Some(mods_badge),
+                self.setting_value(Setting::GraphicsApi).map(str::to_owned),
+            ];
+            for chip in chips.into_iter().flatten() {
+                let cw = ui.measure(Face::Mono, 11.5, &chip) + 20.0;
+                rx -= cw;
+                if rx <= pill.x + pill.w + 16.0 {
+                    break;
+                }
+                ui.rounded(rx, pill.y, cw, 26.0, 8.0, palette::SURFACE_2);
+                ui.border(rx, pill.y, cw, 26.0, 8.0, palette::BORDER);
+                ui.text(
+                    Face::Mono,
+                    11.5,
+                    rx + 10.0,
+                    pill.y + 4.5,
+                    palette::MUTED,
+                    &chip,
+                );
+                rx -= 8.0;
+            }
+        }
+
+        // Hero title & profile summary.
+        let ty = hero.y + 70.0;
+        ui.text(
+            Face::Mono,
+            11.0,
+            hero.x + pad,
+            ty,
+            palette::ACCENT,
+            "MAGNETITE ENGINE · RUST",
+        );
         ui.text(
             Face::SemiBold,
-            20.0,
-            col.x,
-            col.y + 4.0,
-            color::text(),
-            &lang::get("horizon.launcher.home"),
+            26.0,
+            hero.x + pad,
+            ty + 22.0,
+            palette::TEXT,
+            &lang::get("horizon.launcher.home.hero"),
+        );
+        let sub = format!("{} · {}", self.view.profile, self.view.profile_detail);
+        let sub = first_line(ui, Face::Regular, 13.5, &sub, (hero.w - 230.0).max(160.0));
+        ui.text(
+            Face::Regular,
+            13.5,
+            hero.x + pad,
+            ty + 62.0,
+            palette::MUTED,
+            &sub,
+        );
+
+        // Integrated Launch Dock at the foot of the Hero card.
+        let dock_top = hero.y + hero.h - 20.0 - 60.0;
+        ui.rounded(
+            hero.x + pad,
+            dock_top - 14.0,
+            hero.w - 2.0 * pad,
+            1.0,
+            0.0,
+            palette::BORDER,
+        );
+        let play_w = (hero.w * 0.28).clamp(170.0, 224.0);
+        let card = Rect::new(
+            hero.x + pad,
+            dock_top,
+            hero.w - 2.0 * pad - play_w - 12.0,
+            60.0,
+        );
+        self.profile_card(ui, card, true, targets);
+        play_button(
+            ui,
+            Rect::new(card.x + card.w + 12.0, dock_top, play_w, 60.0),
+            targets,
+        );
+        y += hero_h + 18.0;
+
+        // ---- Bento Grid: What's New + Quick Mods & Environment ----
+        let two_col = col.w >= TWO_COL_MIN;
+        let left_w = if two_col {
+            ((col.w - 16.0) * 0.58).round()
+        } else {
+            col.w
+        };
+        let right_w = if two_col {
+            col.w - 16.0 - left_w
+        } else {
+            col.w
+        };
+        let right_x = if two_col {
+            col.x + left_w + 16.0
+        } else {
+            col.x
+        };
+
+        // Left card: Release notes (sized tightly to content, never an empty box).
+        let news_title = lang::tr("horizon.launcher.news.title", &[&self.view.version]);
+        let news_raw = lang::get("horizon.launcher.news");
+        let items: Vec<&str> = news_raw
+            .split('\n')
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        let mut ny = y + 58.0;
+        let mut wrapped_items = Vec::with_capacity(items.len());
+        for item in &items {
+            let lines = wrap(ui, Face::Regular, 13.5, item, left_w - 58.0);
+            ny += (lines.len().max(1) as f32) * 20.0 + 10.0;
+            wrapped_items.push(lines);
+        }
+        let news_h = (ny - y + 12.0).max(160.0);
+        let news = Rect::new(col.x, y, left_w, news_h);
+        ui.rounded(news.x, news.y, news.w, news.h, 16.0, palette::SURFACE);
+        ui.border(news.x, news.y, news.w, news.h, 16.0, palette::BORDER);
+        ui.text(
+            Face::SemiBold,
+            15.5,
+            news.x + 20.0,
+            news.y + 18.0,
+            palette::TEXT,
+            &news_title,
+        );
+        let v_badge = format!("v{}", self.view.version);
+        let vbw = ui.measure(Face::Mono, 11.0, &v_badge) + 16.0;
+        ui.rounded(
+            news.x + news.w - 20.0 - vbw,
+            news.y + 17.0,
+            vbw,
+            22.0,
+            6.0,
+            palette::ACTIVE,
+        );
+        ui.text(
+            Face::Mono,
+            11.0,
+            news.x + news.w - 20.0 - vbw + 8.0,
+            news.y + 20.0,
+            palette::ACCENT,
+            &v_badge,
+        );
+        let mut iy = news.y + 56.0;
+        for lines in wrapped_items {
+            ui.rounded(news.x + 22.0, iy + 7.0, 6.0, 6.0, 2.0, palette::ACCENT);
+            for line in lines {
+                ui.text(
+                    Face::Regular,
+                    13.5,
+                    news.x + 38.0,
+                    iy,
+                    palette::MUTED,
+                    &line,
+                );
+                iy += 20.0;
+            }
+            iy += 10.0;
+        }
+
+        // Right column: Mods card + Launch setup card.
+        let mut ry = if two_col { y } else { y + news_h + 16.0 };
+
+        // Mods snapshot card.
+        let preview_mods = self.view.mods.len().min(2);
+        let mods_body_h = if preview_mods > 0 {
+            preview_mods as f32 * 52.0
+        } else {
+            46.0
+        };
+        let mods_h = 54.0 + mods_body_h + 16.0 + 40.0 + 18.0;
+        let mods_card = Rect::new(right_x, ry, right_w, mods_h);
+        ui.rounded(
+            mods_card.x,
+            mods_card.y,
+            mods_card.w,
+            mods_card.h,
+            16.0,
+            palette::SURFACE,
+        );
+        ui.border(
+            mods_card.x,
+            mods_card.y,
+            mods_card.w,
+            mods_card.h,
+            16.0,
+            palette::BORDER,
+        );
+        ui.text(
+            Face::SemiBold,
+            15.0,
+            mods_card.x + 18.0,
+            mods_card.y + 17.0,
+            palette::TEXT,
+            &lang::get("horizon.launcher.mods"),
+        );
+        let open_all = lang::get("horizon.launcher.home.open_all");
+        let oaw = ui.measure(Face::Regular, 12.0, &open_all);
+        let open_rect = Rect::new(
+            mods_card.x + mods_card.w - 18.0 - oaw - 14.0,
+            mods_card.y + 12.0,
+            oaw + 14.0,
+            30.0,
+        );
+        let open_ink = if hovered(ui, open_rect) {
+            palette::TEXT
+        } else {
+            palette::MUTED
+        };
+        ui.text(
+            Face::Regular,
+            12.0,
+            open_rect.x + 4.0,
+            open_rect.y + 6.0,
+            open_ink,
+            &open_all,
+        );
+        targets.push((Action::Open(Page::Mods), open_rect));
+
+        let mut my = mods_card.y + 52.0;
+        if preview_mods == 0 {
+            let empty_lines = wrap(
+                ui,
+                Face::Regular,
+                12.5,
+                &lang::get("horizon.launcher.mods.browse_hint"),
+                right_w - 36.0,
+            );
+            for line in empty_lines.into_iter().take(2) {
+                ui.text(
+                    Face::Regular,
+                    12.5,
+                    mods_card.x + 18.0,
+                    my,
+                    palette::MUTED,
+                    &line,
+                );
+                my += 18.0;
+            }
+            my = mods_card.y + 52.0 + mods_body_h;
+        } else {
+            for (i, m) in self.view.mods.iter().take(2).enumerate() {
+                let row = Rect::new(mods_card.x + 16.0, my, right_w - 32.0, 44.0);
+                let fill = if hovered(ui, row) {
+                    palette::HOVER
+                } else {
+                    palette::SURFACE_2
+                };
+                ui.rounded(row.x, row.y, row.w, row.h, 10.0, fill);
+                let mname = first_line(ui, Face::Medium, 13.0, &m.name, row.w - 40.0);
+                ui.text(
+                    Face::Medium,
+                    13.0,
+                    row.x + 12.0,
+                    row.y + 5.0,
+                    palette::TEXT,
+                    &mname,
+                );
+                let mdet = first_line(ui, Face::Mono, 11.0, &m.detail, row.w - 40.0);
+                ui.text(
+                    Face::Mono,
+                    11.0,
+                    row.x + 12.0,
+                    row.y + 23.0,
+                    palette::MUTED,
+                    &mdet,
+                );
+                let dot = if m.enabled {
+                    palette::STATUS_OK
+                } else {
+                    palette::DIM
+                };
+                ui.rounded(row.x + row.w - 18.0, row.y + 18.0, 7.0, 7.0, 3.5, dot);
+                targets.push((Action::OpenMod(i), row));
+                my += 52.0;
+            }
+        }
+        let browse_btn = Rect::new(mods_card.x + 16.0, my + 8.0, right_w - 32.0, 40.0);
+        let bfill = if hovered(ui, browse_btn) {
+            palette::SURFACE_2
+        } else {
+            palette::INSET
+        };
+        ui.rounded(
+            browse_btn.x,
+            browse_btn.y,
+            browse_btn.w,
+            browse_btn.h,
+            10.0,
+            bfill,
+        );
+        ui.border(
+            browse_btn.x,
+            browse_btn.y,
+            browse_btn.w,
+            browse_btn.h,
+            10.0,
+            palette::BORDER,
+        );
+        let blabel = lang::get("horizon.launcher.mods.browse");
+        ui.text_centered(
+            Face::Medium,
+            13.0,
+            browse_btn.x + browse_btn.w / 2.0,
+            browse_btn.y + 10.0,
+            palette::TEXT,
+            &blabel,
+        );
+        targets.push((Action::Open(Page::BrowseMods), browse_btn));
+        ry += mods_h + 14.0;
+
+        // Environment summary card.
+        let env_h = 114.0;
+        let env = Rect::new(right_x, ry, right_w, env_h);
+        ui.rounded(env.x, env.y, env.w, env.h, 16.0, palette::SURFACE);
+        ui.border(env.x, env.y, env.w, env.h, 16.0, palette::BORDER);
+        ui.text(
+            Face::SemiBold,
+            14.5,
+            env.x + 18.0,
+            env.y + 15.0,
+            palette::TEXT,
+            &lang::get("horizon.launcher.home.env"),
+        );
+        let cfg_label = lang::get("horizon.launcher.home.configure");
+        let clw = ui.measure(Face::Regular, 12.0, &cfg_label);
+        let cfg_rect = Rect::new(
+            env.x + env.w - 18.0 - clw - 8.0,
+            env.y + 10.0,
+            clw + 8.0,
+            30.0,
         );
         ui.text(
             Face::Regular,
-            13.0,
-            col.x,
-            col.y + 34.0,
-            color::muted(),
-            &self.view.files_line,
+            12.0,
+            cfg_rect.x + 4.0,
+            cfg_rect.y + 6.0,
+            if hovered(ui, cfg_rect) {
+                palette::TEXT
+            } else {
+                palette::MUTED
+            },
+            &cfg_label,
         );
-        let foot = 64.0;
-        let news = Rect::new(col.x, col.y + 66.0, col.w, col.h - 66.0 - 16.0 - foot);
-        ui.border(news.x, news.y, news.w, news.h, 10.0, color::border());
-        let title = lang::tr("horizon.launcher.news.title", &[&self.view.version]);
-        ui.text(
-            Face::Medium,
-            15.0,
-            news.x + 16.0,
-            news.y + 14.0,
-            color::text(),
-            &title,
-        );
-        let mut y = news.y + 44.0;
-        for item in lang::get("horizon.launcher.news").split('\n') {
-            for line in wrap(ui, Face::Regular, 14.0, item, news.w - 32.0) {
-                if y + 20.0 > news.y + news.h - 8.0 {
-                    break;
-                }
-                ui.text(Face::Regular, 14.0, news.x + 16.0, y, color::muted(), &line);
-                y += 22.0;
-            }
+        targets.push((Action::Open(Page::Settings), cfg_rect));
+
+        let tile_w = (env.w - 32.0 - 10.0) / 2.0;
+        for (idx, (setting, fallback)) in [(Setting::GraphicsApi, "Авто"), (Setting::FpsLimit, "—")]
+            .into_iter()
+            .enumerate()
+        {
+            let tx = env.x + 16.0 + idx as f32 * (tile_w + 10.0);
+            let tile = Rect::new(tx, env.y + 46.0, tile_w, 52.0);
+            ui.rounded(tile.x, tile.y, tile.w, tile.h, 10.0, palette::SURFACE_2);
+            let lbl = first_line(
+                ui,
+                Face::Regular,
+                11.0,
+                &lang::get(setting.label_key()),
+                tile.w - 20.0,
+            );
+            let val = first_line(
+                ui,
+                Face::Mono,
+                12.5,
+                self.setting_value(setting).unwrap_or(fallback),
+                tile.w - 20.0,
+            );
+            ui.text(
+                Face::Regular,
+                11.0,
+                tile.x + 10.0,
+                tile.y + 7.0,
+                palette::DIM,
+                &lbl,
+            );
+            ui.text(
+                Face::Mono,
+                12.5,
+                tile.x + 10.0,
+                tile.y + 25.0,
+                palette::TEXT,
+                &val,
+            );
+            targets.push((Action::Setting(setting), tile));
         }
-        let play_w = 220.0;
-        let bottom = col.y + col.h - foot;
-        let card = Rect::new(col.x, bottom, col.w - play_w - 12.0, foot);
-        self.profile_card(ui, card, targets);
-        play_button(
-            ui,
-            Rect::new(col.x + col.w - play_w, bottom, play_w, foot),
-            targets,
-        );
+
+        (news.y + news.h).max(env.y + env.h)
     }
 
-    /// A wide window's sidebar: the account, the top pages, the game folder and the log.
+    /// A wide window's sidebar: brand header, account plate, navigation, game folder and log.
     fn draw_sidebar(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
-        ui.rounded(0.0, 0.0, SIDEBAR, ui.h, 0.0, color::raised());
-        ui.rounded(SIDEBAR, 0.0, 1.0, ui.h, 0.0, color::border());
-        let (x, w) = (14.0, SIDEBAR - 28.0);
+        ui.rounded(0.0, 0.0, SIDEBAR, ui.h, 0.0, palette::SIDEBAR);
+        ui.rounded(SIDEBAR, 0.0, 1.0, ui.h, 0.0, palette::BORDER);
+        let (x, w) = (16.0, SIDEBAR - 32.0);
         let mut y = 20.0;
+
+        // Brand mark + title + version.
+        ui.rounded(x, y, 34.0, 34.0, 8.0, palette::SURFACE_2);
+        ui.border(x, y, 34.0, 34.0, 8.0, palette::BORDER);
+        ui.icon("launcher/brand", x + 7.0, y + 7.0, 20.0, palette::TEXT);
+        ui.text(
+            Face::SemiBold,
+            15.0,
+            x + 44.0,
+            y + 1.0,
+            palette::TEXT,
+            "Magnetite",
+        );
+        let v_text = first_line(
+            ui,
+            Face::Mono,
+            11.0,
+            &format!("v{}", self.view.version),
+            w - 44.0,
+        );
+        ui.text(Face::Mono, 11.0, x + 44.0, y + 20.0, palette::DIM, &v_text);
+        y += 50.0;
+
         // The account: its plate opens the kept accounts, the people button signs another in.
         let plate = Rect::new(x, y, w, 60.0);
-        ui.border(plate.x, plate.y, plate.w, plate.h, 10.0, color::border());
+        let plate_hover = hovered(ui, plate);
+        ui.rounded(
+            plate.x,
+            plate.y,
+            plate.w,
+            plate.h,
+            12.0,
+            if plate_hover {
+                palette::SURFACE_2
+            } else {
+                palette::SURFACE
+            },
+        );
+        ui.border(
+            plate.x,
+            plate.y,
+            plate.w,
+            plate.h,
+            12.0,
+            if plate_hover {
+                palette::BORDER_STRONG
+            } else {
+                palette::BORDER
+            },
+        );
         ui.rounded(
             plate.x + 10.0,
             plate.y + 12.0,
             36.0,
             36.0,
-            8.0,
-            color::hover(),
+            9.0,
+            palette::ACTIVE,
         );
         ui.icon(
             "launcher/user",
             plate.x + 18.0,
             plate.y + 20.0,
             20.0,
-            color::text(),
+            palette::ACCENT,
         );
+        if self.view.signed_in {
+            ui.rounded(
+                plate.x + 38.0,
+                plate.y + 40.0,
+                9.0,
+                9.0,
+                4.5,
+                palette::SURFACE,
+            );
+            ui.rounded(
+                plate.x + 39.5,
+                plate.y + 41.5,
+                6.0,
+                6.0,
+                3.0,
+                palette::STATUS_OK,
+            );
+        }
         let (name, kind) = if self.view.signed_in {
             (self.view.name.clone(), self.view.account_kind.clone())
         } else {
@@ -860,31 +1524,34 @@ impl LauncherScreen {
             )
         };
         let room = plate.w - 56.0 - 40.0;
-        let name = first_line(ui, Face::Medium, 14.0, &name, room);
+        let name = first_line(ui, Face::Medium, 13.5, &name, room);
         ui.text(
             Face::Medium,
-            14.0,
+            13.5,
             plate.x + 56.0,
             plate.y + 11.0,
-            color::text(),
+            palette::TEXT,
             &name,
         );
-        let kind = first_line(ui, Face::Regular, 11.0, &kind, room);
+        let kind = first_line(ui, Face::Regular, 11.5, &kind, room);
         ui.text(
             Face::Regular,
-            11.0,
+            11.5,
             plate.x + 56.0,
-            plate.y + 33.0,
-            color::muted(),
+            plate.y + 32.0,
+            palette::MUTED,
             &kind,
         );
-        let add = Rect::new(plate.x + plate.w - 40.0, plate.y + 10.0, 36.0, 40.0);
+        let add = Rect::new(plate.x + plate.w - 38.0, plate.y + 11.0, 32.0, 38.0);
+        if hovered(ui, add) {
+            ui.rounded(add.x, add.y, add.w, add.h, 8.0, palette::HOVER);
+        }
         ui.icon(
             "launcher/accounts",
-            add.x + 8.0,
-            add.y + 10.0,
+            add.x + 6.0,
+            add.y + 9.0,
             20.0,
-            color::muted(),
+            palette::MUTED,
         );
         targets.push((Action::AddAccount, add));
         targets.push((
@@ -895,7 +1562,8 @@ impl LauncherScreen {
             },
             plate,
         ));
-        y += 60.0 + 20.0;
+        y += 60.0 + 18.0;
+
         let current = match self.page {
             Page::Home => 0,
             Page::Mods | Page::BrowseMods | Page::Mod => 1,
@@ -907,6 +1575,7 @@ impl LauncherScreen {
             | Page::Data
             | Page::About => 3,
         };
+        let enabled_mods = self.enabled_mods_count();
         for (i, (icon, key, page)) in [
             ("launcher/play", "horizon.launcher.home", Page::Home),
             ("launcher/mods", "horizon.launcher.mods", Page::Mods),
@@ -924,27 +1593,64 @@ impl LauncherScreen {
         .into_iter()
         .enumerate()
         {
-            let rect = Rect::new(x, y, w, 40.0);
+            let rect = Rect::new(x, y, w, 42.0);
             let on = i == current && self.flow.is_none();
+            let over = hovered(ui, rect);
             if on {
-                ui.rounded(rect.x, rect.y, rect.w, rect.h, 8.0, color::hover());
+                ui.rounded(rect.x, rect.y, rect.w, rect.h, 9.0, palette::ACTIVE);
+                ui.rounded(rect.x, rect.y + 10.0, 3.0, 22.0, 1.5, palette::ACCENT);
+            } else if over {
+                ui.rounded(rect.x, rect.y, rect.w, rect.h, 9.0, palette::HOVER);
             }
-            let ink = if on { color::text() } else { color::muted() };
-            ui.icon(icon, rect.x + 12.0, rect.y + 10.0, 20.0, ink);
+            let icon_ink = if on {
+                palette::ACCENT
+            } else if over {
+                palette::TEXT
+            } else {
+                palette::MUTED
+            };
+            let text_ink = if on || over {
+                palette::TEXT
+            } else {
+                palette::MUTED
+            };
+            ui.icon(icon, rect.x + 12.0, rect.y + 11.0, 20.0, icon_ink);
             let face = if on { Face::Medium } else { Face::Regular };
             ui.text(
                 face,
                 14.0,
-                rect.x + 44.0,
-                rect.y + 10.0,
-                ink,
+                rect.x + 42.0,
+                rect.y + 10.5,
+                text_ink,
                 &lang::get(key),
             );
+            if page == Page::Mods && enabled_mods > 0 {
+                let count = enabled_mods.to_string();
+                let cw = ui.measure(Face::Mono, 11.0, &count) + 12.0;
+                ui.rounded(
+                    rect.x + rect.w - 10.0 - cw,
+                    rect.y + 11.0,
+                    cw,
+                    20.0,
+                    6.0,
+                    palette::ACTIVE,
+                );
+                ui.text(
+                    Face::Mono,
+                    11.0,
+                    rect.x + rect.w - 10.0 - cw + 6.0,
+                    rect.y + 13.0,
+                    palette::ACCENT,
+                    &count,
+                );
+            }
             targets.push((Action::Open(page), rect));
-            y += 40.0 + 4.0;
+            y += 42.0 + 4.0;
         }
-        // The foot: the game folder, the log, the version.
-        let mut y = ui.h - 20.0 - 18.0 - 2.0 * 36.0;
+
+        // The foot: the game folder and the log.
+        let mut fy = ui.h - 20.0 - 2.0 * 38.0;
+        ui.rounded(x, fy - 12.0, w, 1.0, 0.0, palette::BORDER);
         for (icon, key, action) in [
             (
                 "launcher/folder",
@@ -957,115 +1663,206 @@ impl LauncherScreen {
                 Action::ShareLog,
             ),
         ] {
-            let rect = Rect::new(x, y, w, 36.0);
-            ui.icon(icon, rect.x + 12.0, rect.y + 9.0, 18.0, color::muted());
+            let rect = Rect::new(x, fy, w, 38.0);
+            let over = hovered(ui, rect);
+            if over {
+                ui.rounded(rect.x, rect.y, rect.w, rect.h, 8.0, palette::HOVER);
+            }
+            let ink = if over { palette::TEXT } else { palette::MUTED };
+            ui.icon(icon, rect.x + 12.0, rect.y + 10.0, 18.0, ink);
             ui.text(
                 Face::Regular,
                 13.0,
-                rect.x + 42.0,
-                rect.y + 9.0,
-                color::muted(),
+                rect.x + 40.0,
+                rect.y + 9.5,
+                ink,
                 &lang::get(key),
             );
             targets.push((action, rect));
-            y += 36.0;
+            fy += 38.0;
         }
-        ui.text(
-            Face::Regular,
-            11.0,
-            x + 12.0,
-            y + 6.0,
-            color::muted(),
-            &format!("Magnetite {}", self.view.version),
-        );
     }
 
     fn draw_accounts(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         let mut y = self.content_top();
-        let row_h = 60.0;
+        let bar_bottom = self.bar_bottom();
+        let two_col = wide(ui) && col.w >= TWO_COL_MIN;
+        let gap = 14.0;
+        let card_w = if two_col { (col.w - gap) / 2.0 } else { col.w };
+        let row_h = 74.0;
+
         for (i, (name, kind)) in self.view.accounts.iter().enumerate() {
-            let rect = Rect::new(col.x, y, col.w, row_h);
-            ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, color::raised());
-            if self.view.current == Some(i) {
-                ui.border(rect.x, rect.y, rect.w, rect.h, 10.0, color::muted());
-            }
+            let (cx, cy) = if two_col {
+                (
+                    col.x + (i % 2) as f32 * (card_w + gap),
+                    y + (i / 2) as f32 * (row_h + gap),
+                )
+            } else {
+                (col.x, y + i as f32 * (row_h + GAP))
+            };
+            let rect = Rect::new(cx, cy, card_w, row_h);
+            let is_cur = self.view.current == Some(i);
+            let over = hovered_below(ui, rect, bar_bottom);
+            ui.rounded(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                14.0,
+                if over {
+                    palette::SURFACE_2
+                } else {
+                    palette::SURFACE
+                },
+            );
+            ui.border(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                14.0,
+                if is_cur || over {
+                    palette::BORDER_STRONG
+                } else {
+                    palette::BORDER
+                },
+            );
+            ui.rounded(
+                rect.x + 14.0,
+                rect.y + 16.0,
+                42.0,
+                42.0,
+                10.0,
+                if is_cur {
+                    palette::ACTIVE
+                } else {
+                    palette::SURFACE_2
+                },
+            );
             ui.icon(
                 "launcher/user",
-                rect.x + 16.0,
-                rect.y + 18.0,
-                24.0,
-                color::text(),
+                rect.x + 24.0,
+                rect.y + 26.0,
+                22.0,
+                if is_cur {
+                    palette::ACCENT
+                } else {
+                    palette::TEXT
+                },
             );
+            if is_cur {
+                ui.rounded(
+                    rect.x + 48.0,
+                    rect.y + 50.0,
+                    9.0,
+                    9.0,
+                    4.5,
+                    palette::SURFACE,
+                );
+                ui.rounded(
+                    rect.x + 49.5,
+                    rect.y + 51.5,
+                    6.0,
+                    6.0,
+                    3.0,
+                    palette::STATUS_OK,
+                );
+            }
+            let remove = Rect::new(rect.x + rect.w - 48.0, rect.y + 15.0, 38.0, 44.0);
+            let right_reserve = if self.view.confirm_remove == Some(i) {
+                120.0
+            } else if is_cur {
+                86.0
+            } else {
+                56.0
+            };
+            let room = (rect.w - 68.0 - right_reserve).max(60.0);
+            let dname = first_line(ui, Face::SemiBold, 15.0, name, room);
+            let dkind = first_line(ui, Face::Regular, 12.0, kind, room);
             ui.text(
-                Face::Medium,
+                Face::SemiBold,
                 15.0,
-                rect.x + 54.0,
-                rect.y + 10.0,
-                color::text(),
-                name,
+                rect.x + 68.0,
+                rect.y + 15.0,
+                palette::TEXT,
+                &dname,
             );
             ui.text(
                 Face::Regular,
                 12.0,
-                rect.x + 54.0,
-                rect.y + 32.0,
-                color::muted(),
-                kind,
+                rect.x + 68.0,
+                rect.y + 39.0,
+                palette::MUTED,
+                &dkind,
             );
-            let remove = Rect::new(rect.x + rect.w - 52.0, rect.y + 8.0, 44.0, 44.0);
+
             if self.view.confirm_remove == Some(i) {
                 let ask = lang::get("horizon.launcher.accounts.remove_confirm");
-                let aw = ui.measure(Face::Medium, 13.0, &ask);
+                let aw = ui.measure(Face::Medium, 12.5, &ask);
                 let ask_rect =
-                    Rect::new(rect.x + rect.w - aw - 28.0, rect.y + 12.0, aw + 20.0, 36.0);
+                    Rect::new(rect.x + rect.w - aw - 32.0, rect.y + 20.0, aw + 20.0, 34.0);
                 ui.rounded(
                     ask_rect.x,
                     ask_rect.y,
                     ask_rect.w,
                     ask_rect.h,
-                    18.0,
-                    color::text(),
+                    14.0,
+                    palette::DANGER,
                 );
                 ui.text(
                     Face::Medium,
-                    13.0,
+                    12.5,
                     ask_rect.x + 10.0,
-                    ask_rect.y + 8.0,
-                    color::bg(),
+                    ask_rect.y + 7.5,
+                    palette::ON_ACCENT,
                     &ask,
                 );
                 targets.push((Action::RemoveAccount(i), ask_rect));
             } else {
+                if hovered_below(ui, remove, bar_bottom) {
+                    ui.rounded(remove.x, remove.y, remove.w, remove.h, 9.0, palette::HOVER);
+                }
                 ui.icon(
                     "launcher/delete",
-                    remove.x + 12.0,
+                    remove.x + 9.0,
                     remove.y + 12.0,
                     20.0,
-                    color::muted(),
+                    palette::MUTED,
                 );
                 targets.push((Action::RemoveAccount(i), remove));
-            }
-            if self.view.current == Some(i) {
-                ui.icon(
-                    "launcher/check",
-                    remove.x - 32.0,
-                    remove.y + 12.0,
-                    20.0,
-                    color::text(),
-                );
+                if is_cur {
+                    ui.icon(
+                        "launcher/check",
+                        remove.x - 28.0,
+                        remove.y + 12.0,
+                        20.0,
+                        palette::ACCENT,
+                    );
+                }
             }
             targets.push((Action::PickAccount(i), rect));
-            y += row_h + GAP;
         }
+
+        let rows = if self.view.accounts.is_empty() {
+            0
+        } else if two_col {
+            self.view.accounts.len().div_ceil(2)
+        } else {
+            self.view.accounts.len()
+        };
+        y += rows as f32 * (row_h + if two_col { gap } else { GAP });
+
         let add = Rect::new(col.x, y, col.w, ROW);
-        row(
+        let add_hover = hovered_below(ui, add, bar_bottom);
+        row_card(
             ui,
             add,
             "launcher/add",
             &lang::get("horizon.launcher.accounts.add"),
             None,
             false,
+            add_hover,
         );
         targets.push((Action::AddAccount, add));
     }
@@ -1073,29 +1870,272 @@ impl LauncherScreen {
     fn draw_profiles(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         let mut y = self.content_top();
+        let bar_bottom = self.bar_bottom();
+        let wide = wide(ui);
+
+        if wide && col.w >= TWO_COL_MIN {
+            let cols = if col.w >= 940.0 { 3 } else { 2 };
+            let gap = 14.0;
+            let card_w = (col.w - gap * (cols - 1) as f32) / cols as f32;
+            let card_h = 154.0;
+            let active_lbl = lang::get("horizon.launcher.profiles.active");
+            let edit_lbl = lang::get("horizon.launcher.profiles.edit_short");
+
+            for (i, name) in self.view.profiles.iter().enumerate() {
+                let cx = col.x + (i % cols) as f32 * (card_w + gap);
+                let cy = y + (i / cols) as f32 * (card_h + gap);
+                let rect = Rect::new(cx, cy, card_w, card_h);
+                let is_cur = self.view.profile_current == i;
+                let over = hovered_below(ui, rect, bar_bottom);
+
+                ui.rounded(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    14.0,
+                    if over {
+                        palette::SURFACE_2
+                    } else {
+                        palette::SURFACE
+                    },
+                );
+                ui.border(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    14.0,
+                    if is_cur || over {
+                        palette::BORDER_STRONG
+                    } else {
+                        palette::BORDER
+                    },
+                );
+
+                // Top icon box + active badge.
+                ui.rounded(
+                    rect.x + 16.0,
+                    rect.y + 16.0,
+                    40.0,
+                    40.0,
+                    10.0,
+                    if is_cur {
+                        palette::ACTIVE
+                    } else {
+                        palette::SURFACE_2
+                    },
+                );
+                ui.icon(
+                    "launcher/profile",
+                    rect.x + 26.0,
+                    rect.y + 26.0,
+                    20.0,
+                    if is_cur {
+                        palette::ACCENT
+                    } else {
+                        palette::TEXT
+                    },
+                );
+                if is_cur {
+                    let bw = ui.measure(Face::Mono, 11.0, &active_lbl) + 20.0;
+                    let badge = Rect::new(rect.x + rect.w - 16.0 - bw, rect.y + 16.0, bw, 24.0);
+                    ui.rounded(badge.x, badge.y, badge.w, badge.h, 12.0, palette::ACTIVE);
+                    ui.text(
+                        Face::Mono,
+                        11.0,
+                        badge.x + 10.0,
+                        badge.y + 4.0,
+                        palette::ACCENT,
+                        &active_lbl,
+                    );
+                }
+
+                // Name + detail.
+                let pname = first_line(ui, Face::SemiBold, 15.5, name, rect.w - 32.0);
+                ui.text(
+                    Face::SemiBold,
+                    15.5,
+                    rect.x + 16.0,
+                    rect.y + 68.0,
+                    palette::TEXT,
+                    &pname,
+                );
+                let pdet = first_line(
+                    ui,
+                    Face::Mono,
+                    11.5,
+                    &self.view.profile_detail,
+                    rect.w - 32.0,
+                );
+                ui.text(
+                    Face::Mono,
+                    11.5,
+                    rect.x + 16.0,
+                    rect.y + 92.0,
+                    palette::MUTED,
+                    &pdet,
+                );
+
+                // Bottom separator + edit action.
+                let foot_y = rect.y + rect.h - 40.0;
+                ui.rounded(
+                    rect.x + 16.0,
+                    foot_y,
+                    rect.w - 32.0,
+                    1.0,
+                    0.0,
+                    palette::BORDER,
+                );
+                let ew = ui.measure(Face::Medium, 12.0, &edit_lbl) + 36.0;
+                let edit = Rect::new(rect.x + rect.w - 12.0 - ew, foot_y + 5.0, ew, 30.0);
+                if hovered_below(ui, edit, bar_bottom) {
+                    ui.rounded(edit.x, edit.y, edit.w, edit.h, 8.0, palette::HOVER);
+                }
+                ui.text(
+                    Face::Medium,
+                    12.0,
+                    edit.x + 8.0,
+                    edit.y + 6.0,
+                    palette::TEXT,
+                    &edit_lbl,
+                );
+                ui.icon(
+                    "launcher/edit",
+                    edit.x + edit.w - 22.0,
+                    edit.y + 7.0,
+                    15.0,
+                    palette::MUTED,
+                );
+                targets.push((Action::EditProfile(i), edit));
+                targets.push((Action::PickProfile(i), rect));
+            }
+
+            // New profile card in the next grid slot.
+            let n = self.view.profiles.len();
+            let nx = col.x + (n % cols) as f32 * (card_w + gap);
+            let ny = y + (n / cols) as f32 * (card_h + gap);
+            let add = Rect::new(nx, ny, card_w, card_h);
+            let add_hover = hovered_below(ui, add, bar_bottom);
+            ui.rounded(
+                add.x,
+                add.y,
+                add.w,
+                add.h,
+                14.0,
+                if add_hover {
+                    palette::SURFACE_2
+                } else {
+                    palette::INSET
+                },
+            );
+            ui.border(
+                add.x,
+                add.y,
+                add.w,
+                add.h,
+                14.0,
+                if add_hover {
+                    palette::BORDER_STRONG
+                } else {
+                    palette::BORDER
+                },
+            );
+            ui.rounded(
+                add.x + (add.w - 40.0) / 2.0,
+                add.y + 42.0,
+                40.0,
+                40.0,
+                14.0,
+                palette::SURFACE_2,
+            );
+            ui.icon(
+                "launcher/add",
+                add.x + (add.w - 20.0) / 2.0,
+                add.y + 52.0,
+                20.0,
+                palette::ACCENT,
+            );
+            let new_lbl = lang::get("horizon.launcher.profiles.new");
+            ui.text_centered(
+                Face::Medium,
+                14.0,
+                add.x + add.w / 2.0,
+                add.y + 96.0,
+                palette::TEXT,
+                &new_lbl,
+            );
+            targets.push((Action::NewProfile, add));
+            return;
+        }
+
+        // Compact phone list.
         for (i, name) in self.view.profiles.iter().enumerate() {
             let rect = Rect::new(col.x, y, col.w, ROW);
-            row(ui, rect, "launcher/profile", name, None, false);
-            if self.view.profile_current == i {
-                ui.border(rect.x, rect.y, rect.w, rect.h, 10.0, color::muted());
+            let is_cur = self.view.profile_current == i;
+            ui.rounded(rect.x, rect.y, rect.w, rect.h, 12.0, palette::SURFACE);
+            ui.border(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                12.0,
+                if is_cur {
+                    palette::BORDER_STRONG
+                } else {
+                    palette::BORDER
+                },
+            );
+            ui.icon(
+                "launcher/profile",
+                rect.x + 16.0,
+                rect.y + (rect.h - 20.0) / 2.0,
+                20.0,
+                if is_cur {
+                    palette::ACCENT
+                } else {
+                    palette::TEXT
+                },
+            );
+            let edit = Rect::new(rect.x + rect.w - 46.0, rect.y + 6.0, 40.0, rect.h - 12.0);
+            let room = rect.w - 52.0 - if is_cur { 78.0 } else { 52.0 };
+            let pname = first_line(ui, Face::Medium, 14.5, name, room);
+            ui.text(
+                Face::Medium,
+                14.5,
+                rect.x + 48.0,
+                rect.y + (rect.h - 21.0) / 2.0,
+                palette::TEXT,
+                &pname,
+            );
+            if is_cur {
                 ui.icon(
                     "launcher/check",
-                    rect.x + rect.w - 36.0,
-                    rect.y + (rect.h - 20.0) / 2.0,
-                    20.0,
-                    color::text(),
+                    edit.x - 24.0,
+                    rect.y + (rect.h - 18.0) / 2.0,
+                    18.0,
+                    palette::ACCENT,
                 );
             }
+            ui.icon(
+                "launcher/edit",
+                edit.x + 11.0,
+                edit.y + (edit.h - 18.0) / 2.0,
+                18.0,
+                palette::MUTED,
+            );
+            targets.push((Action::EditProfile(i), edit));
             targets.push((Action::PickProfile(i), rect));
             y += ROW + GAP;
         }
         let add = Rect::new(col.x, y, col.w, ROW);
-        row(
+        row_card(
             ui,
             add,
             "launcher/add",
             &lang::get("horizon.launcher.profiles.new"),
             None,
+            false,
             false,
         );
         targets.push((Action::NewProfile, add));
@@ -1104,67 +2144,248 @@ impl LauncherScreen {
     fn draw_mods(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         let mut y = self.content_top();
-        let find = Rect::new(col.x, y, col.w, ROW);
-        row(
-            ui,
-            find,
-            "launcher/download",
-            &lang::get("horizon.launcher.mods.browse"),
-            None,
-            true,
-        );
-        targets.push((Action::Open(Page::BrowseMods), find));
-        y += ROW + GAP;
-        let import = Rect::new(col.x, y, col.w, ROW);
-        row(
-            ui,
-            import,
-            "launcher/add",
-            &lang::get("horizon.launcher.mods.import"),
-            None,
-            true,
-        );
-        targets.push((Action::ImportMod, import));
-        y += ROW + 12.0;
-        let hint = if self.view.mods.is_empty() {
-            "horizon.launcher.mods.empty"
+        let bar_bottom = self.bar_bottom();
+        let two_col = wide(ui) && col.w >= TWO_COL_MIN;
+
+        if two_col {
+            let gap = 14.0;
+            let cw = (col.w - gap) / 2.0;
+            let ch = 76.0;
+            for (idx, (icon, title_key, hint_key, accent_box, action)) in [
+                (
+                    "launcher/download",
+                    "horizon.launcher.mods.browse",
+                    "horizon.launcher.mods.browse_hint",
+                    true,
+                    Action::Open(Page::BrowseMods),
+                ),
+                (
+                    "launcher/add",
+                    "horizon.launcher.mods.import",
+                    "horizon.launcher.mods.import_hint",
+                    false,
+                    Action::ImportMod,
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let rect = Rect::new(col.x + idx as f32 * (cw + gap), y, cw, ch);
+                let over = hovered_below(ui, rect, bar_bottom);
+                ui.rounded(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    14.0,
+                    if over {
+                        palette::SURFACE_2
+                    } else {
+                        palette::SURFACE
+                    },
+                );
+                ui.border(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    14.0,
+                    if over {
+                        palette::BORDER_STRONG
+                    } else {
+                        palette::BORDER
+                    },
+                );
+                ui.rounded(
+                    rect.x + 16.0,
+                    rect.y + 16.0,
+                    44.0,
+                    44.0,
+                    10.0,
+                    if accent_box {
+                        palette::ACTIVE
+                    } else {
+                        palette::SURFACE_2
+                    },
+                );
+                ui.icon(
+                    icon,
+                    rect.x + 27.0,
+                    rect.y + 27.0,
+                    22.0,
+                    if accent_box {
+                        palette::ACCENT
+                    } else {
+                        palette::TEXT
+                    },
+                );
+                let room = rect.w - 74.0 - 32.0;
+                let t = first_line(ui, Face::Medium, 15.0, &lang::get(title_key), room);
+                let h = first_line(ui, Face::Regular, 12.0, &lang::get(hint_key), room);
+                ui.text(
+                    Face::Medium,
+                    15.0,
+                    rect.x + 74.0,
+                    rect.y + 16.0,
+                    palette::TEXT,
+                    &t,
+                );
+                ui.text(
+                    Face::Regular,
+                    12.0,
+                    rect.x + 74.0,
+                    rect.y + 40.0,
+                    palette::MUTED,
+                    &h,
+                );
+                ui.icon(
+                    "launcher/next",
+                    rect.x + rect.w - 30.0,
+                    rect.y + 29.0,
+                    18.0,
+                    palette::MUTED,
+                );
+                targets.push((action, rect));
+            }
+            y += ch + 18.0;
         } else {
-            "horizon.launcher.mods.hint"
-        };
-        for line in wrap(ui, Face::Regular, 13.0, &lang::get(hint), col.w) {
-            ui.text(Face::Regular, 13.0, col.x + 2.0, y, color::muted(), &line);
+            let find = Rect::new(col.x, y, col.w, ROW);
+            row_card(
+                ui,
+                find,
+                "launcher/download",
+                &lang::get("horizon.launcher.mods.browse"),
+                None,
+                true,
+                hovered_below(ui, find, bar_bottom),
+            );
+            targets.push((Action::Open(Page::BrowseMods), find));
+            y += ROW + GAP;
+            let import = Rect::new(col.x, y, col.w, ROW);
+            row_card(
+                ui,
+                import,
+                "launcher/add",
+                &lang::get("horizon.launcher.mods.import"),
+                None,
+                true,
+                hovered_below(ui, import, bar_bottom),
+            );
+            targets.push((Action::ImportMod, import));
+            y += ROW + 14.0;
+        }
+
+        if self.view.mods.is_empty() {
+            let empty_lines = wrap(
+                ui,
+                Face::Regular,
+                13.5,
+                &lang::get("horizon.launcher.mods.empty"),
+                (col.w - 64.0).min(520.0),
+            );
+            let box_h = 114.0 + empty_lines.len() as f32 * 20.0;
+            let card = Rect::new(col.x, y, col.w, box_h);
+            ui.rounded(card.x, card.y, card.w, card.h, 16.0, palette::SURFACE);
+            ui.border(card.x, card.y, card.w, card.h, 16.0, palette::BORDER);
+            let badge_x = card.x + (card.w - 52.0) / 2.0;
+            ui.rounded(badge_x, card.y + 28.0, 52.0, 52.0, 12.0, palette::SURFACE_2);
+            ui.border(badge_x, card.y + 28.0, 52.0, 52.0, 12.0, palette::BORDER);
+            ui.icon(
+                "launcher/brand",
+                badge_x + 12.0,
+                card.y + 40.0,
+                28.0,
+                palette::ACCENT,
+            );
+            let mut ty = card.y + 96.0;
+            for line in empty_lines {
+                ui.text_centered(
+                    Face::Regular,
+                    13.5,
+                    card.x + card.w / 2.0,
+                    ty,
+                    palette::MUTED,
+                    &line,
+                );
+                ty += 20.0;
+            }
+            targets.push((Action::None, card));
+            return;
+        }
+
+        for line in wrap(
+            ui,
+            Face::Regular,
+            13.0,
+            &lang::get("horizon.launcher.mods.hint"),
+            col.w,
+        ) {
+            ui.text(Face::Regular, 13.0, col.x + 2.0, y, palette::MUTED, &line);
             y += 19.0;
         }
         y += 10.0;
-        let row_h = 60.0;
+
+        let gap = 12.0;
+        let card_w = if two_col { (col.w - gap) / 2.0 } else { col.w };
+        let row_h = 68.0;
         for (i, m) in self.view.mods.iter().enumerate() {
-            let rect = Rect::new(col.x, y, col.w, row_h);
-            ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, color::raised());
-            let room = rect.w - 16.0 - 70.0;
+            let (cx, cy) = if two_col {
+                (
+                    col.x + (i % 2) as f32 * (card_w + gap),
+                    y + (i / 2) as f32 * (row_h + gap),
+                )
+            } else {
+                (col.x, y + i as f32 * (row_h + GAP))
+            };
+            let rect = Rect::new(cx, cy, card_w, row_h);
+            let over = hovered_below(ui, rect, bar_bottom);
+            ui.rounded(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                14.0,
+                if over {
+                    palette::SURFACE_2
+                } else {
+                    palette::SURFACE
+                },
+            );
+            ui.border(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                14.0,
+                if over {
+                    palette::BORDER_STRONG
+                } else {
+                    palette::BORDER
+                },
+            );
+            let room = rect.w - 16.0 - 74.0;
             let name = first_line(ui, Face::Medium, 15.0, &m.name, room);
             ui.text(
                 Face::Medium,
                 15.0,
                 rect.x + 16.0,
-                rect.y + 10.0,
-                color::text(),
+                rect.y + 13.0,
+                palette::TEXT,
                 &name,
             );
-            let detail = first_line(ui, Face::Regular, 12.0, &m.detail, room);
+            let detail = first_line(ui, Face::Mono, 11.5, &m.detail, room);
             ui.text(
-                Face::Regular,
-                12.0,
+                Face::Mono,
+                11.5,
                 rect.x + 16.0,
-                rect.y + 32.0,
-                color::muted(),
+                rect.y + 38.0,
+                palette::MUTED,
                 &detail,
             );
-            switch(ui, rect.x + rect.w - 62.0, rect.y + 16.0, m.enabled);
-            // The switch's end of the row turns it; the rest opens the mod's page.
+            switch(ui, rect.x + rect.w - 62.0, rect.y + 20.0, m.enabled);
             let end = Rect::new(rect.x + rect.w - 78.0, rect.y, 78.0, rect.h);
             targets.push((Action::ToggleMod(i), end));
             targets.push((Action::OpenMod(i), rect));
-            y += row_h + GAP;
         }
     }
 
@@ -1174,30 +2395,32 @@ impl LauncherScreen {
         let col = self.area.get();
         let page = &self.view.mod_page;
         let mut y = self.content_top();
-        for line in wrap(ui, Face::SemiBold, 20.0, &page.name, col.w) {
-            ui.text(Face::SemiBold, 20.0, col.x, y, color::text(), &line);
-            y += 27.0;
+        let bar_bottom = self.bar_bottom();
+        for line in wrap(ui, Face::SemiBold, 21.0, &page.name, col.w) {
+            ui.text(Face::SemiBold, 21.0, col.x, y, palette::TEXT, &line);
+            y += 28.0;
         }
-        for line in wrap(ui, Face::Regular, 13.0, &page.detail, col.w) {
-            ui.text(Face::Regular, 13.0, col.x, y, color::muted(), &line);
-            y += 19.0;
+        for line in wrap(ui, Face::Mono, 12.0, &page.detail, col.w) {
+            ui.text(Face::Mono, 12.0, col.x, y, palette::MUTED, &line);
+            y += 18.0;
         }
-        y += 6.0;
+        y += 8.0;
         for line in page.description.lines() {
             for line in wrap(ui, Face::Regular, 14.0, line, col.w) {
-                ui.text(Face::Regular, 14.0, col.x, y, color::text(), &line);
+                ui.text(Face::Regular, 14.0, col.x, y, palette::TEXT, &line);
                 y += 20.0;
             }
         }
         y += 14.0;
         let on = Rect::new(col.x, y, col.w, ROW);
-        row(
+        row_card(
             ui,
             on,
             "launcher/mods",
             &lang::get("horizon.launcher.mods.enabled"),
             None,
             false,
+            hovered_below(ui, on, bar_bottom),
         );
         switch(
             ui,
@@ -1206,21 +2429,33 @@ impl LauncherScreen {
             page.enabled,
         );
         targets.push((Action::ToggleOpenMod, on));
-        y += ROW + 18.0;
+        y += ROW + 20.0;
         ui.text(
-            Face::Regular,
-            12.0,
+            Face::Mono,
+            11.5,
             col.x + 4.0,
             y,
-            color::muted(),
+            palette::MUTED,
             &lang::get("horizon.launcher.mods.settings"),
         );
         y += 24.0;
         let row_h = 52.0;
         for (i, setting) in page.settings.iter().enumerate() {
             let rect = Rect::new(col.x, y, col.w, row_h);
-            ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, color::raised());
-            // The two buttons and the value between them, as wide as the value needs.
+            let over = hovered_below(ui, rect, bar_bottom);
+            ui.rounded(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                12.0,
+                if over {
+                    palette::SURFACE_2
+                } else {
+                    palette::SURFACE
+                },
+            );
+            ui.border(rect.x, rect.y, rect.w, rect.h, 12.0, palette::BORDER);
             let control = (ui.measure(Face::Medium, 13.0, &setting.value) + 108.0)
                 .max(160.0)
                 .min(rect.w * 0.64);
@@ -1234,7 +2469,7 @@ impl LauncherScreen {
                 14.0,
                 rect.x + 16.0,
                 rect.y + 16.0,
-                color::text(),
+                palette::TEXT,
                 &label,
             );
             if let ModSettingKind::Toggle(on) = setting.kind {
@@ -1248,8 +2483,19 @@ impl LauncherScreen {
                     (left, "launcher/back", false),
                     (right, "launcher/next", true),
                 ] {
-                    ui.rounded(r.x, r.y, r.w, r.h, 8.0, color::hover());
-                    ui.icon(icon, r.x + 10.0, r.y + 10.0, 20.0, color::text());
+                    ui.rounded(
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        9.0,
+                        if hovered_below(ui, r, bar_bottom) {
+                            palette::ACTIVE
+                        } else {
+                            palette::SURFACE_2
+                        },
+                    );
+                    ui.icon(icon, r.x + 10.0, r.y + 10.0, 20.0, palette::TEXT);
                     targets.push((Action::ModStep(i, forward), r));
                 }
                 let (from, to) = (left.x + left.w + 4.0, right.x - 4.0);
@@ -1263,16 +2509,23 @@ impl LauncherScreen {
                         6.0,
                         crate::hud::rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255),
                     );
-                    ui.border(patch.x, patch.y, patch.w, patch.h, 6.0, color::muted());
+                    ui.border(
+                        patch.x,
+                        patch.y,
+                        patch.w,
+                        patch.h,
+                        6.0,
+                        palette::BORDER_STRONG,
+                    );
                 } else {
-                    let value = first_line(ui, Face::Medium, 13.0, &setting.value, to - from);
-                    let vw = ui.measure(Face::Medium, 13.0, &value);
+                    let value = first_line(ui, Face::Mono, 12.5, &setting.value, to - from);
+                    let vw = ui.measure(Face::Mono, 12.5, &value);
                     ui.text(
-                        Face::Medium,
-                        13.0,
+                        Face::Mono,
+                        12.5,
                         (from + to - vw) / 2.0,
                         rect.y + 17.0,
-                        color::text(),
+                        palette::TEXT,
                         &value,
                     );
                 }
@@ -1281,20 +2534,21 @@ impl LauncherScreen {
         }
         if page.settings.is_empty() {
             for line in wrap(ui, Face::Regular, 13.0, &page.settings_note, col.w) {
-                ui.text(Face::Regular, 13.0, col.x + 2.0, y, color::muted(), &line);
+                ui.text(Face::Regular, 13.0, col.x + 2.0, y, palette::MUTED, &line);
                 y += 19.0;
             }
         }
         y += 12.0;
         if let Some(url) = &page.homepage {
             let rect = Rect::new(col.x, y, col.w, ROW);
-            row(
+            row_card(
                 ui,
                 rect,
                 "launcher/link",
                 &lang::get("horizon.launcher.mods.homepage"),
                 None,
                 true,
+                hovered_below(ui, rect, bar_bottom),
             );
             targets.push((Action::Link(url.clone()), rect));
             y += ROW + GAP;
@@ -1305,9 +2559,17 @@ impl LauncherScreen {
         } else {
             "horizon.launcher.mods.remove"
         };
-        row(ui, rect, "launcher/delete", &lang::get(key), None, false);
+        row_card(
+            ui,
+            rect,
+            "launcher/delete",
+            &lang::get(key),
+            None,
+            false,
+            hovered_below(ui, rect, bar_bottom),
+        );
         if page.confirm_remove {
-            ui.border(rect.x, rect.y, rect.w, rect.h, 10.0, color::text());
+            ui.border(rect.x, rect.y, rect.w, rect.h, 12.0, palette::DANGER);
         }
         targets.push((Action::RemoveMod, rect));
     }
@@ -1316,9 +2578,10 @@ impl LauncherScreen {
     fn draw_info(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         let mut y = self.content_top();
+        let bar_bottom = self.bar_bottom();
         for text in &self.view.info_text {
             for line in wrap(ui, Face::Regular, 14.0, text, col.w) {
-                ui.text(Face::Regular, 14.0, col.x + 2.0, y, color::muted(), &line);
+                ui.text(Face::Regular, 14.0, col.x + 2.0, y, palette::MUTED, &line);
                 y += 20.0;
             }
             y += 8.0;
@@ -1328,12 +2591,20 @@ impl LauncherScreen {
         }
         for line in &self.view.info {
             let rect = Rect::new(col.x, y, col.w, ROW);
-            let vw = ui.measure(Face::Regular, 13.0, &line.value);
+            let vw = ui.measure(Face::Mono, 12.5, &line.value);
             let room = rect.w - 52.0 - vw - 44.0;
             let label = first_line(ui, Face::Regular, 15.0, &line.label, room);
             let value = (!line.value.is_empty()).then_some(line.value.as_str());
-            row(ui, rect, line.icon, &label, value, line.action.is_some());
-            // A row that does nothing is a target too, so that the page scrolls to it.
+            let over = line.action.is_some() && hovered_below(ui, rect, bar_bottom);
+            row_card(
+                ui,
+                rect,
+                line.icon,
+                &label,
+                value,
+                line.action.is_some(),
+                over,
+            );
             targets.push((line.action.clone().unwrap_or(Action::None), rect));
             y += ROW + GAP;
         }
@@ -1342,26 +2613,62 @@ impl LauncherScreen {
     fn draw_browse(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         let mut y = self.content_top();
+        let bar_bottom = self.bar_bottom();
         if let Some(note) = &self.view.browse_note {
             for line in wrap(ui, Face::Regular, 14.0, note, col.w) {
-                ui.text(Face::Regular, 14.0, col.x + 2.0, y, color::muted(), &line);
+                ui.text(Face::Regular, 14.0, col.x + 2.0, y, palette::MUTED, &line);
                 y += 20.0;
             }
             y += 12.0;
         }
-        let row_h = 64.0;
+        let two_col = wide(ui) && col.w >= TWO_COL_MIN;
+        let gap = 12.0;
+        let card_w = if two_col { (col.w - gap) / 2.0 } else { col.w };
+        let row_h = 72.0;
         for (i, m) in self.view.browse.iter().enumerate() {
-            let rect = Rect::new(col.x, y, col.w, row_h);
-            ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, color::raised());
-            let bw = ui.measure(Face::Medium, 13.0, &m.button) + 24.0;
-            let room = rect.w - 16.0 - bw - 24.0;
+            let (cx, cy) = if two_col {
+                (
+                    col.x + (i % 2) as f32 * (card_w + gap),
+                    y + (i / 2) as f32 * (row_h + gap),
+                )
+            } else {
+                (col.x, y + i as f32 * (row_h + GAP))
+            };
+            let rect = Rect::new(cx, cy, card_w, row_h);
+            let over = m.can_install && hovered_below(ui, rect, bar_bottom);
+            ui.rounded(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                14.0,
+                if over {
+                    palette::SURFACE_2
+                } else {
+                    palette::SURFACE
+                },
+            );
+            ui.border(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                14.0,
+                if over {
+                    palette::BORDER_STRONG
+                } else {
+                    palette::BORDER
+                },
+            );
+            let bw = ui.measure(Face::Medium, 12.5, &m.button) + 24.0;
+            let room = rect.w - 16.0 - bw - 26.0;
             let name = first_line(ui, Face::Medium, 15.0, &m.name, room);
             ui.text(
                 Face::Medium,
                 15.0,
                 rect.x + 16.0,
-                rect.y + 11.0,
-                color::text(),
+                rect.y + 14.0,
+                palette::TEXT,
                 &name,
             );
             let summary = first_line(ui, Face::Regular, 12.0, &m.summary, room);
@@ -1369,20 +2676,27 @@ impl LauncherScreen {
                 Face::Regular,
                 12.0,
                 rect.x + 16.0,
-                rect.y + 35.0,
-                color::muted(),
+                rect.y + 39.0,
+                palette::MUTED,
                 &summary,
             );
-            let button = Rect::new(rect.x + rect.w - bw - 12.0, rect.y + 16.0, bw, 32.0);
+            let button = Rect::new(rect.x + rect.w - bw - 14.0, rect.y + 20.0, bw, 32.0);
             let (fill, ink) = if m.can_install {
-                (color::text(), color::bg())
+                (
+                    if over {
+                        palette::ACCENT_HOVER
+                    } else {
+                        palette::ACCENT
+                    },
+                    palette::ON_ACCENT,
+                )
             } else {
-                (color::hover(), color::muted())
+                (palette::SURFACE_2, palette::MUTED)
             };
-            ui.rounded(button.x, button.y, button.w, button.h, 16.0, fill);
+            ui.rounded(button.x, button.y, button.w, button.h, 12.0, fill);
             ui.text(
                 Face::Medium,
-                13.0,
+                12.5,
                 button.x + 12.0,
                 button.y + 7.0,
                 ink,
@@ -1391,45 +2705,56 @@ impl LauncherScreen {
             if m.can_install {
                 targets.push((Action::InstallMod(i), rect));
             }
-            y += row_h + GAP;
         }
     }
 
     fn draw_pick(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         let mut y = self.content_top();
-        let row_h = 48.0;
+        let bar_bottom = self.bar_bottom();
+        let row_h = 50.0;
         let n = self.view.choices.len();
         if n > 0 {
-            ui.rounded(col.x, y, col.w, row_h * n as f32, 10.0, color::raised());
+            ui.rounded(col.x, y, col.w, row_h * n as f32, 14.0, palette::SURFACE);
+            ui.border(col.x, y, col.w, row_h * n as f32, 14.0, palette::BORDER);
         }
         for (i, label) in self.view.choices.iter().enumerate() {
             let rect = Rect::new(col.x, y, col.w, row_h);
+            if hovered_below(ui, rect, bar_bottom) {
+                ui.rounded(
+                    rect.x + 4.0,
+                    rect.y + 3.0,
+                    rect.w - 8.0,
+                    rect.h - 6.0,
+                    10.0,
+                    palette::HOVER,
+                );
+            }
             if i > 0 {
                 ui.rounded(
-                    rect.x + 12.0,
+                    rect.x + 14.0,
                     rect.y,
-                    rect.w - 24.0,
+                    rect.w - 28.0,
                     1.0,
                     0.0,
-                    color::border(),
+                    palette::BORDER,
                 );
             }
             ui.text(
                 Face::Regular,
                 15.0,
                 rect.x + 16.0,
-                rect.y + 13.0,
-                color::text(),
+                rect.y + 14.0,
+                palette::TEXT,
                 label,
             );
             if self.view.chosen == Some(i) {
                 ui.icon(
                     "launcher/check",
                     rect.x + rect.w - 36.0,
-                    rect.y + 14.0,
+                    rect.y + 15.0,
                     20.0,
-                    color::text(),
+                    palette::ACCENT,
                 );
             }
             targets.push((Action::Choose(i), rect));
@@ -1440,20 +2765,30 @@ impl LauncherScreen {
     fn draw_edit_profile(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         let mut y = self.content_top();
+        let bar_bottom = self.bar_bottom();
         ui.text(
-            Face::Regular,
-            12.0,
+            Face::Mono,
+            11.5,
             col.x + 2.0,
             y,
-            color::muted(),
+            palette::MUTED,
             &lang::get("horizon.launcher.profile.name"),
         );
-        y += 20.0;
+        y += 22.0;
         let field = Rect::new(col.x, y, col.w, 48.0);
-        ui.rounded(field.x, field.y, field.w, field.h, 10.0, color::raised());
-        if self.view.renaming {
-            ui.border(field.x, field.y, field.w, field.h, 10.0, color::text());
-        }
+        ui.rounded(field.x, field.y, field.w, field.h, 12.0, palette::SURFACE);
+        ui.border(
+            field.x,
+            field.y,
+            field.w,
+            field.h,
+            12.0,
+            if self.view.renaming {
+                palette::ACCENT
+            } else {
+                palette::BORDER
+            },
+        );
         let shown = if self.view.renaming {
             format!("{}|", self.view.profile_name)
         } else {
@@ -1464,7 +2799,7 @@ impl LauncherScreen {
             15.0,
             field.x + 14.0,
             field.y + 13.0,
-            color::text(),
+            palette::TEXT,
             &shown,
         );
         if !self.view.renaming {
@@ -1473,7 +2808,7 @@ impl LauncherScreen {
                 field.x + field.w - 34.0,
                 field.y + 14.0,
                 20.0,
-                color::muted(),
+                palette::MUTED,
             );
         }
         targets.push((Action::RenameProfile, field));
@@ -1485,14 +2820,14 @@ impl LauncherScreen {
             &lang::get("horizon.launcher.profile.hint"),
             col.w,
         ) {
-            ui.text(Face::Regular, 13.0, col.x + 2.0, y, color::muted(), &line);
+            ui.text(Face::Regular, 13.0, col.x + 2.0, y, palette::MUTED, &line);
             y += 19.0;
         }
         y += 16.0;
         if self.view.profile_removable {
             let rect = Rect::new(col.x, y, col.w, ROW);
             if self.view.confirm_remove_profile {
-                ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, color::text());
+                ui.rounded(rect.x, rect.y, rect.w, rect.h, 12.0, palette::DANGER);
                 let label = lang::get("horizon.launcher.profile.remove_confirm");
                 let lw = ui.measure(Face::Medium, 15.0, &label);
                 ui.text(
@@ -1500,17 +2835,18 @@ impl LauncherScreen {
                     15.0,
                     rect.x + (rect.w - lw) / 2.0,
                     rect.y + 16.0,
-                    color::bg(),
+                    palette::ON_ACCENT,
                     &label,
                 );
             } else {
-                row(
+                row_card(
                     ui,
                     rect,
                     "launcher/delete",
                     &lang::get("horizon.launcher.profile.remove"),
                     None,
                     false,
+                    hovered_below(ui, rect, bar_bottom),
                 );
             }
             targets.push((Action::RemoveProfile, rect));
@@ -1519,10 +2855,15 @@ impl LauncherScreen {
 
     fn draw_settings(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
-        let mut y = self.content_top() - 8.0;
-        let row_h = 48.0;
-        for (section, settings) in SECTIONS {
-            let listed: Vec<_> = settings
+        let top = self.content_top() - 6.0;
+        let bar_bottom = self.bar_bottom();
+        let two_col = wide(ui) && col.w >= TWO_COL_MIN;
+        let gap = 18.0;
+        let sec_w = if two_col { (col.w - gap) / 2.0 } else { col.w };
+        let row_h = 50.0;
+
+        let listed_for = |settings: &[Setting]| -> Vec<(Setting, String)> {
+            settings
                 .iter()
                 .filter_map(|s| {
                     self.view
@@ -1531,178 +2872,280 @@ impl LauncherScreen {
                         .find(|(v, _)| v == s)
                         .map(|(_, value)| (*s, value.clone()))
                 })
-                .collect();
+                .collect()
+        };
+
+        let draw_section = |ui: &mut Ui,
+                            targets: &mut Vec<(Action, Rect)>,
+                            sx: f32,
+                            sy: f32,
+                            sw: f32,
+                            title: &str,
+                            listed: Vec<(Setting, String)>|
+         -> f32 {
             if listed.is_empty() {
-                continue;
+                return sy;
             }
             ui.text(
-                Face::Regular,
-                12.0,
-                col.x + 4.0,
-                y + 8.0,
-                color::muted(),
-                &lang::get(section),
+                Face::Mono,
+                11.0,
+                sx + 4.0,
+                sy + 6.0,
+                palette::MUTED,
+                &lang::get(title),
             );
-            y += 30.0;
-            let group = Rect::new(col.x, y, col.w, row_h * listed.len() as f32);
-            ui.rounded(group.x, group.y, group.w, group.h, 10.0, color::raised());
+            let mut cy = sy + 26.0;
+            let group_h = row_h * listed.len() as f32;
+            ui.rounded(sx, cy, sw, group_h, 14.0, palette::SURFACE);
+            ui.border(sx, cy, sw, group_h, 14.0, palette::BORDER);
             for (i, (setting, value)) in listed.into_iter().enumerate() {
-                let rect = Rect::new(col.x, y, col.w, row_h);
+                let rect = Rect::new(sx, cy, sw, row_h);
+                if hovered_below(ui, rect, bar_bottom) {
+                    ui.rounded(
+                        rect.x + 4.0,
+                        rect.y + 3.0,
+                        rect.w - 8.0,
+                        rect.h - 6.0,
+                        10.0,
+                        palette::HOVER,
+                    );
+                }
                 if i > 0 {
                     ui.rounded(
-                        rect.x + 12.0,
+                        rect.x + 14.0,
                         rect.y,
-                        rect.w - 24.0,
+                        rect.w - 28.0,
                         1.0,
                         0.0,
-                        color::border(),
+                        palette::BORDER,
                     );
                 }
                 ui.icon(
                     setting.icon(),
-                    rect.x + 14.0,
-                    rect.y + 14.0,
+                    rect.x + 16.0,
+                    rect.y + 15.0,
                     20.0,
-                    color::text(),
+                    palette::TEXT,
+                );
+                let on = self.view.switches.iter().find(|(s, _)| *s == setting);
+                let val_reserve = if on.is_some() {
+                    72.0
+                } else {
+                    ui.measure(Face::Mono, 12.0, &value) + 46.0
+                };
+                let label = first_line(
+                    ui,
+                    Face::Regular,
+                    14.0,
+                    &lang::get(setting.label_key()),
+                    (rect.w - 48.0 - val_reserve).max(60.0),
                 );
                 ui.text(
                     Face::Regular,
                     14.0,
-                    rect.x + 46.0,
-                    rect.y + 14.0,
-                    color::text(),
-                    &lang::get(setting.label_key()),
+                    rect.x + 48.0,
+                    rect.y + 14.5,
+                    palette::TEXT,
+                    &label,
                 );
-                let on = self.view.switches.iter().find(|(s, _)| *s == setting);
                 if let Some((_, on)) = on {
-                    switch(ui, rect.x + rect.w - 60.0, rect.y + 10.0, *on);
+                    switch(ui, rect.x + rect.w - 60.0, rect.y + 11.0, *on);
                 } else {
-                    let vw = ui.measure(Face::Regular, 13.0, &value);
+                    let vw = ui.measure(Face::Mono, 12.0, &value);
                     ui.text(
-                        Face::Regular,
-                        13.0,
-                        rect.x + rect.w - 14.0 - vw,
-                        rect.y + 15.0,
-                        color::muted(),
+                        Face::Mono,
+                        12.0,
+                        rect.x + rect.w - 34.0 - vw,
+                        rect.y + 16.5,
+                        palette::MUTED,
                         &value,
+                    );
+                    ui.icon(
+                        "launcher/next",
+                        rect.x + rect.w - 28.0,
+                        rect.y + 17.0,
+                        16.0,
+                        palette::DIM,
                     );
                 }
                 targets.push((Action::Setting(setting), rect));
-                y += row_h;
+                cy += row_h;
             }
-            y += 12.0;
+            cy + 14.0
+        };
+
+        if two_col {
+            // Left column: Graphics & Controls; Right column: Accounts & App.
+            let mut ly = top;
+            for idx in [1usize, 2] {
+                let (title, settings) = SECTIONS[idx];
+                ly = draw_section(ui, targets, col.x, ly, sec_w, title, listed_for(settings));
+            }
+            let mut ry = top;
+            let rx = col.x + sec_w + gap;
+            for idx in [0usize, 3] {
+                let (title, settings) = SECTIONS[idx];
+                ry = draw_section(ui, targets, rx, ry, sec_w, title, listed_for(settings));
+            }
+        } else {
+            let mut y = top;
+            for (title, settings) in SECTIONS {
+                y = draw_section(ui, targets, col.x, y, sec_w, title, listed_for(settings));
+            }
         }
     }
 }
 
-/// A page's top: a back arrow (when `back`), its title and the rule under them; returns where the
-/// page's content starts.
+/// A page's top: full-width divider across `pane`, a back button (when `back`) and title aligned
+/// with `col`; returns where the page's content starts.
 fn top_bar(
     ui: &mut Ui,
+    pane: Rect,
     col: Rect,
     title: &str,
     back: bool,
     targets: &mut Vec<(Action, Rect)>,
 ) -> f32 {
     let tx = if back {
-        let rect = Rect::new(col.x - 4.0, col.y + 6.0, 44.0, 44.0);
+        let rect = Rect::new(col.x, col.y + 9.0, 36.0, 36.0);
+        let over = hovered(ui, rect);
+        ui.rounded(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            10.0,
+            if over {
+                palette::SURFACE_2
+            } else {
+                palette::SURFACE
+            },
+        );
+        ui.border(rect.x, rect.y, rect.w, rect.h, 10.0, palette::BORDER);
         ui.icon(
             "launcher/back",
-            rect.x + 12.0,
-            rect.y + 12.0,
+            rect.x + 8.0,
+            rect.y + 8.0,
             20.0,
-            color::text(),
+            palette::TEXT,
         );
         targets.push((Action::Back, rect));
         col.x + 48.0
     } else {
-        col.x + 4.0
+        col.x + 2.0
     };
-    ui.text(Face::SemiBold, 17.0, tx, col.y + 16.0, color::text(), title);
-    ui.rounded(
-        col.x - MARGIN,
-        col.y + 56.0,
-        col.w + 2.0 * MARGIN,
-        1.0,
-        0.0,
-        color::border(),
-    );
+    let size = if wide(ui) { 20.0 } else { 17.5 };
+    let ty = if wide(ui) { col.y + 13.0 } else { col.y + 15.0 };
+    ui.text(Face::SemiBold, size, tx, ty, palette::TEXT, title);
+    let (line_x, line_w) = if wide(ui) {
+        (pane.x, pane.w)
+    } else {
+        (0.0, ui.w)
+    };
+    ui.rounded(line_x, col.y + 56.0, line_w, 1.0, 0.0, palette::BORDER);
     col.y + 72.0
 }
 
 /// A sign-in page: the boot screen's content in the launcher's look, top to bottom, the buttons
-/// after it (the first one white) so the system keyboard never covers them.
-fn draw_flow(ui: &mut Ui, col: Rect, flow: &Flow, targets: &mut Vec<(Action, Rect)>) {
+/// after it so the system keyboard never covers them.
+fn draw_flow(ui: &mut Ui, pane: Rect, col: Rect, flow: &Flow, targets: &mut Vec<(Action, Rect)>) {
     let c = &flow.content;
-    let mut y = top_bar(ui, col, &c.title, flow.back, targets);
-    if flow.back {
-        // The flow's back is its own: leaving the method choice.
-        if let Some(last) = targets.last_mut() {
-            last.0 = Action::FlowBack;
-        }
+    let mut y = top_bar(ui, pane, col, &c.title, flow.back, targets);
+    if flow.back
+        && let Some(last) = targets.last_mut()
+    {
+        last.0 = Action::FlowBack;
     }
+    let fw = if wide(ui) { col.w.min(620.0) } else { col.w };
     for paragraph in &c.lines {
-        for line in wrap(ui, Face::Regular, 15.0, paragraph, col.w) {
-            ui.text(Face::Regular, 15.0, col.x, y, color::text(), &line);
+        for line in wrap(ui, Face::Regular, 15.0, paragraph, fw) {
+            ui.text(Face::Regular, 15.0, col.x, y, palette::TEXT, &line);
             y += 22.0;
         }
         y += 10.0;
     }
     if let Some(code) = &c.code {
-        ui.text(Face::SemiBold, 34.0, col.x, y, color::text(), code);
-        y += 58.0;
+        ui.text(Face::Mono, 32.0, col.x, y, palette::ACCENT, code);
+        y += 56.0;
     }
     if let Some(error) = &c.error {
-        for line in wrap(ui, Face::Medium, 14.0, error, col.w) {
-            ui.text(Face::Medium, 14.0, col.x, y, color::text(), &line);
+        for line in wrap(ui, Face::Medium, 14.0, error, fw) {
+            ui.text(Face::Medium, 14.0, col.x, y, palette::DANGER, &line);
             y += 20.0;
         }
         y += 10.0;
     }
     for (field, caption, value) in &c.fields {
-        ui.text(Face::Regular, 12.0, col.x + 2.0, y, color::muted(), caption);
-        y += 20.0;
-        let rect = Rect::new(col.x, y, col.w, 48.0);
-        ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, color::raised());
-        if flow.focus == Some(*field) {
-            ui.border(rect.x, rect.y, rect.w, rect.h, 10.0, color::text());
-        }
+        ui.text(Face::Mono, 11.5, col.x + 2.0, y, palette::MUTED, caption);
+        y += 22.0;
+        let rect = Rect::new(col.x, y, fw, 48.0);
+        ui.rounded(rect.x, rect.y, rect.w, rect.h, 12.0, palette::SURFACE);
+        ui.border(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            12.0,
+            if flow.focus == Some(*field) {
+                palette::ACCENT
+            } else {
+                palette::BORDER
+            },
+        );
         ui.text(
             Face::Regular,
             15.0,
             rect.x + 14.0,
             rect.y + 13.0,
-            color::text(),
+            palette::TEXT,
             value,
         );
         targets.push((Action::Boot(BootAction::FocusField(*field)), rect));
         y += 48.0 + 12.0;
     }
     if let Some(status) = &c.status {
-        ui.text(Face::Regular, 13.0, col.x, y, color::muted(), status);
+        ui.text(Face::Regular, 13.0, col.x, y, palette::MUTED, status);
         y += 24.0;
     }
     if let Some(progress) = c.progress {
-        ui.rounded(col.x, y, col.w, 6.0, 3.0, color::hover());
+        ui.rounded(col.x, y, fw, 6.0, 3.0, palette::SURFACE_2);
         ui.rounded(
             col.x,
             y,
-            col.w * progress.clamp(0.0, 1.0),
+            fw * progress.clamp(0.0, 1.0),
             6.0,
             3.0,
-            color::text(),
+            palette::ACCENT,
         );
         y += 22.0;
     }
     y += 8.0;
     for (i, (label, action)) in c.buttons.iter().enumerate() {
-        let rect = Rect::new(col.x, y, col.w, ROW);
+        let rect = Rect::new(col.x, y, fw, ROW);
+        let over = hovered(ui, rect);
         let (fill, ink) = if i == 0 {
-            (color::text(), color::bg())
+            (
+                if over {
+                    palette::ACCENT_HOVER
+                } else {
+                    palette::ACCENT
+                },
+                palette::ON_ACCENT,
+            )
         } else {
-            (color::raised(), color::text())
+            (
+                if over {
+                    palette::SURFACE_2
+                } else {
+                    palette::SURFACE
+                },
+                palette::TEXT,
+            )
         };
-        ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, fill);
+        ui.rounded(rect.x, rect.y, rect.w, rect.h, 12.0, fill);
+        if i != 0 {
+            ui.border(rect.x, rect.y, rect.w, rect.h, 12.0, palette::BORDER);
+        }
         let lw = ui.measure(Face::Medium, 15.0, label);
         ui.text(
             Face::Medium,
@@ -1717,17 +3160,38 @@ fn draw_flow(ui: &mut Ui, col: Rect, flow: &Flow, targets: &mut Vec<(Action, Rec
     }
 }
 
-/// The white Play button.
+/// The indigo Play button.
 fn play_button(ui: &mut Ui, play: Rect, targets: &mut Vec<(Action, Rect)>) {
-    ui.rounded(play.x, play.y, play.w, play.h, 10.0, color::text());
+    let over = hovered(ui, play);
+    ui.rounded(
+        play.x,
+        play.y,
+        play.w,
+        play.h,
+        12.0,
+        if over {
+            palette::ACCENT_HOVER
+        } else {
+            palette::ACCENT
+        },
+    );
     let label = lang::get("horizon.launcher.play");
     let lw = ui.measure(Face::SemiBold, 16.0, &label);
+    let total_w = 18.0 + 10.0 + lw;
+    let sx = play.x + (play.w - total_w) / 2.0;
+    ui.icon(
+        "launcher/play",
+        sx,
+        play.y + (play.h - 18.0) / 2.0,
+        18.0,
+        palette::ON_ACCENT,
+    );
     ui.text(
         Face::SemiBold,
         16.0,
-        play.x + (play.w - lw) / 2.0,
+        sx + 28.0,
         play.y + (play.h - 23.0) / 2.0,
-        color::bg(),
+        palette::ON_ACCENT,
         &label,
     );
     targets.push((Action::Play, play));
@@ -1743,52 +3207,88 @@ fn first_line(ui: &Ui, face: Face, size: f32, text: &str, width: f32) -> String 
     }
 }
 
-/// An on/off switch at (`x`, `y`), 46 by 28 dp: white with the knob right when on.
+/// An on/off switch at (`x`, `y`), 46 by 28 dp: indigo with dark knob right when on.
 fn switch(ui: &mut Ui, x: f32, y: f32, on: bool) {
     let (track, knob, at) = if on {
-        (color::text(), color::bg(), x + 21.0)
+        (palette::ACCENT, palette::ON_ACCENT, x + 21.0)
     } else {
-        (color::hover(), color::muted(), x + 3.0)
+        (palette::SURFACE_2, palette::MUTED, x + 3.0)
     };
     ui.rounded(x, y, 46.0, 28.0, 14.0, track);
+    if !on {
+        ui.border(x, y, 46.0, 28.0, 14.0, palette::BORDER);
+    }
     ui.rounded(at, y + 3.0, 22.0, 22.0, 11.0, knob);
 }
 
 /// A plate row: an icon, a label, a value or a chevron on the right.
-fn row(ui: &mut Ui, rect: Rect, icon: &str, label: &str, value: Option<&str>, chevron: bool) {
-    ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, color::raised());
+fn row_card(
+    ui: &mut Ui,
+    rect: Rect,
+    icon: &str,
+    label: &str,
+    value: Option<&str>,
+    chevron: bool,
+    over: bool,
+) {
+    ui.rounded(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        12.0,
+        if over {
+            palette::SURFACE_2
+        } else {
+            palette::SURFACE
+        },
+    );
+    ui.border(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        12.0,
+        if over {
+            palette::BORDER_STRONG
+        } else {
+            palette::BORDER
+        },
+    );
     ui.icon(
         icon,
         rect.x + 16.0,
-        rect.y + (rect.h - 22.0) / 2.0,
-        22.0,
-        color::text(),
+        rect.y + (rect.h - 20.0) / 2.0,
+        20.0,
+        palette::TEXT,
     );
     ui.text(
         Face::Regular,
-        15.0,
-        rect.x + 52.0,
-        rect.y + (rect.h - 22.0) / 2.0,
-        color::text(),
+        14.5,
+        rect.x + 48.0,
+        rect.y + (rect.h - 21.0) / 2.0,
+        palette::TEXT,
         label,
     );
     if let Some(value) = value {
-        let vw = ui.measure(Face::Regular, 13.0, value);
+        let vw = ui.measure(Face::Mono, 12.5, value);
+        let right_pad = if chevron { 34.0 } else { 16.0 };
         ui.text(
-            Face::Regular,
-            13.0,
-            rect.x + rect.w - 16.0 - vw,
-            rect.y + (rect.h - 19.0) / 2.0,
-            color::muted(),
+            Face::Mono,
+            12.5,
+            rect.x + rect.w - right_pad - vw,
+            rect.y + (rect.h - 18.0) / 2.0,
+            palette::MUTED,
             value,
         );
-    } else if chevron {
+    }
+    if chevron {
         ui.icon(
             "launcher/next",
-            rect.x + rect.w - 34.0,
-            rect.y + (rect.h - 18.0) / 2.0,
-            18.0,
-            color::muted(),
+            rect.x + rect.w - 30.0,
+            rect.y + (rect.h - 16.0) / 2.0,
+            16.0,
+            palette::MUTED,
         );
     }
 }
@@ -1885,6 +3385,7 @@ mod tests {
             return;
         };
         let folder = std::path::PathBuf::from(folder);
+        let _ = std::fs::create_dir_all(&folder);
         crate::lang::set(crate::lang::Language::load(&[], "ru_ru"));
         let setting = |s: Setting, v: &str| (s, v.to_owned());
         let info = |icon, label: &str, value: &str, action| InfoLine {
@@ -1895,16 +3396,26 @@ mod tests {
         };
         let link = || Some(Action::Link(String::new()));
         let view = View {
-            name: "Steve".into(),
+            name: "Kleveroffi".into(),
             account_kind: "Microsoft".into(),
             signed_in: true,
+            accounts: vec![
+                ("Kleveroffi".into(), "Microsoft".into()),
+                ("KleverDev".into(), "Ely.by".into()),
+            ],
+            current: Some(0),
             profile: "Основной".into(),
             profile_detail: "Minecraft 26.3".into(),
+            profiles: vec!["Основной".into(), "Ванилла + Шейдеры".into()],
+            profile_current: 0,
             touch_layout: true,
-            version: "0.1.2".into(),
+            version: "0.1.0".into(),
+            files_ready: true,
+            files_line: "Minecraft 26.3 · файлы игры готовы".into(),
             values: vec![
-                setting(Setting::Accounts, "1"),
-                setting(Setting::GraphicsApi, "Vulkan"),
+                setting(Setting::Accounts, "2"),
+                setting(Setting::GraphicsApi, "Авто"),
+                setting(Setting::Resolution, "100 %"),
                 setting(Setting::FpsLimit, "Без ограничения"),
                 setting(Setting::Memory, "Без ограничения"),
                 setting(Setting::Jit, "Выключен"),
@@ -1914,7 +3425,7 @@ mod tests {
                 setting(Setting::Vibration, ""),
                 setting(Setting::Cutout, ""),
                 setting(Setting::Language, "Русский (Россия)"),
-                setting(Setting::Updates, "Вышла версия 0.1.3"),
+                setting(Setting::Updates, "0.1.0"),
                 setting(Setting::Data, "642 МБ"),
                 setting(Setting::About, ""),
             ],
@@ -2012,7 +3523,7 @@ mod tests {
             info(
                 "launcher/info",
                 "horizon.launcher.updates.current",
-                "0.1.2",
+                "0.1.0",
                 None,
             ),
             info(
@@ -2028,6 +3539,8 @@ mod tests {
             ("home", Page::Home, Vec::new(), Vec::new()),
             ("settings", Page::Settings, Vec::new(), Vec::new()),
             ("mods", Page::Mods, Vec::new(), Vec::new()),
+            ("profiles", Page::Profiles, Vec::new(), Vec::new()),
+            ("accounts", Page::Accounts, Vec::new(), Vec::new()),
             ("mod", Page::Mod, Vec::new(), Vec::new()),
             (
                 "data",
@@ -2055,12 +3568,13 @@ mod tests {
             if page == Page::Mods {
                 screen.set_notice(Some(lang::get("horizon.launcher.import.native")));
             }
-            // An iPhone: 393 by 852 points, the Dynamic Island and the home indicator; then a PC.
             screen.set_insets([0.0, 118.0, 0.0, 68.0]);
-            for (kind, size, scale) in
-                [("phone", [786u32, 1704u32], 2.0), ("pc", [1300, 875], 1.25)]
-            {
-                if kind == "pc" {
+            for (kind, size, scale) in [
+                ("phone", [786u32, 1704u32], 2.0),
+                ("pc", [1300, 875], 1.25),
+                ("fullscreen", [1920, 1080], 1.0),
+            ] {
+                if kind != "phone" {
                     screen.set_insets([0.0; 4]);
                 }
                 let density = LauncherScreen::density_for(size[0] as f32, size[1] as f32, scale);

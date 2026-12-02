@@ -28,12 +28,24 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-tags: true
       - name: The version (the tag's, or a numbered dev build)
         run: |
           case "$GITHUB_REF_NAME" in
             v*) version="${GITHUB_REF_NAME#v}"; icon_variant="release" ;;
             e4mc-v*) version="${GITHUB_REF_NAME#e4mc-v}"; icon_variant="release" ;;
-            *) version="0.1.0-dev.${GITHUB_RUN_NUMBER}"; icon_variant="ci" ;;
+            *)
+              latest=$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+              if [ -n "$latest" ]; then
+                IFS=. read -r maj min pat <<< "${latest#v}"
+                next="${maj}.${min}.$((pat + 1))"
+              else
+                next="0.1.0"
+              fi
+              version="${next}-dev.${GITHUB_RUN_NUMBER}"
+              icon_variant="ci"
+              ;;
           esac
           echo "MAGNETITE_VERSION=$version" >> "$GITHUB_ENV"
           echo "MAGNETITE_ICON_VARIANT=$icon_variant" >> "$GITHUB_ENV"
@@ -97,8 +109,12 @@ jobs:
         run: |
           title="Magnetite $MAGNETITE_VERSION"
           case "$GITHUB_REF_NAME" in e4mc-v*) title="$title (e4mc)";; esac
+          prerelease=""
+          case "$GITHUB_REF_NAME:$MAGNETITE_VERSION" in
+            e4mc-v*:*|*:0.*|*:*-*) prerelease="--prerelease" ;;
+          esac
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --prerelease --title "$title" \
+            || gh release create "$GITHUB_REF_NAME" $prerelease --title "$title" \
                  --notes-file packaging/release-notes.md \
             || gh release view "$GITHUB_REF_NAME" >/dev/null
           gh release upload "$GITHUB_REF_NAME" "dist/Magnetite-$MAGNETITE_VERSION-android-arm64.apk" --clobber

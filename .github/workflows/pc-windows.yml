@@ -29,6 +29,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-tags: true
       - name: The version (the tag's, or a numbered dev build)
         run: |
           $ref = $env:GITHUB_REF_NAME
@@ -39,7 +41,15 @@ jobs:
             $version = $ref.Substring(1)
             $iconVariant = 'release'
           } else {
-            $version = "0.1.0-dev.$($env:GITHUB_RUN_NUMBER)"
+            $latest = git tag -l 'v[0-9]*' --sort=-v:refname |
+              Where-Object { $_ -match '^v(\d+)\.(\d+)\.(\d+)$' } |
+              Select-Object -First 1
+            if ($latest -match '^v(\d+)\.(\d+)\.(\d+)$') {
+              $next = "$($Matches[1]).$($Matches[2]).$([int]$Matches[3] + 1)"
+            } else {
+              $next = '0.1.0'
+            }
+            $version = "$next-dev.$($env:GITHUB_RUN_NUMBER)"
             $iconVariant = 'ci'
           }
           "MAGNETITE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -88,7 +98,11 @@ jobs:
           if ($ref -like 'e4mc-v*') { $title = "$title (e4mc)" }
           gh release view $ref *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $ref --prerelease --title $title --notes-file packaging/release-notes.md
+            $releaseArgs = @('release', 'create', $ref, '--title', $title, '--notes-file', 'packaging/release-notes.md')
+            if ($ref -like 'e4mc-v*' -or $env:MAGNETITE_VERSION -like '0.*' -or $env:MAGNETITE_VERSION -like '*-*') {
+              $releaseArgs += '--prerelease'
+            }
+            & gh @releaseArgs
             if ($LASTEXITCODE -ne 0) {
               gh release view $ref *> $null
               if ($LASTEXITCODE -ne 0) { exit 1 }
