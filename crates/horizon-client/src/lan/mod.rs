@@ -24,6 +24,7 @@ pub mod command_suggestions;
 pub mod commands;
 pub mod conn;
 pub mod containers;
+pub mod content;
 pub mod data;
 pub mod discovery;
 mod effect_meta;
@@ -31,7 +32,6 @@ pub mod entity;
 pub mod equipment_cache;
 pub mod far;
 pub mod forwarding;
-pub mod content;
 pub mod guest;
 pub mod guest_list;
 pub mod handoff;
@@ -790,7 +790,10 @@ impl Shared {
                         Json::Number(horizon_protocol::content_delivery::VERSION.to_string()),
                     ),
                     ("mods".to_owned(), Json::Number(summary.mods.to_string())),
-                    ("download".to_owned(), Json::Number(summary.download.to_string())),
+                    (
+                        "download".to_owned(),
+                        Json::Number(summary.download.to_string()),
+                    ),
                 ]),
             ));
         }
@@ -802,7 +805,10 @@ impl Shared {
     }
     /// What the server sends its Horizon clients.
     pub fn content(&self) -> Option<Arc<content::Catalog>> {
-        self.content.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.content
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// Whether a mod listens to `server_list_ping` (the game sets it each tick).
     pub fn set_status_hook(&self, listened: bool) {

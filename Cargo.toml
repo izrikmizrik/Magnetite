@@ -41,6 +41,7 @@ members = [
     "crates/horizon-items",
     "crates/horizon-server-files",
     "crates/horizon-server-content",
+    "crates/horizon-model-bake",
     "crates/horizon-java-properties",
     "crates/horizon-anticheat",
     "crates/horizon-chat-filter",

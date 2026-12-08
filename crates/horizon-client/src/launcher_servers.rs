@@ -142,7 +142,8 @@ impl Servers {
 }
 
 fn work(game_dir: &Path, inbox: &Receiver<Job>, shared: &Mutex<Snapshot>) {
-    let set = |f: &mut dyn FnMut(&mut Snapshot)| f(&mut shared.lock().unwrap_or_else(|e| e.into_inner()));
+    let set =
+        |f: &mut dyn FnMut(&mut Snapshot)| f(&mut shared.lock().unwrap_or_else(|e| e.into_inner()));
     loop {
         let job = match inbox.recv_timeout(EVERY) {
             Ok(job) => job,
@@ -400,7 +401,9 @@ fn create(
     let dir = game_dir.join(FOLDER).join(&id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let port = port.to_string();
-    let mut args = vec!["init", "--eula", "--yes", "--world", "world", "--port", &port];
+    let mut args = vec![
+        "init", "--eula", "--yes", "--world", "world", "--port", &port,
+    ];
     if let Some(player) = player {
         args.extend(["--whitelist", "--player", player, "--op", player]);
     } else {
@@ -427,7 +430,8 @@ mod tests {
     use std::io::{Read, Write};
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("launcher-servers-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("launcher-servers-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(FOLDER)).unwrap();
         dir

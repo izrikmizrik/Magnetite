@@ -261,12 +261,23 @@ impl Game<'_> {
     }
     /// `Minecraft.clearDownloadedResourcePacks`: every server pack goes at once.
     pub(super) fn server_packs_disconnect(&mut self) {
+        horizon_client::content_client::models::clear();
         self.server_packs.prompt = None;
         self.server_packs.notifiers.clear();
         self.server_packs.packs.disconnect();
         self.tick_server_packs();
     }
 
+    /// Magnetite's server content arrived (`horizon:content`): its packs go on top of the
+    /// player's own, below any pack the server pushes the vanilla way.
+    pub(super) fn handle_server_content(&mut self, files: Vec<horizon_client::content_client::Received>) {
+        use horizon_protocol::content_delivery::Kind;
+        for file in files.iter().filter(|f| f.kind == Kind::Pack) {
+            log::info!("Horizon: the server's pack {:?} from the content cache", file.name);
+            self.server_packs.packs.push_content(file.pack_id(), file.path.clone());
+        }
+        horizon_client::content_client::models::bake(files);
+    }
     /// `handleResourcePackPush`.
     pub(super) fn handle_pack_push(&mut self, p: ResourcePackPush) {
         if !valid_url(&p.url) {

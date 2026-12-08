@@ -115,6 +115,8 @@ pub enum Event {
     PackPush(cfg::ResourcePackPush),
     /// ClientboundResourcePackPopPacket: one pack, or every pack.
     PackPop(Option<u128>),
+    /// Magnetite's server content (`horizon:content`): the server's files, all in the cache.
+    ServerContent(Vec<crate::content_client::Received>),
     /// `show_dialog` in configuration: the dialog itself.
     ShowDialog(horizon_core::nbt::Tag),
     /// `clear_dialog` in configuration.
@@ -184,6 +186,14 @@ impl Event {
             Self::RawPayload(incoming) => size_of::<crate::raw_payloads::Incoming>()
                 .saturating_add(incoming.owned_heap_bytes()),
             Self::PackPush(packet) => packet.owned_heap_bytes(),
+            Self::ServerContent(files) => files
+                .iter()
+                .map(|f| {
+                    size_of::<crate::content_client::Received>()
+                        + f.name.capacity()
+                        + f.path.as_os_str().len()
+                })
+                .sum(),
             Self::ShowDialog(tag) => tag.owned_heap_bytes(),
             Self::Transfer { host, port: _ } => host.capacity(),
             Self::ServerLinks(links) => links.owned_heap_bytes(),
@@ -1458,10 +1468,14 @@ fn configure(
                 if p.channel == horizon_protocol::content_delivery::CHANNEL =>
             {
                 for answer in server_files.handle(&p.data) {
+                    let ready = answer == horizon_protocol::content_delivery::Serverbound::Ready;
                     reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
                         channel: horizon_protocol::content_delivery::CHANNEL.into(),
                         data: answer.encode(),
                     }))?;
+                    if ready {
+                        let _ = send.send(Event::ServerContent(server_files.received()));
+                    }
                 }
             }
             cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {

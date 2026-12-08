@@ -287,6 +287,11 @@ mod tests {
         let store = horizon_server_content::Store::open(root.join("cache")).unwrap();
         let hash = catalog.offer.items[0].hash;
         assert_eq!(std::fs::read(store.path(&hash)).unwrap(), bytes);
+        let received = client.received();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].kind, Kind::Pack);
+        assert_eq!(received[0].path, store.path(&hash));
+        assert_eq!(store.usage().unwrap()[0].files, 1);
         // The next time, nothing is asked for.
         let mut again = crate::content_client::Receiver::at(root.join("cache"));
         assert_eq!(
