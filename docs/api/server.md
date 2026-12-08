@@ -8,13 +8,14 @@ control API. How to host: [hosting.md](../hosting.md); the design: [server.md](.
 `horizon-server` sets up a server folder, runs the game as a dedicated server under a supervisor (restarts on a crash,
 backups on a schedule, updates with a rollback), and lets other programs manage it through a local HTTP API with a
 token. The web panel uses that API, and so can a moderation bot: players, kick, ban and pardon (by name or
-address), op and deop, the whitelist, and metrics as Prometheus text.
+address), temporary bans and mutes, op and deop, the whitelist, healing, feeding, teleporting, game modes and effects,
+the time, weather and game rules, the journal of every such change, and metrics as Prometheus text.
 
 | | Count |
 | --- | --- |
 | Commands | 32 (`init`, `run`, `start`, `stop`, `restart`, `status`, `cmd`, `report`, `logs`, `console`, `backup`, `backups`, `restore`, `service`, `panel`, `update`, `rollback`, `config`, `config set`, `import`, `import-resources`, `mcp`, `op`, `deop`, `whitelist`, `players`, `kick`, `ban`, `pardon`, `ban-ip`, `pardon-ip`, `version`) |
 | `server.toml` keys | 40 in 9 sections, plus `[properties]` for any other vanilla key |
-| Control API endpoints | 32 under `/api/v1` |
+| Control API endpoints | 46 under `/api/v1` |
 
 ## Guide
 
@@ -32,6 +33,13 @@ address), op and deop, the whitelist, and metrics as Prometheus text.
    action runs vanilla's console command on the running game, so it kicks, logs and saves `banned-players.json`
    exactly as an operator's `/ban` does; the CLI also edits the vanilla list directly while stopped. The reply
    says whether anything `changed` and has the console's lines.
+   The same goes for the actions on online players and the world (`POST /api/v1/players/heal`, `feed`, `kill`,
+   `gamemode`, `teleport`, `effect`, `clear-effects`, `tempban`, `mute`, `unmute`; `POST /api/v1/world/time`,
+   `weather`, `gamerule`): each runs vanilla's or Horizon's console commands and answers their lines. A player's
+   name is letters, digits and `_` only, so no body can name a selector such as `@a`.
+   `GET /api/v1/audit` is the journal: every change to players, the lists and the world, and every console
+   command, with who asked (`api` for the token, `panel` for a panel session), when and how it went
+   (`.horizon/audit.jsonl`).
 5. Monitor: point Prometheus (or any scraper that sends a bearer token) at `GET /api/v1/metrics/prometheus`.
 6. Watch: `GET /api/v1/events` with `Accept: text/event-stream` streams what happens as server-sent events: every
    log line (`log`), the supervisor's `phase`, and the game's typed `join`, `leave`, `kick`, `chat` and `death`

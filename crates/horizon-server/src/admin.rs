@@ -101,7 +101,7 @@ impl Action {
     }
 }
 
-fn running(shared: &Shared) -> Result<engine::Control, Response> {
+pub(crate) fn running(shared: &Shared) -> Result<engine::Control, Response> {
     if shared.state.lock().unwrap().phase != Phase::Running {
         return Err(Response::error(409, "the game isn't running right now"));
     }

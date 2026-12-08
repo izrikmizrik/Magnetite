@@ -212,3 +212,17 @@ HTTP and JSON on 127.0.0.1. A running server writes its address and a random tok
 | `GET` | `/api/v1/config` | nothing | `{"config": {...}}`: server.toml's settings by section (`api.token` hidden) | The settings |
 | `PATCH` | `/api/v1/config` | `{"changes": {"world.difficulty": "hard", ...}}` | `saved`, `applied` (taken by the running game at once), `restart` (from the next start), `running` | Change settings as `config set` does; not `engine.*`, `panel.*`, `api.*`, nor RCON, query or management keys |
 | `POST` | `/api/v1/panel/login` | nothing | `{"url": "..."}` | A one-time login link for the web panel (with the token only, not from the panel) |
+| `POST` | `/api/v1/players/tempban` | `{"name", "duration", "reason"}`: duration such as `30m`, `12h`, `7d`; reason optional | `{"output": [...]}`: the console's lines | Ban a player for a while (`tempban`; kicked if online) |
+| `POST` | `/api/v1/players/mute` | `{"name", "duration", "reason"}` (duration and reason optional) | `{"output": [...]}`: the console's lines | Mute a player, until `unmute` or for the duration (servers that filter chat) |
+| `POST` | `/api/v1/players/unmute` | `{"name"}` | `{"output": [...]}`: the console's lines | Lift a player's mute |
+| `POST` | `/api/v1/players/heal` | `{"name"}` | `{"output": [...]}`: the console's lines | Heal an online player to full health and put out their fire |
+| `POST` | `/api/v1/players/feed` | `{"name"}` | `{"output": [...]}`: the console's lines | Fill an online player's food and saturation |
+| `POST` | `/api/v1/players/kill` | `{"name"}` | `{"output": [...]}`: the console's lines | Kill an online player |
+| `POST` | `/api/v1/players/gamemode` | `{"name", "mode"}`: survival, creative, adventure or spectator | `{"output": [...]}`: the console's lines | Set an online player's game mode |
+| `POST` | `/api/v1/players/teleport` | `{"name", "to"}` (another player), or `{"name", "x", "y", "z", "dimension"}` (dimension optional) | `{"output": [...]}`: the console's lines | Teleport an online player to a player or a place |
+| `POST` | `/api/v1/players/effect` | `{"name", "effect", "seconds", "amplifier", "hide_particles"}`: seconds 1 to 1000000 or `"infinite"`; amplifier (0 to 255) and hide_particles optional | `{"output": [...]}`: the console's lines | Give an online player an effect |
+| `POST` | `/api/v1/players/clear-effects` | `{"name", "effect"}` (effect optional: all of them) | `{"output": [...]}`: the console's lines | Take an online player's effects away |
+| `POST` | `/api/v1/world/time` | `{"value"}`: day, noon, night, midnight, or ticks | `{"output": [...]}`: the console's lines | Set the time of day |
+| `POST` | `/api/v1/world/weather` | `{"kind", "seconds"}`: clear, rain or thunder; seconds optional | `{"output": [...]}`: the console's lines | Set the weather |
+| `POST` | `/api/v1/world/gamerule` | `{"rule", "value"}`: value true, false or a whole number | `{"output": [...]}`: the console's lines | Set a game rule |
+| `GET` | `/api/v1/audit` | `?limit=N` (default 100, at most 1000) | `{"actions": [...]}`, newest first: `time` (ms), `actor` (`api` or `panel`), `action`, `body`, `status` | The journal of changes to players, the lists and the world, and of console commands |

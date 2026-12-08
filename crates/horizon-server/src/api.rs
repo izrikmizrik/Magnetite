@@ -7,6 +7,7 @@
 use crate::{
     admin::{self, Action},
     backup, engine,
+    game_actions::{self, GameAction},
     http::{self, Request, Response},
     panel, settings, update,
 };
@@ -49,7 +50,7 @@ pub struct Route {
 }
 
 /// Every endpoint `start` and [`route`] answer; a test checks the two agree.
-pub const ROUTES: [Route; 32] = [
+pub const ROUTES: [Route; 46] = [
     Route {
         method: "GET",
         path: "/api/v1/status",
@@ -273,6 +274,104 @@ pub const ROUTES: [Route; 32] = [
         takes: "",
         answers: "`{\"url\": \"...\"}`",
         what: "A one-time login link for the web panel (with the token only, not from the panel)",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/players/tempban",
+        takes: "`{\"name\", \"duration\", \"reason\"}`: duration such as `30m`, `12h`, `7d`; reason optional",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Ban a player for a while (`tempban`; kicked if online)",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/players/mute",
+        takes: "`{\"name\", \"duration\", \"reason\"}` (duration and reason optional)",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Mute a player, until `unmute` or for the duration (servers that filter chat)",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/players/unmute",
+        takes: "`{\"name\"}`",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Lift a player's mute",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/players/heal",
+        takes: "`{\"name\"}`",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Heal an online player to full health and put out their fire",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/players/feed",
+        takes: "`{\"name\"}`",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Fill an online player's food and saturation",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/players/kill",
+        takes: "`{\"name\"}`",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Kill an online player",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/players/gamemode",
+        takes: "`{\"name\", \"mode\"}`: survival, creative, adventure or spectator",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Set an online player's game mode",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/players/teleport",
+        takes: "`{\"name\", \"to\"}` (another player), or `{\"name\", \"x\", \"y\", \"z\", \"dimension\"}` (dimension optional)",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Teleport an online player to a player or a place",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/players/effect",
+        takes: "`{\"name\", \"effect\", \"seconds\", \"amplifier\", \"hide_particles\"}`: seconds 1 to 1000000 or `\"infinite\"`; amplifier (0 to 255) and hide_particles optional",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Give an online player an effect",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/players/clear-effects",
+        takes: "`{\"name\", \"effect\"}` (effect optional: all of them)",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Take an online player's effects away",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/world/time",
+        takes: "`{\"value\"}`: day, noon, night, midnight, or ticks",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Set the time of day",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/world/weather",
+        takes: "`{\"kind\", \"seconds\"}`: clear, rain or thunder; seconds optional",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Set the weather",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/world/gamerule",
+        takes: "`{\"rule\", \"value\"}`: value true, false or a whole number",
+        answers: "`{\"output\": [...]}`: the console's lines",
+        what: "Set a game rule",
+    },
+    Route {
+        method: "GET",
+        path: "/api/v1/audit",
+        takes: "`?limit=N` (default 100, at most 1000)",
+        answers: "`{\"actions\": [...]}`, newest first: `time` (ms), `actor` (`api` or `panel`), `action`, `body`, `status`",
+        what: "The journal of changes to players, the lists and the world, and of console commands",
     },
 ];
 
@@ -682,8 +781,32 @@ pub fn start(shared: Arc<Shared>) -> Result<Endpoint, String> {
     Ok(Endpoint(path))
 }
 
-/// The API's routes, for the CLI (with the token) and the panel (with a session).
+/// The API's routes, for the CLI (with the token) and the panel (with a session). Changes to players, the
+/// lists and the world go to the journal (`audit`).
 pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
+    let response = answer(shared, request);
+    if crate::audit::records(&request.method, &request.path) && response.status != 404 {
+        let actor = if request.header("authorization").is_some() {
+            "api"
+        } else {
+            "panel"
+        };
+        let time_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        crate::audit::record(
+            &shared.dir,
+            time_ms,
+            actor,
+            &request.path,
+            &request.body,
+            response.status,
+        );
+    }
+    response
+}
+
+fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/v1/status") => Response::json(200, &status(shared)),
         ("GET", "/api/v1/metrics") => {
@@ -805,6 +928,56 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
         ("POST", "/api/v1/whitelist") => admin::act(shared, Action::Whitelist, &request.body),
         ("POST", "/api/v1/whitelist/add") => {
             admin::act(shared, Action::WhitelistAdd, &request.body)
+        }
+        ("POST", "/api/v1/players/tempban") => {
+            game_actions::act(shared, GameAction::TempBan, &request.body)
+        }
+        ("POST", "/api/v1/players/mute") => {
+            game_actions::act(shared, GameAction::Mute, &request.body)
+        }
+        ("POST", "/api/v1/players/unmute") => {
+            game_actions::act(shared, GameAction::Unmute, &request.body)
+        }
+        ("POST", "/api/v1/players/heal") => {
+            game_actions::act(shared, GameAction::Heal, &request.body)
+        }
+        ("POST", "/api/v1/players/feed") => {
+            game_actions::act(shared, GameAction::Feed, &request.body)
+        }
+        ("POST", "/api/v1/players/kill") => {
+            game_actions::act(shared, GameAction::Kill, &request.body)
+        }
+        ("POST", "/api/v1/players/gamemode") => {
+            game_actions::act(shared, GameAction::GameMode, &request.body)
+        }
+        ("POST", "/api/v1/players/teleport") => {
+            game_actions::act(shared, GameAction::Teleport, &request.body)
+        }
+        ("POST", "/api/v1/players/effect") => {
+            game_actions::act(shared, GameAction::Effect, &request.body)
+        }
+        ("POST", "/api/v1/players/clear-effects") => {
+            game_actions::act(shared, GameAction::ClearEffects, &request.body)
+        }
+        ("POST", "/api/v1/world/time") => {
+            game_actions::act(shared, GameAction::Time, &request.body)
+        }
+        ("POST", "/api/v1/world/weather") => {
+            game_actions::act(shared, GameAction::Weather, &request.body)
+        }
+        ("POST", "/api/v1/world/gamerule") => {
+            game_actions::act(shared, GameAction::GameRule, &request.body)
+        }
+        ("GET", "/api/v1/audit") => {
+            let limit = request
+                .param("limit")
+                .and_then(|l| l.parse().ok())
+                .unwrap_or(100usize)
+                .min(1000);
+            Response::json(
+                200,
+                &json!({ "actions": crate::audit::read(&shared.dir, limit) }),
+            )
         }
         ("POST", "/api/v1/whitelist/remove") => {
             admin::act(shared, Action::WhitelistRemove, &request.body)
