@@ -2855,6 +2855,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-server-content"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "horizon-server-files"
 version = "0.1.0"
 dependencies = [

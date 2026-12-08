@@ -39,6 +39,7 @@
     "horizon-prepare": "engine",
     "horizon-protocol": "engine",
     "horizon-server-files": "engine",
+    "horizon-server-content": "engine",
     "horizon-java-properties": "engine",
     "horizon-system": "engine",
     "horizon-threads": "engine",
