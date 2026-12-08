@@ -243,6 +243,11 @@ fn game_args(
     args
 }
 
+/// The content cache the servers' mods are kept in (`content_client::FOLDER`).
+fn server_content_cache() -> PathBuf {
+    horizon_client::logging::data_dir().join(content_client::FOLDER)
+}
+
 /// The player's folder for the launcher's current profile: its own, or the game folder for the
 /// main one.
 fn set_player_dir(profiles: &Profiles) {
@@ -1073,6 +1078,11 @@ struct Boot {
     /// tap.
     renaming: Option<String>,
     confirm_remove_profile: bool,
+    /// The Servers tab's profiles (read when it opens), the one whose removal waits for a
+    /// second tap, and the one the game is about to play.
+    server_profiles: Vec<horizon_client::profiles::ServerProfile>,
+    confirm_forget_server: Option<usize>,
+    launch_server: Option<horizon_client::profiles::ServerProfile>,
     drawn: u64,
     /// The last frame did not reach the screen (a minimized window, a screen gone dark): drawn
     /// again on the next tick, not at once, which would spin a core while nothing can show.
@@ -1177,6 +1187,9 @@ impl Boot {
             profiles,
             renaming: None,
             confirm_remove_profile: false,
+            server_profiles: Vec::new(),
+            confirm_forget_server: None,
+            launch_server: None,
             drawn: 0,
             frame_missed: false,
             app: None,
@@ -1675,6 +1688,8 @@ impl Boot {
             renaming: self.renaming.is_some(),
             profile_removable: !self.profiles.current().is_main(),
             confirm_remove_profile: self.confirm_remove_profile,
+            server_profiles: self.server_profile_rows(),
+            confirm_forget_server: self.confirm_forget_server,
             choices,
             chosen,
             version: launcher_updates::VERSION.to_owned(),
@@ -2848,6 +2863,35 @@ impl Boot {
         self.settings.save(&self.options_path());
     }
 
+    /// The Servers tab's profiles, read again from the game folder.
+    fn read_server_profiles(&mut self) {
+        self.server_profiles = horizon_client::profiles::servers(&self.game_dir);
+    }
+
+    /// The Servers tab's rows: each server, its mods, and whether their files are still kept.
+    fn server_profile_rows(&self) -> Vec<launcher_screen::ServerProfileRow> {
+        let cache = server_content_cache();
+        self.server_profiles
+            .iter()
+            .map(|server| {
+                let ready = server.complete(&cache);
+                let detail = if ready {
+                    lang::tr(
+                        "horizon.launcher.profiles.servers.mods",
+                        &[&server.mods.len()],
+                    )
+                } else {
+                    lang::get("horizon.launcher.profiles.servers.missing")
+                };
+                launcher_screen::ServerProfileRow {
+                    address: server.address.clone(),
+                    detail,
+                    ready,
+                }
+            })
+            .collect()
+    }
+
     /// The profile at `i`'s name as shown: the player's, else the main one's own.
     fn profile_name(&self, i: usize) -> String {
         self.profiles
@@ -2936,6 +2980,9 @@ impl Boot {
         if action != Action::RemoveProfile {
             self.confirm_remove_profile = false;
         }
+        if !matches!(action, Action::ForgetServer(_)) {
+            self.confirm_forget_server = None;
+        }
         if !matches!(action, Action::Clear(_)) {
             self.data.confirm = None;
         }
@@ -2994,8 +3041,38 @@ impl Boot {
                     note(self, "horizon.launcher.wait");
                 }
             }
+            Action::PlayServer(i) => {
+                if matches!(self.ctrl.phase, Phase::Choose) {
+                    self.add_account();
+                } else if let Some(server) = self.server_profiles.get(i).cloned()
+                    && self.ctrl.files_ready
+                    && !self.ctrl.installing
+                {
+                    self.launch_server = Some(server);
+                    self.played = true;
+                    self.sync_orientation();
+                    self.start_game(event_loop);
+                } else {
+                    note(self, "horizon.launcher.wait");
+                }
+            }
+            Action::ForgetServer(i) => {
+                if self.confirm_forget_server != Some(i) {
+                    self.confirm_forget_server = Some(i);
+                    note(self, "horizon.launcher.profiles.servers.forget");
+                } else if let Some(server) = self.server_profiles.get(i) {
+                    self.confirm_forget_server = None;
+                    let forgotten =
+                        horizon_client::profiles::forget_server(&self.game_dir, &server.id);
+                    if let Err(e) = forgotten {
+                        failed(self, e);
+                    }
+                    self.read_server_profiles();
+                }
+            }
             Action::Open(p) => {
                 match p {
+                    Page::ServerProfiles => self.read_server_profiles(),
                     Page::Mods => self.read_mods(),
                     Page::BrowseMods => self.browse_platform(),
                     Page::Settings if self.data.sizes.is_none() => self.read_sizes(),
@@ -3502,7 +3579,7 @@ impl Boot {
             }
             Page::BrowseMods | Page::Mod => Page::Mods,
             Page::Server => Page::Servers,
-            Page::EditProfile => Page::Profiles,
+            Page::EditProfile | Page::ServerProfiles => Page::Profiles,
             _ => Page::Home,
         };
         launcher.set_page(to);
@@ -3534,7 +3611,17 @@ impl Boot {
     /// game makes its own in `resumed`), hand the sink over, run the host's `start`, then take the
     /// app and run it on this loop.
     fn start_game(&mut self, event_loop: &ActiveEventLoop) {
-        let player = self.profiles.player_dir();
+        // A server's profile (the Servers tab): its own folder, and the game joins the server
+        // with the server's mods alone.
+        let server = self.launch_server.take();
+        let player = match &server {
+            Some(server) => {
+                let dir = server.dir(&self.game_dir);
+                horizon_client::logging::set_player_dir(dir.clone());
+                Some(dir)
+            }
+            None => self.profiles.player_dir(),
+        };
         let player = player.as_deref();
         let args = match &self.ctrl.phase {
             Phase::Signed { account, .. } => {
@@ -3570,6 +3657,10 @@ impl Boot {
             ),
             _ => return,
         };
+        let mut args = args;
+        if let Some(server) = &server {
+            args.extend(server.args(&server_content_cache()));
+        }
         // The game opens its own window: this one goes first, the renderer before the window it
         // holds, so the surface and the device are freed before the game builds its own.
         self.renderer = None;

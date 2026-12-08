@@ -145,6 +145,7 @@ fn main() {
         game_dir: std::env::current_dir().unwrap(),
         home: std::env::current_dir().unwrap(),
         dev_mods: vec![],
+        server_mods: vec![],
     };
     Box::leak(Box::new(holder::acquire_entry(&context).unwrap().unwrap()));
     assert!(std::env::var_os(holder::ENTRY).is_none());

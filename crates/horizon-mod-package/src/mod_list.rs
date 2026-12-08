@@ -337,9 +337,14 @@ impl ModList {
     }
 
     pub fn load(dir: &Path) -> Self {
-        fs::read_to_string(dir.join(FILE))
+        let mut list = fs::read_to_string(dir.join(FILE))
             .map(|t| Self::parse(&t))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // A server's profile plays the server's mods alone (`--server-mod`).
+        if crate::server_profile::active() {
+            list.enabled.clear();
+        }
+        list
     }
     pub fn parse(text: &str) -> Self {
         let ids = |value: &str| -> BTreeSet<String> {
@@ -392,8 +397,13 @@ impl ModList {
     }
     /// The cap on each wasm group's memory this instance allows, in MiB.
     pub fn wasm_memory_cap(&self) -> u32 {
-        self.wasm_memory_cap_mib
-            .unwrap_or(crate::manifest::MAX_WASM_MEMORY_MIB)
+        let cap = self
+            .wasm_memory_cap_mib
+            .unwrap_or(crate::manifest::MAX_WASM_MEMORY_MIB);
+        if crate::server_profile::active() {
+            return cap.min(crate::server_profile::MEMORY_MIB as u32);
+        }
+        cap
     }
     /// Mod `id`'s chosen keys, for `Mods::set_bindings`.
     pub fn keys_of(&self, id: &str) -> Vec<(&str, &str)> {
@@ -423,6 +433,10 @@ impl ModList {
         }
     }
     pub fn save(&self, dir: &Path) {
+        // A server's profile shows the server's mods: the player's own list stays as it was.
+        if crate::server_profile::active() {
+            return;
+        }
         let path = dir.join(FILE);
         if self.enabled.is_empty()
             && self.disabled.is_empty()

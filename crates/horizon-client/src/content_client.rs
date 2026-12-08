@@ -49,6 +49,9 @@ pub struct Received {
     pub name: String,
     /// The cache's folder.
     pub cache: PathBuf,
+    /// The server that sent it: its key in hex (`unsigned` without one) and the address joined.
+    pub server: String,
+    pub address: String,
 }
 impl Received {
     /// A model ([`Kind::Model`]) baked for this device: read back from the cache's `baked/`
@@ -83,6 +86,10 @@ impl Received {
         }
         Ok(model)
     }
+    /// Its hash in hex, as the cache names its file.
+    pub fn hash_hex(&self) -> String {
+        horizon_server_content::hex(&self.hash)
+    }
     /// The id a pack goes by in the game's server packs: the hash's first 16 bytes.
     pub fn pack_id(&self) -> u128 {
         let mut id = [0; 16];
@@ -106,6 +113,11 @@ impl Receiver {
         let Some(store) = &self.store else {
             return Vec::new();
         };
+        let address = self
+            .address
+            .clone()
+            .or_else(thread_server)
+            .unwrap_or_default();
         let out: Vec<Received> = self
             .offered
             .iter()
@@ -116,6 +128,8 @@ impl Receiver {
                 path: store.path(hash),
                 name: name.clone(),
                 cache: self.root.clone().unwrap_or_default(),
+                server: self.server.clone(),
+                address: address.clone(),
             })
             .collect();
         let now = std::time::SystemTime::now()

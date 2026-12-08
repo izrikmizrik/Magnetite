@@ -98,6 +98,7 @@ impl Scene {
             game_dir: program.directory.clone(),
             home: program.directory.clone(),
             dev_mods: vec![],
+            server_mods: vec![],
         };
         let (record, file) = record::Reference::publish(&snapshots[1], &entry, &selection).unwrap();
         Self {
@@ -172,6 +173,7 @@ fn prepared(scene: &Scene) -> Prepared {
         game_dir: scene.request.program.directory.clone(),
         home: scene.request.program.directory.clone(),
         dev_mods: vec![],
+        server_mods: vec![],
     };
     Prepared::new(
         scene.request.entry.data.clone(),

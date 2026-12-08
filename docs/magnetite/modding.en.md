@@ -358,7 +358,11 @@ What a player takes depends on the launcher's "Mods from servers" setting:
 - "Allow every function": the same, without the limits.
 
 The answer is kept for the server's key and the mods' hashes: a new version of a mod asks again.
-For now the mods sent are downloaded and checked; the game does not load them yet.
+
+The mods sent play only in their server's profile. The first join is from an ordinary profile: the
+mods download, and the launcher's Profiles page gets the server's profile in its Servers tab. It
+joins the server at once with its mods (and without the player's own), and leaving the server closes
+the game.
 
 ## Native mods on a PC
 

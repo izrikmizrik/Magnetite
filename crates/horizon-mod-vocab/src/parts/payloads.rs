@@ -179,6 +179,23 @@ impl Payloads {
             Err(PayloadSendError::StaleToken(token.id.clone()))
         }
     }
+    /// Every enabled declaration's owning mod and channel, typed and raw: what a server's
+    /// profile checks against each mod's own namespace.
+    pub fn owned_channels(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        let typed = self
+            .phases
+            .iter()
+            .flat_map(|phase| phase.values())
+            .filter(|entry| crate::mod_index_on(entry.owner_index))
+            .map(|entry| (entry.owner, entry.declaration.id.0.as_str()));
+        let raw = self.raw.iter().flat_map(|(id, owners)| {
+            owners
+                .iter()
+                .filter(|owner| crate::mod_index_on(owner.owner_index))
+                .map(move |owner| (owner.owner, id.as_str()))
+        });
+        typed.chain(raw)
+    }
     /// The raw play channels an enabled mod declared, by exact id.
     pub fn raw_channels(&self) -> impl Iterator<Item = &str> {
         self.raw
