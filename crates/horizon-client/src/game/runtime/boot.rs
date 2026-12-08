@@ -32,6 +32,7 @@ use horizon_client::mod_registry;
 use horizon_client::osk::Output;
 use horizon_client::phone::{self, PhoneSettings};
 use horizon_client::profiles::Profiles;
+use horizon_client::content_client::{self, ServerMods};
 use horizon_client::{launcher_data, launcher_updates};
 use std::cell::RefCell;
 use std::path::Path;
@@ -2004,6 +2005,7 @@ impl Boot {
         }
         out.extend([
             chosen(Setting::Language),
+            chosen(Setting::ServerMods),
             (
                 Setting::Updates,
                 self.updates.newer().map_or_else(
@@ -2742,6 +2744,15 @@ impl Boot {
                     .iter()
                     .position(|&p| sensitivity_percent(self.settings.sensitivity) == p),
             ),
+            Setting::ServerMods => (
+                ServerMods::ALL
+                    .iter()
+                    .map(|v| lang::get(&format!("horizon.launcher.server_mods.{}", v.key())))
+                    .collect(),
+                ServerMods::ALL
+                    .iter()
+                    .position(|&v| v == content_client::server_mods()),
+            ),
             _ => (Vec::new(), None),
         }
     }
@@ -2822,6 +2833,15 @@ impl Boot {
                 // The launcher speaks it at once (its own strings); the game reads the rest.
                 horizon_client::lang::set(horizon_client::lang::Language::load(&[], &code));
                 self.settings.language = code;
+            }
+            Setting::ServerMods => {
+                let Some(&value) = ServerMods::ALL.get(i) else {
+                    return;
+                };
+                if let Err(e) = content_client::set_server_mods(value) {
+                    log::warn!("Horizon: could not keep the server mods setting: {e}");
+                }
+                return;
             }
             _ => return,
         }
@@ -3221,13 +3241,21 @@ impl Boot {
                 | Setting::Memory
                 | Setting::Sensitivity
                 | Setting::GyroSensitivity
-                | Setting::Language),
+                | Setting::Language
+                | Setting::ServerMods),
             ) => page(self, Page::Pick(setting)),
             Action::Choose(i) => {
                 if let Some(Page::Pick(setting)) = self.launcher.as_ref().map(LauncherScreen::page)
                 {
                     self.choose(setting, i);
                     page(self, Page::Settings);
+                    // Every function: the player hears what that lets a server's mods do.
+                    if setting == Setting::ServerMods
+                        && content_client::server_mods() == ServerMods::AllowAll
+                    {
+                        let text = lang::get("horizon.launcher.server_mods.allow_all.note");
+                        self.notice = Some((text, Instant::now() + Duration::from_secs(6)));
+                    }
                 }
             }
             Action::OpenFolder => {

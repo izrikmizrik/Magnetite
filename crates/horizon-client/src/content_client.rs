@@ -6,7 +6,9 @@
 //! top of the player's own and models are baked for [`models`] (stage 2), mods wait for stages
 //! 3 and 4. Until then a required WebAssembly mod is declined, and so is an offer larger than the
 //! one-download limit.
-use horizon_protocol::content_delivery::{Clientbound, Hash, Kind, MAX_WANT, Offer, Serverbound};
+use horizon_protocol::content_delivery::{
+    Clientbound, Hash, Item, Kind, MAX_WANT, Offer, Serverbound,
+};
 use horizon_server_content::{Download, Store};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -27,6 +29,14 @@ pub struct Receiver {
     offered: Vec<(Kind, Hash, String)>,
     /// The cache's index name for the server: its key, or one name for unsigned servers.
     server: String,
+    /// The server's address as this client joined it (for its trust record).
+    address: Option<String>,
+    /// The player's question, waiting to be shown ([`Receiver::take_question`]).
+    question: Option<Question>,
+    /// The server's WebAssembly mods this client takes, and whether they get every function
+    /// (otherwise the restricted profile, docs/design/server-content-delivery.md §3.4).
+    mods: Vec<(Hash, String)>,
+    full_access: bool,
 }
 
 /// A file of the server's that is in the cache, ready for the game.
@@ -153,8 +163,8 @@ impl Receiver {
                     if let Err(e) = done.expect("made above").finish() {
                         return declined(&e.to_string());
                     }
-                    if self.waiting.is_empty() {
-                        return vec![Serverbound::Ready];
+                    if self.waiting.is_empty() && self.question.is_none() {
+                        return self.ready();
                     }
                 }
                 Vec::new()
@@ -165,30 +175,77 @@ impl Receiver {
         }
     }
 
+    /// The player's question about the server's mods, once, when the offer needs one: the
+    /// game shows it and sends what [`Question::answer`] gives.
+    pub fn take_question(&mut self) -> Option<Question> {
+        self.question.take()
+    }
+
+    /// Everything is in: the server is told, after the mods' check.
+    fn ready(&mut self) -> Vec<Serverbound> {
+        let root = self.root.clone().unwrap_or_default();
+        ready_for(&root, &self.mods, self.full_access)
+    }
+
     fn offer(&mut self, offer: Offer) -> Vec<Serverbound> {
         let declined = |reason: String| vec![Serverbound::Declined { reason }];
-        if offer
-            .items
-            .iter()
-            .any(|i| i.required && i.kind == Kind::WasmMod)
-        {
-            return declined(
-                "this Magnetite doesn't take WebAssembly mods from servers yet".into(),
-            );
-        }
         let root = self
             .root
             .clone()
             .unwrap_or_else(|| crate::logging::data_dir().join(FOLDER));
         self.root = Some(root.clone());
-        let store = match Store::open(root) {
+        let store = match Store::open(&root) {
             Ok(store) => store,
             Err(e) => return declined(format!("the cache: {e}")),
         };
-        let wanted: Vec<_> = offer
+        let signed = match (offer.server_key, offer.signature) {
+            (Some(key), Some(signature)) => {
+                if !verify(&offer, &key, &signature) {
+                    return declined("the server's list of files is not signed by its key".into());
+                }
+                Some(key)
+            }
+            _ => None,
+        };
+        let address = self
+            .address
+            .clone()
+            .or_else(thread_server)
+            .unwrap_or_default();
+        // The server's WebAssembly mods: what the player's setting says of them.
+        let mods: Vec<&Item> = offer
             .items
             .iter()
-            .filter(|i| i.kind != Kind::WasmMod && !store.contains(&i.hash))
+            .filter(|i| i.kind == Kind::WasmMod)
+            .collect();
+        let mut question = None;
+        let mut taken: Vec<&Item> = Vec::new();
+        if !mods.is_empty() {
+            let decision = decide(&root, &address, signed, &mods);
+            match decision {
+                Decision::Take { full_access } => {
+                    taken = mods.clone();
+                    self.full_access = full_access;
+                }
+                Decision::Ask(q) => {
+                    taken = mods.clone();
+                    self.full_access = q.full_access;
+                    question = Some(q);
+                }
+                Decision::Refuse(reason) => {
+                    if mods.iter().any(|m| m.required) {
+                        return declined(reason);
+                    }
+                    log::info!("Horizon: the server's optional mods are left out: {reason}");
+                }
+            }
+        }
+        let takes = |i: &&Item| i.kind != Kind::WasmMod || taken.iter().any(|t| t.hash == i.hash);
+        let wanted: Vec<&Item> = offer
+            .items
+            .iter()
+            .filter(takes)
+            .filter(|i| !store.contains(&i.hash))
             .collect();
         let bytes: u64 = wanted.iter().map(|i| i.size).sum();
         if bytes > MAX_DOWNLOAD {
@@ -201,9 +258,10 @@ impl Receiver {
         self.offered = offer
             .items
             .iter()
-            .filter(|i| i.kind != Kind::WasmMod)
+            .filter(takes)
             .map(|i| (i.kind, i.hash, i.name.clone()))
             .collect();
+        self.mods = taken.iter().map(|i| (i.hash, i.name.clone())).collect();
         self.server = match offer.server_key {
             Some(key) => horizon_server_content::hex(&key),
             None => "unsigned".into(),
@@ -218,14 +276,346 @@ impl Receiver {
         for hash in empty {
             self.waiting.remove(&hash);
         }
-        if self.waiting.is_empty() {
-            return vec![Serverbound::Ready];
-        }
         let hashes: Vec<Hash> = self.waiting.keys().copied().collect();
-        hashes
+        let mut go: Vec<Serverbound> = hashes
             .chunks(MAX_WANT)
             .map(|part| Serverbound::Want(part.to_vec()))
-            .collect()
+            .collect();
+        if let Some(mut q) = question {
+            // Nothing is asked for until the player says yes.
+            q.ready_now = go.is_empty();
+            q.yes = std::mem::take(&mut go);
+            q.taken = self.mods.clone();
+            self.question = Some(q);
+            return Vec::new();
+        }
+        if go.is_empty() {
+            return self.ready();
+        }
+        go
+    }
+}
+
+/// `Ready`, once the WebAssembly mods taken (in the cache at `root`) fit the restricted
+/// profile; every function given, they are not checked.
+fn ready_for(
+    root: &std::path::Path,
+    mods: &[(Hash, String)],
+    full_access: bool,
+) -> Vec<Serverbound> {
+    if !full_access {
+        let Ok(store) = Store::open(root) else {
+            return vec![Serverbound::Declined {
+                reason: "the cache could not be opened".into(),
+            }];
+        };
+        for (hash, name) in mods {
+            let path = store.path(hash);
+            let checked = horizon_mod_package::Package::read(&path)
+                .and_then(|package| package.wasm(&path))
+                .and_then(|module| horizon_mod_package::server_profile::refused_calls(&module));
+            let reason = match checked {
+                Ok(refused) if refused.is_empty() => continue,
+                Ok(refused) => format!(
+                    "the server's mod {name} uses what a server's mod may not: {}",
+                    refused.join(", ")
+                ),
+                Err(e) => format!("the server's mod {name}: {e}"),
+            };
+            return vec![Serverbound::Declined { reason }];
+        }
+    }
+    vec![Serverbound::Ready]
+}
+
+/// Whether `signature` is `key`'s, over the offer's items.
+fn verify(offer: &Offer, key: &[u8; 32], signature: &[u8; 64]) -> bool {
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(&offer.signed_bytes(), signature)
+        .is_ok()
+}
+
+thread_local! {
+    /// The server the network thread is joining (`net`'s session thread sets it).
+    static SERVER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+/// Names the server this thread's connection joins, for its trust record.
+pub fn set_thread_server(address: &str) {
+    SERVER.with(|s| *s.borrow_mut() = Some(address.to_owned()));
+}
+fn thread_server() -> Option<String> {
+    SERVER.with(|s| s.borrow().clone())
+}
+
+/// The player's setting «Моды от серверов» (docs/design/server-content-delivery.md §3.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ServerMods {
+    /// A server that needs mods says which and lets nobody in.
+    #[default]
+    Off,
+    /// Only mods published on Magnetite's mod platform, by their hash.
+    Verified,
+    /// Any mod, after the player agreed, in the restricted profile.
+    Allow,
+    /// Any mod, after the player agreed, with every function.
+    AllowAll,
+}
+impl ServerMods {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Verified, Self::Allow, Self::AllowAll];
+    /// Its value in the settings file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Verified => "verified",
+            Self::Allow => "allow",
+            Self::AllowAll => "allow_all",
+        }
+    }
+    pub fn parse(text: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.key() == text)
+            .unwrap_or_default()
+    }
+}
+
+/// The player's setting, kept in the cache folder so the launcher and the game
+/// (on a PC, two processes) read the same one.
+pub const SETTING_FILE: &str = "server-mods.txt";
+/// Keep the player's setting.
+pub fn set_server_mods(setting: ServerMods) -> std::io::Result<()> {
+    let root = crate::logging::data_dir().join(FOLDER);
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join(SETTING_FILE), setting.key())
+}
+/// The player's setting (off until they choose).
+pub fn server_mods() -> ServerMods {
+    setting_at(&crate::logging::data_dir().join(FOLDER))
+}
+fn setting_at(root: &std::path::Path) -> ServerMods {
+    std::fs::read_to_string(root.join(SETTING_FILE))
+        .map(|text| ServerMods::parse(text.trim()))
+        .unwrap_or_default()
+}
+
+/// What the player is asked about a server's mods.
+#[derive(Debug)]
+pub struct Question {
+    pub address: String,
+    /// The server answers with another key than the one the player approved: loud warning.
+    pub key_changed: bool,
+    /// Its mods: name and size.
+    pub mods: Vec<(String, u64)>,
+    /// The mods would get every function (the setting is «allow all»).
+    pub full_access: bool,
+    key: [u8; 32],
+    hashes: Vec<Hash>,
+    root: PathBuf,
+    /// The messages a yes sends: the files to ask for.
+    yes: Vec<Serverbound>,
+    /// Nothing to download after a yes: the answer itself checks the mods and is `Ready`.
+    ready_now: bool,
+    /// The mods taken, by hash and name.
+    taken: Vec<(Hash, String)>,
+}
+impl Question {
+    /// The player's answer: what to send the server. A yes remembers the server's key and these
+    /// mods, so the same mods are not asked about again.
+    pub fn answer(self, yes: bool) -> Vec<Serverbound> {
+        if !yes {
+            return vec![Serverbound::Declined {
+                reason: "the player didn't take the server's mods".into(),
+            }];
+        }
+        if let Err(e) = trust::approve(&self.root, &self.address, &self.key, &self.hashes) {
+            log::warn!("Horizon: could not remember the server's mods: {e}");
+        }
+        let mut out = self.yes;
+        if self.ready_now {
+            out.extend(ready_for(&self.root, &self.taken, self.full_access));
+        }
+        out
+    }
+}
+
+/// A [`Question`] on its way to the player, with how the answer reaches the server.
+pub struct Ask {
+    pub question: Question,
+    reply: Box<dyn FnOnce(Vec<Serverbound>) + Send>,
+}
+impl Ask {
+    pub fn new(question: Question, reply: Box<dyn FnOnce(Vec<Serverbound>) + Send>) -> Self {
+        Self { question, reply }
+    }
+    /// The player answered: the server is told at once.
+    pub fn answer(self, yes: bool) {
+        (self.reply)(self.question.answer(yes));
+    }
+}
+impl std::fmt::Debug for Ask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.question.fmt(f)
+    }
+}
+
+enum Decision {
+    Take { full_access: bool },
+    Ask(Question),
+    Refuse(String),
+}
+
+fn decide(
+    root: &std::path::Path,
+    address: &str,
+    key: Option<[u8; 32]>,
+    mods: &[&Item],
+) -> Decision {
+    let names = || {
+        mods.iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let setting = setting_at(root);
+    match setting {
+        ServerMods::Off => {
+            return Decision::Refuse(format!(
+                "the server needs mods ({}); mods from servers are off in the launcher",
+                names()
+            ));
+        }
+        ServerMods::Verified => {
+            let home = crate::logging::game_home();
+            let published =
+                crate::mod_registry::load_index(&home, &crate::mod_registry::location())
+                    .ok()
+                    .map(|index| {
+                        index
+                            .projects
+                            .iter()
+                            .flat_map(|p| &p.versions)
+                            .map(|v| v.file.sha256.to_ascii_lowercase())
+                            .collect::<std::collections::HashSet<_>>()
+                    })
+                    .unwrap_or_default();
+            let unknown: Vec<&str> = mods
+                .iter()
+                .filter(|m| !published.contains(&horizon_server_content::hex(&m.hash)))
+                .map(|m| m.name.as_str())
+                .collect();
+            if unknown.is_empty() {
+                return Decision::Take { full_access: false };
+            }
+            return Decision::Refuse(format!(
+                "the server's mods {} are not on Magnetite's mod platform",
+                unknown.join(", ")
+            ));
+        }
+        ServerMods::Allow | ServerMods::AllowAll => {}
+    }
+    let full_access = setting == ServerMods::AllowAll;
+    let Some(key) = key else {
+        return Decision::Refuse("the server doesn't sign its mods".into());
+    };
+    let known = trust::get(root, address);
+    let key_changed = known
+        .as_ref()
+        .is_some_and(|k| k.key != horizon_server_content::hex(&key));
+    let hashes: Vec<Hash> = mods.iter().map(|m| m.hash).collect();
+    if let Some(known) = &known
+        && !key_changed
+        && hashes
+            .iter()
+            .all(|h| known.mods.contains(&horizon_server_content::hex(h)))
+    {
+        return Decision::Take { full_access };
+    }
+    Decision::Ask(Question {
+        address: address.to_owned(),
+        key_changed,
+        mods: mods.iter().map(|m| (m.name.clone(), m.size)).collect(),
+        full_access,
+        key,
+        hashes,
+        root: root.to_owned(),
+        yes: Vec::new(),
+        ready_now: false,
+        taken: Vec::new(),
+    })
+}
+
+/// The servers whose mods the player approved: each one's key, and the mods' hashes
+/// (`trust.json` in the cache, trust on first use, docs/design/server-content-delivery.md §3.3).
+pub mod trust {
+    use horizon_protocol::content_delivery::Hash;
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        path::Path,
+    };
+
+    pub const FILE: &str = "trust.json";
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub struct Trusted {
+        /// The server's public key, hex.
+        pub key: String,
+        /// The approved mods' hashes, hex.
+        pub mods: BTreeSet<String>,
+    }
+
+    fn read(root: &Path) -> BTreeMap<String, Trusted> {
+        std::fs::read_to_string(root.join(FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+    fn write(root: &Path, all: &BTreeMap<String, Trusted>) -> std::io::Result<()> {
+        std::fs::create_dir_all(root)?;
+        let tmp = root.join(format!(".{FILE}.{}", std::process::id()));
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(all).map_err(std::io::Error::other)?,
+        )?;
+        std::fs::rename(tmp, root.join(FILE))
+    }
+
+    /// What the player approved for `address`.
+    pub fn get(root: &Path, address: &str) -> Option<Trusted> {
+        read(root).remove(address)
+    }
+    /// Every server the player trusts.
+    pub fn all(root: &Path) -> BTreeMap<String, Trusted> {
+        read(root)
+    }
+    /// The player approved `hashes` from `address` signed by `key`: a new key replaces what was
+    /// approved under the old one.
+    pub fn approve(
+        root: &Path,
+        address: &str,
+        key: &[u8; 32],
+        hashes: &[Hash],
+    ) -> std::io::Result<()> {
+        let mut all = read(root);
+        let key = horizon_server_content::hex(key);
+        let entry = all.entry(address.to_owned()).or_default();
+        if entry.key != key {
+            *entry = Trusted {
+                key,
+                mods: BTreeSet::new(),
+            };
+        }
+        entry
+            .mods
+            .extend(hashes.iter().map(horizon_server_content::hex));
+        write(root, &all)
+    }
+    /// «Забыть доверие»: the server's mods are asked about again.
+    pub fn forget(root: &Path, address: &str) -> std::io::Result<()> {
+        let mut all = read(root);
+        if all.remove(address).is_some() {
+            write(root, &all)?;
+        }
+        Ok(())
     }
 }
 

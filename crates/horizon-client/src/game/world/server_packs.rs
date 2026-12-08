@@ -10,6 +10,7 @@ use horizon_client::{
     hud::{HudAtlas, HudBatch},
     multiplayer, packs,
     scoreboard::{comp_text, tag_to_json},
+    content_client::{Ask, Question},
     server_packs::{Prompt, ServerPacks, action, download, parse_sha1, valid_url},
     text::{Text, named_color},
     toasts::SystemToast,
@@ -24,14 +25,21 @@ use std::{
 
 /// `ClientCommonPacketListenerImpl.PackConfirmScreen`: the packs it asks
 /// about, whether the last one is required, and the server's message.
+///
+/// It also asks whether to take a server's mods (`mods`): the same screen,
+/// so it stops the game's input the same way.
 pub(super) struct PackPrompt {
     requests: Vec<(u128, String, String)>,
     required: bool,
     prompt: Option<Text>,
+    mods: Option<Ask>,
 }
 impl PackPrompt {
     fn texts(&self) -> (Text, Text, [Text; 2]) {
         let t = |key: &str| Text::translate(key, &[]);
+        if let Some(ask) = &self.mods {
+            return mods_texts(&ask.question);
+        }
         let (title, line2) = if self.required {
             let yellow = named_color("yellow").unwrap_or(0xFFFF55);
             (
@@ -65,6 +73,44 @@ impl PackPrompt {
         let (title, message, _) = self.texts();
         Confirm::new(&atlas.font, size, &title, &message)
     }
+}
+
+/// The question about a server's mods: which mods, how much to download, and
+/// what they may do; loud when the server's key is not the one trusted before.
+fn mods_texts(question: &Question) -> (Text, Text, [Text; 2]) {
+    let t = |key: &str| Text::translate(key, &[]);
+    let size = |bytes: u64| match bytes {
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / f64::from(1 << 20)),
+        b => format!("{} KB", b.div_ceil(1024)),
+    };
+    let list = question
+        .mods
+        .iter()
+        .map(|(name, bytes)| format!("{name} ({})", size(*bytes)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut message = Text::translate(
+        "horizon.server_mods.prompt.mods",
+        &[Text::literal(question.address.clone()), Text::literal(list)],
+    );
+    let yellow = named_color("yellow").unwrap_or(0xFFFF55);
+    let red = named_color("red").unwrap_or(0xFF5555);
+    if question.key_changed {
+        message = message
+            .append(Text::literal("\n\n"))
+            .append(t("horizon.server_mods.prompt.key_changed").with_color(red).bold());
+    }
+    let reach = if question.full_access {
+        t("horizon.server_mods.prompt.full_access").with_color(yellow)
+    } else {
+        t("horizon.server_mods.prompt.restricted")
+    };
+    message = message.append(Text::literal("\n\n")).append(reach);
+    (
+        t("horizon.server_mods.prompt.title"),
+        message,
+        [t("horizon.server_mods.prompt.take"), t("menu.disconnect")],
+    )
 }
 
 impl ServerPackState {
@@ -302,6 +348,7 @@ impl Game<'_> {
                     requests: Vec::new(),
                     required: p.required,
                     prompt: None,
+                    mods: None,
                 });
             })
         {
@@ -312,6 +359,7 @@ impl Game<'_> {
             requests: Vec::new(),
             required: p.required,
             prompt: None,
+            mods: None,
         });
         open.requests.push((p.id, p.url, p.hash));
         open.required = p.required;
@@ -319,6 +367,32 @@ impl Game<'_> {
         // Gui.setScreen: KeyMapping.releaseAll, so no walking behind the prompt.
         self.keys.clear();
         self.capture(false);
+    }
+    /// A server offers mods the player has not taken from it before: they are
+    /// asked on the pack prompt's screen. When it cannot open (another
+    /// question is open, or a mod keeps it shut) the mods are declined.
+    pub(super) fn handle_server_mods_question(&mut self, ask: Ask) {
+        let mut ask = Some(ask);
+        if self.server_packs.prompt.is_none() {
+            self.open_screen_overlay("server_mods_prompt", |game| {
+                game.server_packs.prompt = Some(PackPrompt {
+                    requests: Vec::new(),
+                    required: true,
+                    prompt: None,
+                    mods: ask.take(),
+                });
+            });
+        }
+        match ask {
+            Some(ask) => {
+                log::warn!("Horizon: could not ask about {}'s mods: declined", ask.question.address);
+                ask.answer(false);
+            }
+            None => {
+                self.keys.clear();
+                self.capture(false);
+            }
+        }
     }
     /// `handleResourcePackPop`: one pack, or all of them.
     pub(super) fn handle_pack_pop(&mut self, id: Option<u128>) {
@@ -365,6 +439,12 @@ impl Game<'_> {
         };
         if self.player.is_some() && self.screen == super::Screen::Playing {
             self.capture(true);
+        }
+        // The server's mods: the answer goes straight to the server, which
+        // drops a player who declines.
+        if let Some(ask) = prompt.mods {
+            ask.answer(yes);
+            return Ok(());
         }
         let setting = if yes {
             self.server_packs.packs.allow();

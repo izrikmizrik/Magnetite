@@ -164,6 +164,8 @@ pub enum Setting {
     Data,
     About,
     Jit,
+    /// Which mods servers may send (`content_client::ServerMods`).
+    ServerMods,
 }
 
 impl Setting {
@@ -184,6 +186,7 @@ impl Setting {
             Self::Data => "horizon.launcher.settings.data",
             Self::About => "horizon.launcher.settings.about",
             Self::Jit => "horizon.launcher.settings.jit",
+            Self::ServerMods => "horizon.launcher.settings.server_mods",
         }
     }
     fn icon(self) -> &'static str {
@@ -202,6 +205,7 @@ impl Setting {
             Self::Data => "launcher/delete",
             Self::About => "launcher/info",
             Self::Jit => "launcher/fps",
+            Self::ServerMods => "launcher/mods",
         }
     }
 }
@@ -236,6 +240,7 @@ const SECTIONS: &[(&str, &[Setting])] = &[
         "horizon.launcher.settings.section.app",
         &[
             Setting::Language,
+            Setting::ServerMods,
             Setting::Updates,
             Setting::Data,
             Setting::About,
@@ -4131,6 +4136,7 @@ mod tests {
                 setting(Setting::Vibration, ""),
                 setting(Setting::Cutout, ""),
                 setting(Setting::Language, "Русский (Россия)"),
+                setting(Setting::ServerMods, "Выключены"),
                 setting(Setting::Updates, "0.1.0"),
                 setting(Setting::Data, "642 МБ"),
                 setting(Setting::About, ""),

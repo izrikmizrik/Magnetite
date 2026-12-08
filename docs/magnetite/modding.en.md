@@ -339,6 +339,24 @@ saved with the world; a mod shows it again after loading. For now models draw th
 atlas: textures up to 1024 px, up to 200,000 triangles a model, and translucent materials draw as
 cut-out ones.
 
+### Mods from the server
+
+A server can send its players WebAssembly mods: put the `.hmod` in `horizon-content/`. Native and
+Lua mods are never sent, and server-side ones (`side = "server"`) stay on the server. The server
+signs its list of files with `server-content.key`, which it makes beside itself at the first start.
+Keep it: with a new key players are warned that the server may have been replaced.
+
+What a player takes depends on the launcher's "Mods from servers" setting:
+
+- "Off" (the default): a server with required mods turns the player away.
+- "From the mod platform only": only mods published on Magnetite's mod platform.
+- "Allow, with limits": any mod, once the player agrees. The mod may not call the file, clipboard,
+  microphone, screenshot or player profile functions, or the client refuses it.
+- "Allow every function": the same, without the limits.
+
+The answer is kept for the server's key and the mods' hashes: a new version of a mod asks again.
+For now the mods sent are downloaded and checked; the game does not load them yet.
+
 ## Native mods on a PC
 
 On a PC Magnetite's launcher builds native mods into the game itself: it compiles Magnetite again from

@@ -117,6 +117,8 @@ pub enum Event {
     PackPop(Option<u128>),
     /// Magnetite's server content (`horizon:content`): the server's files, all in the cache.
     ServerContent(Vec<crate::content_client::Received>),
+    /// The server sends mods the player has not approved: the game asks, and answers through it.
+    ServerModsQuestion(Box<crate::content_client::Ask>),
     /// `show_dialog` in configuration: the dialog itself.
     ShowDialog(horizon_core::nbt::Tag),
     /// `clear_dialog` in configuration.
@@ -186,6 +188,16 @@ impl Event {
             Self::RawPayload(incoming) => size_of::<crate::raw_payloads::Incoming>()
                 .saturating_add(incoming.owned_heap_bytes()),
             Self::PackPush(packet) => packet.owned_heap_bytes(),
+            Self::ServerModsQuestion(ask) => {
+                size_of::<crate::content_client::Ask>()
+                    + ask.question.address.capacity()
+                    + ask
+                        .question
+                        .mods
+                        .iter()
+                        .map(|m| m.0.capacity() + 8)
+                        .sum::<usize>()
+            }
             Self::ServerContent(files) => files
                 .iter()
                 .map(|f| {
@@ -394,6 +406,7 @@ impl Session {
         // Payload handlers of wasm mods run on this thread (the client's network root).
         let thread = horizon_guest_stack::spawn("horizon-net".into(), move || {
             horizon_threads::favour_current();
+            crate::content_client::set_thread_server(&address_owned);
             let result = captured_payloads.map_err(Reason::plain).and_then(|_| {
                 run(
                     local,
@@ -1476,6 +1489,32 @@ fn configure(
                     if ready {
                         let _ = send.send(Event::ServerContent(server_files.received()));
                     }
+                }
+                if let Some(question) = server_files.take_question() {
+                    let (writer, payloads) = (writer.clone(), payloads.clone());
+                    let reply = Box::new(
+                        move |messages: Vec<horizon_protocol::content_delivery::Serverbound>| {
+                            let mut writer = writer.lock().unwrap();
+                            let Some(w) = writer.as_mut() else {
+                                return;
+                            };
+                            for message in messages {
+                                let packet = cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                                    channel: horizon_protocol::content_delivery::CHANNEL.into(),
+                                    data: message.encode(),
+                                });
+                                match packet.try_encode_with_payload_codecs(&payloads.local.codecs)
+                                {
+                                    Ok(body) => {
+                                        let _ = w.send(&body);
+                                    }
+                                    Err(e) => log::warn!("Horizon: the answer about mods: {e}"),
+                                }
+                            }
+                        },
+                    );
+                    let ask = crate::content_client::Ask::new(question, reply);
+                    let _ = send.send(Event::ServerModsQuestion(Box::new(ask)));
                 }
             }
             cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
