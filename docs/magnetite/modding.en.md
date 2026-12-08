@@ -309,6 +309,36 @@ fn microphone_input(host: &mut impl ClientHost, mod_id: &str, samples: &[f32], r
 Only the mod that started recording hears its sound. A mod that does not take it keeps at most
 two seconds; older samples are dropped. Native and WebAssembly mods; not Lua yet.
 
+### Server models on entities
+
+A server can show its own 3D models in glTF 2.0 (`.glb`) on entities. The files go in the
+`horizon-content/` folder beside the server. A Magnetite client downloads them when it joins,
+bakes them and keeps them in its cache. A server mod picks which entity wears which model:
+
+```rust
+use horizon_mod_api::{EntityModelLook, prelude::*};
+
+// id: the entity's id from an event.
+if let Some(entity) = host.entity(id) {
+    let look = EntityModelLook {
+        animation: Some("fly".into()),
+        ..Default::default()
+    };
+    host.show_entity_model(entity, "dragon.glb", look)?;
+}
+```
+
+- `server_models()`: the models the server has.
+- `show_entity_model(entity, model, look)`: show a model. `look` sets the animation (by its name in
+  the file), whether it loops, the scale, the offset and whether the entity's own model is hidden
+  (it is by default). Calling it again changes the look and starts the animation over.
+- `hide_entity_model(entity)`: take the model off.
+
+Only Magnetite clients see the model: vanilla clients get the entity as usual. The model is not
+saved with the world; a mod shows it again after loading. For now models draw through the entity
+atlas: textures up to 1024 px, up to 200,000 triangles a model, and translucent materials draw as
+cut-out ones.
+
 ## Native mods on a PC
 
 On a PC Magnetite's launcher builds native mods into the game itself: it compiles Magnetite again from

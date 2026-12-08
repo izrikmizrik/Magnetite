@@ -9,6 +9,7 @@ pub(crate) mod mob_ai_pause;
 pub(crate) mod player_connect;
 pub(crate) mod player_data;
 pub(crate) mod player_world;
+pub(crate) mod server_models;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
 pub mod behaviors;
