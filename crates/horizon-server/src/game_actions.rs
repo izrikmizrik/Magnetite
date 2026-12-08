@@ -346,10 +346,10 @@ mod tests {
         assert_eq!(
             lines(
                 GameAction::GameRule,
-                json!({"rule": "keepInventory", "value": true})
+                json!({"rule": "keep_inventory", "value": true})
             )
             .unwrap(),
-            ["gamerule keepInventory true"]
+            ["gamerule keep_inventory true"]
         );
     }
 
@@ -392,7 +392,7 @@ mod tests {
         assert!(
             lines(
                 GameAction::GameRule,
-                json!({"rule": "keepInventory", "value": "true; stop"})
+                json!({"rule": "keep_inventory", "value": "true; stop"})
             )
             .is_err()
         );

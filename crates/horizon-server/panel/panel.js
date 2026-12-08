@@ -171,6 +171,8 @@ const PAGES = {
   console: ["Console", "The server's log as it happens. Commands run as if typed in the server's console."],
   backups: ["Backups", "Zips of the world and the settings in backups/. Restoring keeps the current world as a backup."],
   reports: ["Crash reports", "The game writes one each time it stops unexpectedly."],
+  world: ["World", "The time, the weather and the game rules of the running game."],
+  journal: ["Journal", "Every change made through this panel or the API, newest first."],
 };
 let page = "overview";
 
@@ -186,6 +188,7 @@ function route() {
   $("page-lead").textContent = PAGES[page][1];
   document.title = `${PAGES[page][0]} · ${state.config ? state.config.server.motd : "Horizon server"}`;
   if (page === "console") scrollLog(true);
+  if (page === "journal") refreshJournal();
   if (state.status) renderUpdate(state.status.update);
   renderCharts();
 }
@@ -205,6 +208,7 @@ const state = {
   logNext: 0,
   lines: [],
   players: null,
+  journal: [],
   backups: [],
   crashes: [],
   config: null,
@@ -380,6 +384,63 @@ async function toggleOp(name) {
   if (await act("POST", op ? "/api/v1/players/deop" : "/api/v1/players/op", { name }, op ? `${name} is no longer an operator.` : `${name} is now an operator.`)) refreshLists();
 }
 
+/// The actions behind a player's "More" button: each asks for what it needs, then runs.
+const PLAYER_ACTIONS = {
+  gamemode: ["Game mode", async (name) => {
+    const a = await ask({ title: `Game mode for ${name}`, ok: "Set", fields: [{ name: "mode", label: "Mode", options: [["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"], ["spectator", "Spectator"]] }] });
+    if (a) await act("POST", "/api/v1/players/gamemode", { name, mode: a.mode });
+  }],
+  teleport: ["Teleport", async (name) => {
+    const others = onlinePlayers().map((p) => p.name).filter((n) => n !== name);
+    const a = await ask({
+      title: `Teleport ${name}`,
+      text: "To another player, or leave that empty and give a place.",
+      ok: "Teleport",
+      fields: [
+        { name: "to", label: "To player", options: [["", "A place instead"], ...others.map((n) => [n, n])] },
+        { name: "x", label: "X", placeholder: "0" },
+        { name: "y", label: "Y", placeholder: "64" },
+        { name: "z", label: "Z", placeholder: "0" },
+        { name: "dimension", label: "Dimension", options: [["", "Where they are"], ["minecraft:overworld", "Overworld"], ["minecraft:the_nether", "Nether"], ["minecraft:the_end", "The End"]] },
+      ],
+    });
+    if (!a) return;
+    if (a.to) return act("POST", "/api/v1/players/teleport", { name, to: a.to });
+    const [x, y, z] = [a.x, a.y, a.z].map(Number);
+    if ([a.x, a.y, a.z].some((v) => v === "") || [x, y, z].some((v) => !Number.isFinite(v))) return toast("Give X, Y and Z as numbers.", true);
+    await act("POST", "/api/v1/players/teleport", { name, x, y, z, dimension: a.dimension || undefined });
+  }],
+  effect: ["Give an effect", async (name) => {
+    const a = await ask({ title: `Effect for ${name}`, ok: "Give", fields: [
+      { name: "effect", label: "Effect", placeholder: "speed, regeneration, night_vision…" },
+      { name: "seconds", label: "Seconds (or infinite)", placeholder: "60" },
+      { name: "amplifier", label: "Level − 1 (0 to 255)", placeholder: "0" },
+    ] });
+    if (!a) return;
+    const seconds = a.seconds === "infinite" ? "infinite" : Number(a.seconds || 60);
+    await act("POST", "/api/v1/players/effect", { name, effect: a.effect, seconds, amplifier: Number(a.amplifier || 0) });
+  }],
+  clear: ["Clear effects", (name) => act("POST", "/api/v1/players/clear-effects", { name })],
+  mute: ["Mute", async (name) => {
+    const a = await ask({ title: `Mute ${name}?`, text: "They can't chat or message until the mute ends. Only on servers that filter chat.", ok: "Mute", fields: [
+      { name: "duration", label: "For how long", options: [["", "Until unmuted"], ["10m", "10 minutes"], ["1h", "1 hour"], ["1d", "1 day"], ["7d", "7 days"]] },
+      { name: "reason", label: "Reason (optional)" },
+    ] });
+    if (a) await act("POST", "/api/v1/players/mute", { name, duration: a.duration || undefined, reason: a.reason || undefined });
+  }],
+  unmute: ["Unmute", (name) => act("POST", "/api/v1/players/unmute", { name })],
+  kill: ["Kill", async (name) => {
+    if (await ask({ title: `Kill ${name}?`, text: "They drop their items unless keep_inventory is on.", ok: "Kill", danger: true })) {
+      await act("POST", "/api/v1/players/kill", { name });
+    }
+  }],
+};
+
+async function more(name) {
+  const a = await ask({ title: name, ok: "Next", fields: [{ name: "action", label: "Action", options: Object.entries(PLAYER_ACTIONS).map(([k, [label]]) => [k, label]) }] });
+  if (a && PLAYER_ACTIONS[a.action]) await PLAYER_ACTIONS[a.action][1](name);
+}
+
 function renderPlayers() {
   const lists = state.players;
   const online = onlinePlayers();
@@ -389,6 +450,9 @@ function renderPlayers() {
     h("span", { class: "row-main" }, h("b", {}, p.name), h("small", {}, isOp(p.name) ? "Operator" : "Player")),
     ping(p.ping_ms),
     h("span", { class: "row-actions" },
+      button("Heal", () => act("POST", "/api/v1/players/heal", { name: p.name }, `Healed ${p.name}.`), { kind: "ghost" }),
+      button("Feed", () => act("POST", "/api/v1/players/feed", { name: p.name }, `Fed ${p.name}.`), { kind: "ghost" }),
+      button("More", () => more(p.name), { kind: "ghost" }),
       button(isOp(p.name) ? "Deop" : "Op", () => toggleOp(p.name), { kind: "ghost" }),
       button("Kick", () => kick(p.name), { kind: "ghost" }),
       button("Ban", () => ban(p.name), { kind: "destructive" })),
@@ -402,10 +466,13 @@ function renderPlayers() {
   );
   const since = (b) => [b.reason || "No reason given", b.created ? `since ${b.created.slice(0, 10)}` : null, b.expires ? `until ${b.expires.slice(0, 10)}` : null].filter(Boolean).join(" · ");
   fill("bans", "bans-none", [
-    ...lists.bans.map((b) => banRow(b.name, since(b), "Player", async () => {
+    ...lists.bans.map((b) => banRow(b.name, since(b), b.expires ? "For a while" : "For good", async () => {
       if (await act("POST", "/api/v1/players/pardon", { name: b.name }, `Pardoned ${b.name}.`)) refreshLists();
     })),
   ]);
+  fill("ip-bans", "ip-bans-none", (lists.ip_bans || []).map((b) => banRow(b.ip, since(b), "Address", async () => {
+    if (await act("POST", "/api/v1/players/pardon-ip", { ip: b.ip }, `Pardoned ${b.ip}.`)) refreshLists();
+  })));
 }
 
 // --- Console --------------------------------------------------------------------------------------------
@@ -526,6 +593,33 @@ async function readCrash(name) {
   }
 }
 
+// --- Journal --------------------------------------------------------------------------------------------
+
+function journalText(entry) {
+  const body = entry.body && typeof entry.body === "object" ? entry.body : {};
+  const words = Object.entries(body).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`);
+  return words.join(" · ");
+}
+
+function renderJournal() {
+  fill("journal", "journal-none", state.journal.map((e) => h(
+    "li", {},
+    h("span", { class: "row-main" },
+      h("b", {}, e.action),
+      h("small", {}, [journalText(e), `${e.actor === "panel" ? "Panel" : "API"} · ${dateFormat.format(new Date(e.time))}`].filter(Boolean).join(" — "))),
+    h("span", { class: e.status >= 400 ? "tag danger" : "tag" }, e.status >= 400 ? `Failed (${e.status})` : "Done"),
+  )));
+}
+
+async function refreshJournal() {
+  try {
+    state.journal = (await api("GET", "/api/v1/audit?limit=200")).actions || [];
+    renderJournal();
+  } catch (e) {
+    if (e instanceof SignedOut) show("signed-out");
+  }
+}
+
 // --- Polling --------------------------------------------------------------------------------------------
 
 async function refreshLists() {
@@ -546,6 +640,7 @@ async function refreshLists() {
     renderOnline();
     renderCrashes();
     renderFacts();
+    if (page === "journal") refreshJournal();
   } catch (e) {
     if (e instanceof SignedOut) show("signed-out");
   }
@@ -634,11 +729,38 @@ function setUp() {
     event.preventDefault();
     const target = event.target.target.value.trim();
     const reason = event.target.reason.value.trim() || undefined;
-    const reply = await act("POST", "/api/v1/players/ban", { name: target, reason }, `Banned ${target}.`);
+    const duration = event.target.duration.value;
+    const reply = duration
+      ? await act("POST", "/api/v1/players/tempban", { name: target, duration, reason }, `Banned ${target} for ${duration}.`)
+      : await act("POST", "/api/v1/players/ban", { name: target, reason }, `Banned ${target}.`);
     if (reply) {
       event.target.reset();
       refreshLists();
     }
+  });
+  $("ban-ip-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const ip = event.target.ip.value.trim();
+    const reason = event.target.reason.value.trim() || undefined;
+    if (await act("POST", "/api/v1/players/ban-ip", { ip, reason }, `Banned ${ip}.`)) {
+      event.target.reset();
+      refreshLists();
+    }
+  });
+
+  // World.
+  const worldButtons = (id, path, key, choices) => $(id).replaceChildren(...choices.map(([value, label]) =>
+    button(label, () => act("POST", path, { [key]: value }, `${label}.`), { kind: "ghost", small: false })));
+  worldButtons("time-buttons", "/api/v1/world/time", "value", [["day", "Day"], ["noon", "Noon"], ["night", "Night"], ["midnight", "Midnight"]]);
+  worldButtons("weather-buttons", "/api/v1/world/weather", "kind", [["clear", "Clear"], ["rain", "Rain"], ["thunder", "Thunder"]]);
+  $("gamerules").replaceChildren(...["keep_inventory", "advance_time", "advance_weather", "spawn_mobs", "mob_griefing", "pvp", "natural_health_regeneration", "players_sleeping_percentage", "random_tick_speed", "immediate_respawn", "fall_damage", "fire_damage", "show_death_messages", "show_advancement_messages", "respawn_radius"].map((r) => h("option", { value: r })));
+  $("gamerule-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const rule = event.target.rule.value.trim();
+    const text = event.target.value.value.trim();
+    const value = text === "true" ? true : text === "false" ? false : /^-?\d+$/.test(text) ? Number(text) : null;
+    if (value === null) return toast("The value is true, false or a whole number.", true);
+    if (await act("POST", "/api/v1/world/gamerule", { rule, value }, `${rule} = ${text}.`)) event.target.reset();
   });
 
   // Console.

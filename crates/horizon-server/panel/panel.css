@@ -417,3 +417,5 @@ button.destructive-fill { background: color-mix(in srgb, var(--danger) 80%, blac
 button.destructive-fill:hover { background: color-mix(in srgb, var(--danger) 90%, black); }
 .mono { font-family: var(--mono); }
 .facts dt.mono { font-size: 12px; }
+
+.button-row { display: flex; flex-wrap: wrap; gap: 8px; }
