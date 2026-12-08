@@ -3,12 +3,14 @@
 
 mod admin;
 mod api;
+mod audit;
 mod backup;
 mod cli;
 mod console;
 mod discord;
 mod engine;
 mod events;
+mod game_actions;
 mod http;
 mod import_resources;
 mod init;
