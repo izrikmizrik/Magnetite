@@ -109,6 +109,23 @@ def cpu_seconds(text):
 
 def tree_usage(root):
     """RSS (bytes) and CPU seconds of a process and all its descendants."""
+    if os.name == 'nt':
+        # Windows has no `ps`; psutil gives the same numbers.
+        import psutil
+        try:
+            top = psutil.Process(root)
+            procs = [top] + top.children(recursive=True)
+        except psutil.NoSuchProcess:
+            return 0, 0.0
+        rss = cpu = 0
+        for proc in procs:
+            try:
+                rss += proc.memory_info().rss
+                times = proc.cpu_times()
+                cpu += times.user + times.system
+            except psutil.NoSuchProcess:
+                pass
+        return rss, cpu
     out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,rss=,time='], capture_output=True, text=True).stdout
     rows = {}
     for line in out.splitlines():
