@@ -1563,6 +1563,7 @@ mod tests {
             pack_error: None,
             started: Instant::now(),
             panorama_rotation: Default::default(),
+            frame_drawn: false,
             progress: Progress::new(),
             receiver,
             loaded: None,

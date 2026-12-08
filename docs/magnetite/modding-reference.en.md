@@ -6,7 +6,7 @@ it does. The full documentation with parameters is the rustdoc of `horizon-mod-a
 (`cargo doc -p horizon-mod-api --no-deps --open`). How it all fits together: the
 [modding guide](modding.en.md). По-русски: [modding-reference.md](modding-reference.md).
 
-Hooks: **763**, Host methods: **368**.
+Hooks: **763**, Host methods: **371**.
 
 **A hook's contract:** *listen*: told of the event; *cancel*: may stop the game's
 action; *collect*: every mod's answers are gathered; *replace*: the first mod to answer
@@ -1381,6 +1381,14 @@ server only, `ClientHost` methods on the client only, `Host` methods on both sid
 | `observed_screen_id` | `ClientHost` | The same screen identifier provided to screen hooks. |
 | `is_key_down` | `ClientHost` | Whether a specific key is currently held down. |
 | `request_screenshot` | `ClientHost` | Takes a screenshot as the screenshot key (F2) does (`Screenshot.grab`): the next frame is read back at the size F2 saves (the game's resolution times the screenshot quality), the `screenshot` hook runs on it as for F2, so every mod's screenshot listener sees it, and it is written to the player's `screenshots` folder under vanilla's file name, with F2's chat line. |
+
+### `server_models`
+
+| Method | On | What it does |
+| --- | --- | --- |
+| `server_models` | `ServerHost` | The models this server offers, by the names `ServerModelsServerHost::show_entity_model` takes: the `.glb` files' names in its `horizon-content/` folder. |
+| `show_entity_model` | `ServerHost` | Shows the model `model` on `entity`, as `look` says: every Magnetite client that sees the entity now or later draws it, the animation starting when the client is told. |
+| `hide_entity_model` | `ServerHost` | Takes the server's model off `entity`: its own model is drawn again. |
 
 ### `services`
 

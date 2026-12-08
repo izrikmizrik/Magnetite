@@ -107,6 +107,9 @@ pub struct EntityState {
     /// A player a native mod hid (`native_hide_player`): only clients whose
     /// player has at least this permission level track it.
     pub hidden: Option<u8>,
+    /// The server's 3D model a mod put on it (`show_entity_model`) and the change it is at:
+    /// Horizon clients are sent it when they pair and whenever the change moves on.
+    pub model: Option<(u32, Arc<horizon_protocol::model_entity::Shown>)>,
 }
 
 impl EntityState {
@@ -142,6 +145,7 @@ impl EntityState {
         self.spectator = false;
         self.watching = false;
         self.hidden = None;
+        self.model = None;
     }
 }
 
@@ -313,6 +317,8 @@ struct ServerEntity {
     watching: bool,
     /// Likewise for a player a native mod hid.
     hidden: Option<u8>,
+    /// The change of the server's model last sent ([`EntityState::model`]).
+    model: Option<u32>,
 }
 
 /// SectionPos.of(entity).
@@ -416,6 +422,7 @@ impl ServerEntity {
             spectator: e.spectator,
             watching: e.watching,
             hidden: e.hidden,
+            model: e.model.as_ref().map(|m| m.0),
         }
     }
 
@@ -444,6 +451,9 @@ impl ServerEntity {
                 id: e.id,
                 values: self.meta.clone(),
             }));
+        }
+        if let Some((_, shown)) = &e.model {
+            out.push(model_payload(e.id, Some(shown)));
         }
         // getSyncableAttributes: the instances as they are now.
         if !e.attributes.is_empty() {
@@ -491,6 +501,11 @@ impl ServerEntity {
             self.minecart_steps.extend_from_slice(steps);
         } else {
             self.minecart_steps.clear();
+        }
+        let model = e.model.as_ref().map(|m| m.0);
+        if model != self.model {
+            out.push(model_payload(e.id, e.model.as_ref().map(|m| &m.1)));
+            self.model = model;
         }
         let passengers = riding.passengers(e.id);
         if passengers != self.passengers.as_slice() {
@@ -1026,6 +1041,31 @@ const SEES: u8 = 1;
 const TRACKS: u8 = 2;
 
 /// Entity data naming a native mod's particle (`Particle::horizon_only`).
+/// `horizon:model_entity`: the server's model on entity `id`, or none.
+fn model_payload(
+    id: i32,
+    shown: Option<&Arc<horizon_protocol::model_entity::Shown>>,
+) -> play::Clientbound {
+    use horizon_protocol::model_entity::{CHANNEL, Message, Shown};
+    let message = match shown {
+        Some(shown) => Message::Show(Shown {
+            entity: id,
+            ..(**shown).clone()
+        }),
+        None => Message::Hide(id),
+    };
+    play::Clientbound::CustomPayload(horizon_protocol::packets::configuration::CustomPayload {
+        channel: CHANNEL.into(),
+        data: message.encode(),
+    })
+}
+
+/// A packet only Horizon clients are sent: a server's model.
+fn horizon_only(packet: &play::Clientbound) -> bool {
+    matches!(packet, play::Clientbound::CustomPayload(p)
+        if p.channel == horizon_protocol::model_entity::CHANNEL)
+}
+
 fn names_mod_particle(packet: &play::Clientbound) -> bool {
     let play::Clientbound::SetEntityData(data) = packet else {
         return false;
@@ -1068,9 +1108,13 @@ impl Bodies {
         self.all.clear();
         self.all
             .extend(packets.iter().map(|p| super::Body::shared(p.encode())));
-        self.vanilla = (packets.iter().any(names_mod_particle)).then(|| {
+        self.vanilla = (packets
+            .iter()
+            .any(|p| names_mod_particle(p) || horizon_only(p)))
+        .then(|| {
             packets
                 .iter()
+                .filter(|p| !horizon_only(p))
                 .map(|p| super::Body::shared(vanilla_body(p)))
                 .collect()
         });
@@ -1807,6 +1851,7 @@ mod tests {
             spectator: false,
             watching: false,
             hidden: None,
+            model: None,
         }
     }
 
@@ -1972,6 +2017,56 @@ mod tests {
         let mut out = Vec::new();
         s.send_changes(e, &Riding::default(), &mut out);
         out
+    }
+
+    #[test]
+    fn a_server_model_goes_to_horizon_clients_only() {
+        use horizon_protocol::model_entity::{Message, Shown};
+        let model_of = |packets: &[play::Clientbound]| {
+            packets.iter().find_map(|p| match p {
+                play::Clientbound::CustomPayload(p)
+                    if p.channel == horizon_protocol::model_entity::CHANNEL =>
+                {
+                    Some(Message::decode(&p.data).unwrap())
+                }
+                _ => None,
+            })
+        };
+        let mut e = state(0.0);
+        let shown = Shown {
+            entity: 0,
+            model: "dragon.glb".into(),
+            animation: Some("fly".into()),
+            looped: true,
+            replaces: true,
+            scale: 1.0,
+            offset: [0.0; 3],
+        };
+        e.model = Some((1, Arc::new(shown.clone())));
+        let mut s = added(&e);
+        let mut spawn = Vec::new();
+        s.pairing(&e, 100, &Riding::default(), &mut spawn);
+        assert_eq!(
+            model_of(&spawn),
+            Some(Message::Show(Shown {
+                entity: e.id,
+                ..shown.clone()
+            }))
+        );
+        // Clients that aren't Horizon's get the same pairing without it.
+        let bodies = Bodies::of(&spawn);
+        assert_eq!(bodies.all.len(), spawn.len());
+        assert_eq!(bodies.vanilla.as_ref().unwrap().len(), spawn.len() - 1);
+        // Unchanged: nothing more; a new change, and its removal, go out once each.
+        assert_eq!(model_of(&changes(&mut s, &e)), None);
+        e.model = Some((2, Arc::new(shown)));
+        assert!(matches!(
+            model_of(&changes(&mut s, &e)),
+            Some(Message::Show(_))
+        ));
+        e.model = None;
+        assert_eq!(model_of(&changes(&mut s, &e)), Some(Message::Hide(e.id)));
+        assert_eq!(model_of(&changes(&mut s, &e)), None);
     }
 
     #[test]

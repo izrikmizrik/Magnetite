@@ -210,6 +210,11 @@ pub struct EntityMemory {
     pub(super) destroying_vehicles: HashSet<super::commands::Target>,
     /// Synched entity-data entries dirtied by forced writes since the last sync.
     pub(super) forced_meta: HashMap<u32, [u64; 4]>,
+    /// The server's models mods showed on entities (`show_entity_model`), each with the change
+    /// it is at; not saved.
+    pub(super) models: HashMap<u32, (u32, std::sync::Arc<horizon_protocol::model_entity::Shown>)>,
+    /// The last change number handed out.
+    model_changes: u32,
     /// `Entity.noPhysics` a native mod wrote for a kind whose own struct keeps
     /// no field for it (the dragon, an area-effect cloud, an ominous item
     /// spawner, a shulker bullet): the value replaces the kind's constructor
@@ -242,6 +247,19 @@ pub struct EntityMemory {
 }
 
 impl EntityMemory {
+    /// Shows `shown` on entity `id`: a new change, sent again even if it looks the same, so its
+    /// animation starts over.
+    pub(super) fn show_model(
+        &mut self,
+        id: u32,
+        shown: std::sync::Arc<horizon_protocol::model_entity::Shown>,
+    ) {
+        self.model_changes = self.model_changes.wrapping_add(1);
+        self.models.insert(id, (self.model_changes, shown));
+    }
+    pub(super) fn hide_model(&mut self, id: u32) {
+        self.models.remove(&id);
+    }
     /// Move object-owned save and dirty state, not either level's residency ledger.
     /// The source still emits its leave and the destination its join.
     pub(super) fn move_object_to(&mut self, id: u32, destination: &mut Self) {
@@ -253,6 +271,9 @@ impl EntityMemory {
         }
         if let Some(forced) = self.forced_meta.remove(&id) {
             destination.forced_meta.insert(id, forced);
+        }
+        if let Some((_, shown)) = self.models.remove(&id) {
+            destination.show_model(id, shown);
         }
         if let Some(slots) = self.passenger_slots.remove(&id) {
             destination.passenger_slots.insert(id, slots);
@@ -5384,5 +5405,36 @@ mod trader_llama_discard_tests {
             }
             assert!(failures.is_empty(), "trader llama discard: {failures:#?}");
         });
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::EntityMemory;
+    use horizon_protocol::model_entity::Shown;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_shown_model_is_a_new_change_each_time_and_moves_with_its_entity() {
+        let shown = Arc::new(Shown {
+            entity: 5,
+            model: "dragon.glb".into(),
+            animation: None,
+            looped: true,
+            replaces: true,
+            scale: 1.0,
+            offset: [0.0; 3],
+        });
+        let mut here = EntityMemory::default();
+        here.show_model(5, shown.clone());
+        let first = here.models[&5].0;
+        here.show_model(5, shown.clone());
+        assert_ne!(here.models[&5].0, first, "showing again restarts it");
+        let mut there = EntityMemory::default();
+        here.move_object_to(5, &mut there);
+        assert!(here.models.is_empty());
+        assert_eq!(there.models[&5].1, shown);
+        there.hide_model(5);
+        assert!(there.models.is_empty());
     }
 }

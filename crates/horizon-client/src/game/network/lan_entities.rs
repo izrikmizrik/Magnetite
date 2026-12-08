@@ -704,6 +704,7 @@ impl Game<'_> {
             if let Some(bits) = self.persist.forced_meta.get(&(e.id as u32)) {
                 e.forced_meta = *bits;
             }
+            e.model = self.persist.models.get(&(e.id as u32)).cloned();
         }
     }
 
