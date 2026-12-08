@@ -780,10 +780,7 @@ impl LauncherScreen {
             }
             (None, Page::Servers) => {
                 self.draw_servers(ui, &mut targets);
-                (
-                    Some(("horizon.launcher.servers", top(Action::Back))),
-                    false,
-                )
+                (Some(("horizon.launcher.servers", top(Action::Back))), false)
             }
             (None, Page::Server) => {
                 self.draw_server(ui, &mut targets);
@@ -2892,19 +2889,44 @@ impl LauncherScreen {
         let h = 52.0
             + note.len() as f32 * 18.0
             + if native.progress.is_some() { 18.0 } else { 0.0 }
-            + if log.is_empty() { 0.0 } else { log.len() as f32 * 15.0 + 10.0 }
+            + if log.is_empty() {
+                0.0
+            } else {
+                log.len() as f32 * 15.0 + 10.0
+            }
             + if buttons { 52.0 } else { 0.0 };
         let rect = Rect::new(col.x, y, col.w, h);
         card(ui, rect, false);
         let x = rect.x + 16.0;
         let mut ty = rect.y + 14.0;
-        ui.text(Face::Medium, 12.0, x, ty, palette::MUTED, &lang::get("horizon.launcher.native.title"));
+        ui.text(
+            Face::Medium,
+            12.0,
+            x,
+            ty,
+            palette::MUTED,
+            &lang::get("horizon.launcher.native.title"),
+        );
         ty += 20.0;
-        ui.text(Face::Medium, 14.5, x, ty, palette::TEXT, &first_line(ui, Face::Medium, 14.5, &native.line, room));
+        ui.text(
+            Face::Medium,
+            14.5,
+            x,
+            ty,
+            palette::TEXT,
+            &first_line(ui, Face::Medium, 14.5, &native.line, room),
+        );
         ty += 24.0;
         if let Some(done) = native.progress {
             ui.rounded(x, ty, room, 6.0, 3.0, palette::SURFACE_2);
-            ui.rounded(x, ty, room * done.clamp(0.0, 1.0), 6.0, 3.0, palette::ACCENT);
+            ui.rounded(
+                x,
+                ty,
+                room * done.clamp(0.0, 1.0),
+                6.0,
+                3.0,
+                palette::ACCENT,
+            );
             ty += 18.0;
         }
         for line in note {
@@ -2924,10 +2946,31 @@ impl LauncherScreen {
             let w = ui.measure(Face::Medium, 12.5, label) + 24.0;
             let button = Rect::new(bx, ty + 4.0, w, 32.0);
             if native.confirm {
-                ui.rounded(button.x, button.y, button.w, button.h, 10.0, palette::DANGER);
-                ui.text(Face::Medium, 12.5, button.x + 12.0, button.y + 7.0, palette::ON_ACCENT, label);
+                ui.rounded(
+                    button.x,
+                    button.y,
+                    button.w,
+                    button.h,
+                    10.0,
+                    palette::DANGER,
+                );
+                ui.text(
+                    Face::Medium,
+                    12.5,
+                    button.x + 12.0,
+                    button.y + 7.0,
+                    palette::ON_ACCENT,
+                    label,
+                );
             } else {
-                draw_text_button(ui, button, label, true, true, hovered_below(ui, button, bar_bottom));
+                draw_text_button(
+                    ui,
+                    button,
+                    label,
+                    true,
+                    true,
+                    hovered_below(ui, button, bar_bottom),
+                );
             }
             targets.push((Action::NativeBuild, button));
             bx += w + 8.0;
@@ -2936,7 +2979,14 @@ impl LauncherScreen {
             let label = lang::get("horizon.launcher.native.get_rust");
             let w = ui.measure(Face::Medium, 12.5, &label) + 24.0;
             let button = Rect::new(bx, ty + 4.0, w, 32.0);
-            draw_text_button(ui, button, &label, true, false, hovered_below(ui, button, bar_bottom));
+            draw_text_button(
+                ui,
+                button,
+                &label,
+                true,
+                false,
+                hovered_below(ui, button, bar_bottom),
+            );
             targets.push((Action::GetRust, button));
         }
         rect.y + rect.h
@@ -3002,10 +3052,31 @@ impl LauncherScreen {
             let button = text_button(ui, rect, &line.toggle);
             let room = button.x - rect.x - 44.0;
             let name = first_line(ui, Face::Medium, 15.0, &line.name, room);
-            ui.text(Face::Medium, 15.0, rect.x + 32.0, rect.y + 14.0, palette::TEXT, &name);
+            ui.text(
+                Face::Medium,
+                15.0,
+                rect.x + 32.0,
+                rect.y + 14.0,
+                palette::TEXT,
+                &name,
+            );
             let detail = first_line(ui, Face::Regular, 12.0, &line.detail, room);
-            ui.text(Face::Regular, 12.0, rect.x + 32.0, rect.y + 39.0, palette::MUTED, &detail);
-            draw_text_button(ui, button, &line.toggle, line.can_toggle, !line.running, hovered_below(ui, button, bar_bottom));
+            ui.text(
+                Face::Regular,
+                12.0,
+                rect.x + 32.0,
+                rect.y + 39.0,
+                palette::MUTED,
+                &detail,
+            );
+            draw_text_button(
+                ui,
+                button,
+                &line.toggle,
+                line.can_toggle,
+                !line.running,
+                hovered_below(ui, button, bar_bottom),
+            );
             if line.can_toggle {
                 targets.push((Action::ToggleServer(i), button));
             }
@@ -3021,12 +3092,23 @@ impl LauncherScreen {
         let Some(server) = &self.view.servers.open else {
             return;
         };
-        ui.text(Face::SemiBold, 17.0, col.x + 2.0, y, palette::TEXT, &first_line(ui, Face::SemiBold, 17.0, &server.name, col.w));
+        ui.text(
+            Face::SemiBold,
+            17.0,
+            col.x + 2.0,
+            y,
+            palette::TEXT,
+            &first_line(ui, Face::SemiBold, 17.0, &server.name, col.w),
+        );
         y += 26.0;
         y = self.note_lines(ui, &server.detail, y);
         for (icon, key, action, enabled) in [
             (
-                if server.running { "launcher/close" } else { "launcher/play" },
+                if server.running {
+                    "launcher/close"
+                } else {
+                    "launcher/play"
+                },
                 if server.running {
                     "horizon.launcher.server.stop"
                 } else {
@@ -3049,7 +3131,15 @@ impl LauncherScreen {
             ),
         ] {
             let rect = Rect::new(col.x, y, col.w, ROW);
-            row_card(ui, rect, icon, &lang::get(key), None, false, enabled && hovered_below(ui, rect, bar_bottom));
+            row_card(
+                ui,
+                rect,
+                icon,
+                &lang::get(key),
+                None,
+                false,
+                enabled && hovered_below(ui, rect, bar_bottom),
+            );
             if enabled {
                 targets.push((action, rect));
             }
@@ -3059,19 +3149,40 @@ impl LauncherScreen {
             return;
         }
         y += 12.0;
-        ui.text(Face::Mono, 11.5, col.x + 2.0, y, palette::MUTED, &lang::get("horizon.launcher.server.world"));
+        ui.text(
+            Face::Mono,
+            11.5,
+            col.x + 2.0,
+            y,
+            palette::MUTED,
+            &lang::get("horizon.launcher.server.world"),
+        );
         y += 22.0;
         let mut x = col.x;
         for op in WorldOp::ALL {
             let label = lang::get(op.label_key());
             let w = ui.measure(Face::Medium, 12.5, &label) + 28.0;
             let rect = Rect::new(x, y, w, 36.0);
-            draw_text_button(ui, rect, &label, true, false, hovered_below(ui, rect, bar_bottom));
+            draw_text_button(
+                ui,
+                rect,
+                &label,
+                true,
+                false,
+                hovered_below(ui, rect, bar_bottom),
+            );
             targets.push((Action::World(op), rect));
             x += w + 8.0;
         }
         y += 36.0 + 20.0;
-        ui.text(Face::Mono, 11.5, col.x + 2.0, y, palette::MUTED, &lang::get("horizon.launcher.server.players"));
+        ui.text(
+            Face::Mono,
+            11.5,
+            col.x + 2.0,
+            y,
+            palette::MUTED,
+            &lang::get("horizon.launcher.server.players"),
+        );
         y += 22.0;
         if server.players.is_empty() {
             self.note_lines(ui, &lang::get("horizon.launcher.server.nobody"), y);
@@ -3110,17 +3221,60 @@ impl LauncherScreen {
                 bx = rect.x + rect.w;
             }
             let room = bx - rect.x - 20.0;
-            ui.text(Face::Medium, 14.5, rect.x + 16.0, rect.y + 17.0, palette::TEXT, &first_line(ui, Face::Medium, 14.5, name, room));
+            ui.text(
+                Face::Medium,
+                14.5,
+                rect.x + 16.0,
+                rect.y + 17.0,
+                palette::TEXT,
+                &first_line(ui, Face::Medium, 14.5, name, room),
+            );
             for (op, label, button) in buttons {
                 let danger = op == PlayerOp::Ban;
                 let over = hovered_below(ui, button, bar_bottom);
                 if danger && server.confirm_ban == Some(i) {
-                    ui.rounded(button.x, button.y, button.w, button.h, 10.0, palette::DANGER);
-                    ui.text(Face::Medium, 12.5, button.x + 12.0, button.y + 7.0, palette::ON_ACCENT, &label);
+                    ui.rounded(
+                        button.x,
+                        button.y,
+                        button.w,
+                        button.h,
+                        10.0,
+                        palette::DANGER,
+                    );
+                    ui.text(
+                        Face::Medium,
+                        12.5,
+                        button.x + 12.0,
+                        button.y + 7.0,
+                        palette::ON_ACCENT,
+                        &label,
+                    );
                 } else {
-                    ui.rounded(button.x, button.y, button.w, button.h, 10.0, if over { palette::ACTIVE } else { palette::SURFACE_2 });
-                    let ink = if danger { palette::DANGER } else { palette::TEXT };
-                    ui.text(Face::Medium, 12.5, button.x + 12.0, button.y + 7.0, ink, &label);
+                    ui.rounded(
+                        button.x,
+                        button.y,
+                        button.w,
+                        button.h,
+                        10.0,
+                        if over {
+                            palette::ACTIVE
+                        } else {
+                            palette::SURFACE_2
+                        },
+                    );
+                    let ink = if danger {
+                        palette::DANGER
+                    } else {
+                        palette::TEXT
+                    };
+                    ui.text(
+                        Face::Medium,
+                        12.5,
+                        button.x + 12.0,
+                        button.y + 7.0,
+                        ink,
+                        &label,
+                    );
                 }
                 targets.push((Action::Player(i, op), button));
             }
@@ -3644,26 +3798,81 @@ fn switch(ui: &mut Ui, x: f32, y: f32, on: bool) {
 /// A plate row: an icon, a label, a value or a chevron on the right.
 /// A card's plate, lit under the pointer.
 fn card(ui: &mut Ui, rect: Rect, over: bool) {
-    ui.rounded(rect.x, rect.y, rect.w, rect.h, 14.0, if over { palette::SURFACE_2 } else { palette::SURFACE });
-    ui.border(rect.x, rect.y, rect.w, rect.h, 14.0, if over { palette::BORDER_STRONG } else { palette::BORDER });
+    ui.rounded(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        14.0,
+        if over {
+            palette::SURFACE_2
+        } else {
+            palette::SURFACE
+        },
+    );
+    ui.border(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        14.0,
+        if over {
+            palette::BORDER_STRONG
+        } else {
+            palette::BORDER
+        },
+    );
 }
 
 /// Where a card's button on the right goes for `label`.
 fn text_button(ui: &Ui, card: Rect, label: &str) -> Rect {
     let w = ui.measure(Face::Medium, 12.5, label) + 24.0;
-    Rect::new(card.x + card.w - w - 14.0, card.y + (card.h - 32.0) / 2.0, w, 32.0)
+    Rect::new(
+        card.x + card.w - w - 14.0,
+        card.y + (card.h - 32.0) / 2.0,
+        w,
+        32.0,
+    )
 }
 
 /// A small button: filled with the accent when `primary`, greyed when not `enabled`.
-fn draw_text_button(ui: &mut Ui, rect: Rect, label: &str, enabled: bool, primary: bool, over: bool) {
+fn draw_text_button(
+    ui: &mut Ui,
+    rect: Rect,
+    label: &str,
+    enabled: bool,
+    primary: bool,
+    over: bool,
+) {
     let (fill, ink) = match (enabled, primary) {
         (false, _) => (palette::SURFACE_2, palette::DIM),
-        (true, true) => (if over { palette::ACCENT_HOVER } else { palette::ACCENT }, palette::ON_ACCENT),
-        (true, false) => (if over { palette::ACTIVE } else { palette::SURFACE_2 }, palette::TEXT),
+        (true, true) => (
+            if over {
+                palette::ACCENT_HOVER
+            } else {
+                palette::ACCENT
+            },
+            palette::ON_ACCENT,
+        ),
+        (true, false) => (
+            if over {
+                palette::ACTIVE
+            } else {
+                palette::SURFACE_2
+            },
+            palette::TEXT,
+        ),
     };
     ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, fill);
     let lw = ui.measure(Face::Medium, 12.5, label);
-    ui.text(Face::Medium, 12.5, rect.x + (rect.w - lw) / 2.0, rect.y + (rect.h - 18.0) / 2.0, ink, label);
+    ui.text(
+        Face::Medium,
+        12.5,
+        rect.x + (rect.w - lw) / 2.0,
+        rect.y + (rect.h - 18.0) / 2.0,
+        ink,
+        label,
+    );
 }
 
 /// A row asking for its second tap, in `fill`.
@@ -3671,7 +3880,14 @@ fn confirm_row(ui: &mut Ui, rect: Rect, label: &str, fill: u32) {
     ui.rounded(rect.x, rect.y, rect.w, rect.h, 12.0, fill);
     let label = first_line(ui, Face::Medium, 14.0, label, rect.w - 24.0);
     let lw = ui.measure(Face::Medium, 14.0, &label);
-    ui.text(Face::Medium, 14.0, rect.x + (rect.w - lw) / 2.0, rect.y + (rect.h - 20.0) / 2.0, palette::ON_ACCENT, &label);
+    ui.text(
+        Face::Medium,
+        14.0,
+        rect.x + (rect.w - lw) / 2.0,
+        rect.y + (rect.h - 20.0) / 2.0,
+        palette::ON_ACCENT,
+        &label,
+    );
 }
 
 fn row_card(

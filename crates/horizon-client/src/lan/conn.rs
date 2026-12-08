@@ -1646,13 +1646,8 @@ fn login_and_configure(
         send(c, payload(Clientbound::Offer(catalog.offer.clone())))?;
         loop {
             let (id, body) = c.recv().map_err(e)?;
-            let Some(packet) = receive_configuration(
-                c,
-                id,
-                &body,
-                &payload_transport,
-                &mut payload_negotiation,
-            )?
+            let Some(packet) =
+                receive_configuration(c, id, &body, &payload_transport, &mut payload_negotiation)?
             else {
                 continue;
             };

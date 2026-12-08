@@ -164,6 +164,9 @@ pub struct ServerPacks {
     /// statuses are only logged, as for a local world.
     reporting: bool,
     replies: Vec<(u128, i32)>,
+    /// The packs Magnetite's own server sent over `horizon:content`
+    /// ([`Self::push_content`]): never reported, since the server sent no push for them.
+    quiet: Vec<u128>,
 }
 impl Default for ServerPacks {
     fn default() -> Self {
@@ -176,6 +179,7 @@ impl Default for ServerPacks {
             update: false,
             reporting: false,
             replies: Vec::new(),
+            quiet: Vec::new(),
         }
     }
 }
@@ -190,7 +194,7 @@ impl ServerPacks {
     }
     fn report(&mut self, id: u128, status: i32) {
         log::debug!("Horizon: server pack {id:032x} changed status to {status}");
-        if self.reporting {
+        if self.reporting && !self.quiet.contains(&id) {
             self.replies.push((id, status));
         }
     }
@@ -224,6 +228,7 @@ impl ServerPacks {
         self.pop_all();
         self.reporting = false;
         self.replies.clear();
+        self.quiet.clear();
         self.prompt = Prompt::Pending;
     }
 
@@ -278,6 +283,30 @@ impl ServerPacks {
         if self.prompt == Prompt::Allowed {
             self.accept(self.packs.len() - 1);
         }
+        self.update = true;
+    }
+    /// A pack from Magnetite's server content (`horizon:content`), already in the cache: the
+    /// player agreed to the server's content by joining it, so the pack is taken whatever the
+    /// prompt says, and nothing about it is reported (docs/design/server-content-delivery.md §5).
+    pub fn push_content(&mut self, id: u128, path: PathBuf) {
+        for pack in self.packs.iter_mut().filter(|p| p.id == id) {
+            pack.remove(Removal::ServerReplaced);
+        }
+        if !self.quiet.contains(&id) {
+            self.quiet.push(id);
+        }
+        let generation = self.generation();
+        self.packs.push(Pack {
+            generation,
+            id,
+            url: String::new(),
+            sha1: None,
+            path: Some(path),
+            removal: None,
+            download: Download::Done,
+            activation: Activation::Inactive,
+            accepted: true,
+        });
         self.update = true;
     }
     /// What the player answered for this server's packs (splitscreen: the others follow P1).
@@ -420,10 +449,11 @@ impl ServerPacks {
             return;
         };
         if !batch.failed.is_empty() {
+            let quiet = &self.quiet;
             for pack in self
                 .packs
                 .iter_mut()
-                .filter(|p| p.activation != Activation::Active)
+                .filter(|p| p.activation != Activation::Active && !quiet.contains(&p.id))
             {
                 pack.remove(if batch.failed.contains(&pack.id) {
                     Removal::DownloadFailed
@@ -557,6 +587,28 @@ mod tests {
             [(1, ACCEPTED), (1, DOWNLOADED), (1, SUCCESSFULLY_LOADED)]
         );
         assert_eq!(loaded, [(1, PathBuf::from("/p/1"))]);
+    }
+
+    #[test]
+    fn server_content_loads_unasked_and_unreported() {
+        let mut sp = ServerPacks::default();
+        sp.connect(Prompt::Declined);
+        sp.push_content(7, PathBuf::from("/c/7"));
+        sp.push(1, "http://a/p.zip", None);
+        let mut loaded = Vec::new();
+        settle(&mut sp, &mut |_| unreachable!(), &mut |p| {
+            loaded = p.to_vec();
+            true
+        });
+        assert_eq!(loaded, [(7, PathBuf::from("/c/7"))]);
+        // Only the server's own push is answered.
+        assert_eq!(sp.take_replies(), [(1, DECLINED)]);
+        sp.disconnect();
+        settle(&mut sp, &mut |_| unreachable!(), &mut |p| {
+            assert!(p.is_empty());
+            true
+        });
+        assert!(sp.take_replies().is_empty());
     }
 
     #[test]

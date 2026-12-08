@@ -71,6 +71,7 @@ pub mod clock;
 pub mod command_storage;
 pub mod confirm_screen;
 pub mod container_screen;
+pub mod content_client;
 pub mod content_identity;
 #[cfg(feature = "agent-control")]
 pub mod control;
@@ -130,10 +131,9 @@ pub mod launcher_mod_settings;
 pub mod launcher_mods;
 pub mod launcher_screen;
 pub mod launcher_servers;
-pub mod native_build;
-pub mod content_client;
 pub mod launcher_updates;
 pub mod move_gate;
+pub mod native_build;
 pub mod profiles;
 /// Game-owned JSON metadata conversion, shared by recipe and API adapters.
 pub use horizon_core::json_nbt;
