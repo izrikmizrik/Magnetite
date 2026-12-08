@@ -19,6 +19,9 @@ use gltf::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod pose;
+pub use pose::Corner;
+
 /// The baker's version: a change to what [`bake`] makes bakes every model again.
 pub const VERSION: u32 = 1;
 /// The most triangles one model may have, every drawn copy of a mesh counted.
@@ -55,6 +58,8 @@ impl Limits {
         texture: 1024,
         triangles: MAX_TRIANGLES,
     };
+    /// While models draw with the entity atlas: textures up to 1024 on every device.
+    pub const ATLAS: Self = Self::PHONE;
 }
 
 /// The name the baked form of the file `hash_hex` has in the cache: the baker's version and the

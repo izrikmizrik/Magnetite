@@ -411,6 +411,10 @@ impl Game<'_> {
         notifiers.retain_mut(|n| n.poll(|toast| self.add_system_toast(toast)));
         self.server_packs.notifiers = notifiers;
         self.drive_mod_browser();
+        // The server's models are baked: their textures go in the entity atlas.
+        if let Some((id, path)) = horizon_client::content_client::models::take_pack() {
+            self.server_packs.packs.push_content(id, path);
+        }
         // A reload waits for the world's resources (`reload_packs`).
         if self.rest_loader.is_some() {
             return;
