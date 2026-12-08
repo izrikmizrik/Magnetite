@@ -1000,6 +1000,12 @@ struct Boot {
     /// The Mods page's installed mods, read when it opens, and Magnetite's mod platform.
     mod_rows: Vec<horizon_client::launcher_mods::ModRow>,
     platform: Platform,
+    /// The Servers page (a PC): the thread over this computer's servers once the page opened, the
+    /// open server's folder, and the questions waiting for a second tap.
+    servers: Option<horizon_client::launcher_servers::Servers>,
+    server_open: Option<std::path::PathBuf>,
+    confirm_create_server: bool,
+    confirm_ban: Option<usize>,
     /// The game's languages (`lang::available` over the prepared files), once they are there.
     languages: RefCell<Option<Vec<horizon_client::lang::LanguageInfo>>>,
     clipboard: SystemClipboard,
@@ -1111,6 +1117,10 @@ impl Boot {
             languages: RefCell::new(None),
             mod_rows: Vec::new(),
             platform: Platform::default(),
+            servers: None,
+            server_open: None,
+            confirm_create_server: false,
+            confirm_ban: None,
             clipboard: SystemClipboard::default(),
             awake: false,
             keyboard_for: None,
@@ -1684,6 +1694,249 @@ impl Boot {
                 })
                 .collect(),
             browse_note: self.platform.note.clone(),
+            servers: self.servers_view(),
+        }
+    }
+
+    /// The Servers and Server pages, from the servers thread's latest snapshot.
+    fn servers_view(&self) -> launcher_screen::ServersView {
+        use horizon_client::launcher_servers::State;
+        use launcher_screen::{OpenServer, ServerLine, ServersView};
+        let available = !self.on_phone;
+        let Some(servers) = self.servers.as_ref().filter(|_| available) else {
+            return ServersView {
+                available,
+                ..ServersView::default()
+            };
+        };
+        let snapshot = servers.snapshot();
+        let words = |s: &horizon_client::launcher_servers::Server| {
+            let state = lang::get(match s.state {
+                State::Running => "horizon.launcher.servers.running",
+                State::Starting => "horizon.launcher.servers.starting",
+                State::Stopped => "horizon.launcher.servers.stopped",
+                State::Off => "horizon.launcher.servers.off",
+            });
+            let mut parts = vec![state];
+            if s.state == State::Running {
+                let max = s.max_players.map_or_else(|| "?".to_owned(), |m| m.to_string());
+                parts.push(lang::tr(
+                    "horizon.launcher.servers.players",
+                    &[&s.players.len().to_string(), &max],
+                ));
+            }
+            parts.push(lang::tr("horizon.launcher.servers.port", &[&s.port.to_string()]));
+            let running = matches!(s.state, State::Running | State::Starting);
+            let toggle = lang::get(if running {
+                "horizon.launcher.server.stop"
+            } else {
+                "horizon.launcher.server.start"
+            });
+            let can_toggle = snapshot.program && s.state != State::Starting;
+            (parts.join(" · "), running, toggle, can_toggle)
+        };
+        let note = if !snapshot.program {
+            Some(lang::get("horizon.launcher.servers.no_program"))
+        } else if snapshot.busy {
+            Some(lang::get("horizon.launcher.servers.creating"))
+        } else if !self.ctrl.files_ready {
+            Some(lang::get("horizon.launcher.servers.no_files"))
+        } else {
+            None
+        };
+        let open = self.server_open.as_ref().and_then(|dir| {
+            let s = snapshot.servers.iter().find(|s| &s.dir == dir)?;
+            let (detail, running, toggle, can_toggle) = words(s);
+            Some(OpenServer {
+                name: s.name.clone(),
+                detail,
+                running: s.state == State::Running,
+                toggle,
+                can_toggle,
+                players: s.players.clone(),
+                confirm_ban: self.confirm_ban,
+            })
+        });
+        ServersView {
+            available,
+            lines: snapshot
+                .servers
+                .iter()
+                .map(|s| {
+                    let (detail, running, toggle, can_toggle) = words(s);
+                    ServerLine {
+                        name: s.name.clone(),
+                        detail,
+                        running,
+                        toggle,
+                        can_toggle,
+                    }
+                })
+                .collect(),
+            note,
+            can_create: snapshot.program && !snapshot.busy && self.ctrl.files_ready,
+            confirm_create: self.confirm_create_server,
+            open,
+        }
+    }
+
+    /// The servers thread, started once a Servers page shows; its notes shown and its links opened.
+    fn poll_servers(&mut self) {
+        use horizon_client::launcher_servers::{Note, Servers};
+        use launcher_screen::Page;
+        let on_page = matches!(
+            self.launcher.as_ref().map(LauncherScreen::page),
+            Some(Page::Servers | Page::Server)
+        );
+        if on_page && self.servers.is_none() && !self.on_phone {
+            match Servers::start(self.game_dir.clone()) {
+                Ok(servers) => self.servers = Some(servers),
+                Err(e) => log::warn!("Horizon: no thread for the servers page: {e}"),
+            }
+        }
+        let Some(servers) = &self.servers else {
+            return;
+        };
+        let (note, link) = servers.take();
+        if let Some(url) = link {
+            (self.open_link)(&url);
+        }
+        let Some(note) = note else {
+            return;
+        };
+        let text = match note {
+            Note::NoProgram => lang::get("horizon.launcher.servers.no_program"),
+            Note::Created(id) => lang::tr("horizon.launcher.servers.created", &[&id]),
+            Note::Starting(id) => lang::tr("horizon.launcher.servers.starting_note", &[&id]),
+            Note::Stopping(id) => lang::tr("horizon.launcher.servers.stopping_note", &[&id]),
+            Note::Done(output) if output.trim().is_empty() => {
+                lang::get("horizon.launcher.servers.done")
+            }
+            Note::Done(output) => output,
+            Note::Failed(e) => {
+                log::warn!("Horizon: servers page: {e}");
+                lang::tr("horizon.launcher.servers.failed", &[&e])
+            }
+        };
+        self.notice = Some((text, Instant::now() + Duration::from_secs(4)));
+    }
+
+    /// The account that plays, as a new server's operator, and whether its accounts are checked with
+    /// Minecraft (only a Microsoft account can join such a server).
+    fn server_owner(&self) -> (Option<String>, bool) {
+        match &self.ctrl.phase {
+            Phase::Signed { account, .. } => {
+                (Some(account.name.clone()), account.kind == Kind::Microsoft)
+            }
+            Phase::SavedOffline { stored } | Phase::Resuming { stored } => {
+                (Some(stored.name.clone()), stored.kind == Kind::Microsoft)
+            }
+            Phase::Offline { name } => (Some(name.clone()), false),
+            _ => (None, false),
+        }
+    }
+
+    /// What the Servers and Server pages' taps ask for.
+    fn server_click(&mut self, action: &launcher_screen::Action) {
+        use horizon_client::launcher_servers::Job;
+        use launcher_screen::{Action, Page, PlayerOp, WorldOp};
+        use serde_json::json;
+        if *action != Action::CreateServer {
+            self.confirm_create_server = false;
+        }
+        if !matches!(action, Action::Player(_, PlayerOp::Ban)) {
+            self.confirm_ban = None;
+        }
+        let Some(servers) = &self.servers else {
+            return;
+        };
+        let snapshot = servers.snapshot();
+        let toggle = |dir: &std::path::Path| {
+            use horizon_client::launcher_servers::State;
+            let state = snapshot.servers.iter().find(|s| s.dir == dir).map(|s| s.state);
+            if matches!(state, Some(State::Running | State::Starting)) {
+                Job::Stop(dir.to_owned())
+            } else {
+                Job::Start(dir.to_owned())
+            }
+        };
+        let open = self.server_open.clone();
+        let act = |path: &str, body: serde_json::Value| {
+            open.as_ref().map(|dir| Job::Act {
+                dir: dir.clone(),
+                path: path.to_owned(),
+                body,
+            })
+        };
+        let job = match action {
+            Action::CreateServer if !self.confirm_create_server => {
+                self.confirm_create_server = true;
+                None
+            }
+            Action::CreateServer => {
+                self.confirm_create_server = false;
+                let (player, online) = self.server_owner();
+                Some(Job::Create {
+                    resources: self.resources.clone(),
+                    player,
+                    online,
+                })
+            }
+            Action::ToggleServer(i) => snapshot.servers.get(*i).map(|s| toggle(&s.dir)),
+            Action::OpenServer(i) => {
+                self.server_open = snapshot.servers.get(*i).map(|s| s.dir.clone());
+                if let Some(l) = self.launcher.as_mut() {
+                    l.set_page(Page::Server);
+                }
+                None
+            }
+            Action::ToggleOpenServer => open.as_deref().map(toggle),
+            Action::ServerPanel => open.clone().map(Job::PanelLink),
+            Action::ServerFolder => {
+                if let Some(dir) = &open
+                    && !(self.open_folder)(dir)
+                {
+                    self.notice = Some((
+                        lang::get("horizon.launcher.open_folder.failed"),
+                        Instant::now() + Duration::from_secs(2),
+                    ));
+                }
+                None
+            }
+            Action::Player(i, op) => {
+                let name = snapshot
+                    .servers
+                    .iter()
+                    .find(|s| Some(&s.dir) == open.as_ref())
+                    .and_then(|s| s.players.get(*i).cloned());
+                match (name, op) {
+                    (None, _) => None,
+                    (Some(_), PlayerOp::Ban) if self.confirm_ban != Some(*i) => {
+                        self.confirm_ban = Some(*i);
+                        None
+                    }
+                    (Some(name), op) => {
+                        self.confirm_ban = None;
+                        let path = match op {
+                            PlayerOp::Heal => "/api/v1/players/heal",
+                            PlayerOp::Feed => "/api/v1/players/feed",
+                            PlayerOp::Kick => "/api/v1/players/kick",
+                            PlayerOp::Ban => "/api/v1/players/ban",
+                        };
+                        act(path, json!({ "name": name }))
+                    }
+                }
+            }
+            Action::World(op) => match op {
+                WorldOp::Day => act("/api/v1/world/time", json!({ "value": "day" })),
+                WorldOp::Night => act("/api/v1/world/time", json!({ "value": "night" })),
+                WorldOp::Clear => act("/api/v1/world/weather", json!({ "kind": "clear" })),
+                WorldOp::Rain => act("/api/v1/world/weather", json!({ "kind": "rain" })),
+            },
+            _ => None,
+        };
+        if let (Some(job), Some(servers)) = (job, &self.servers) {
+            servers.send(job);
         }
     }
 
@@ -2467,6 +2720,22 @@ impl Boot {
         if !matches!(action, Action::Clear(_)) {
             self.data.confirm = None;
         }
+        if matches!(
+            action,
+            Action::CreateServer
+                | Action::ToggleServer(_)
+                | Action::OpenServer(_)
+                | Action::ToggleOpenServer
+                | Action::ServerPanel
+                | Action::ServerFolder
+                | Action::Player(..)
+                | Action::World(_)
+        ) {
+            self.server_click(&action);
+            return;
+        }
+        self.confirm_create_server = false;
+        self.confirm_ban = None;
         if action != Action::RemoveMod
             && let Some(open) = &mut self.open_mod
         {
@@ -2978,6 +3247,7 @@ impl Boot {
                 Page::Settings
             }
             Page::BrowseMods | Page::Mod => Page::Mods,
+            Page::Server => Page::Servers,
             Page::EditProfile => Page::Profiles,
             _ => Page::Home,
         };
@@ -3253,6 +3523,7 @@ impl ApplicationHandler for Boot {
         }
         self.sync_system_keyboard(event_loop);
         self.poll_platform();
+        self.poll_servers();
         self.poll_pages();
         while let Ok((attempt, event)) = self.rx.try_recv() {
             let jobs = self.ctrl.apply(attempt, event);
