@@ -187,6 +187,168 @@ impl Profiles {
     }
 }
 
+/// A server's profile (the launcher's Servers tab, docs/design/server-content-delivery.md §7
+/// stage 4): the mods a server sent, which play only on it. It lives in `profiles/server-<id>/`
+/// with this file in place of `profile.json`, so the ordinary list leaves it out.
+pub const SERVER_FILE: &str = "server.json";
+
+/// One server's profile: the address joined, the server's key (hex, `unsigned` without one) and
+/// its mods as hash (hex) and name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerProfile {
+    pub id: String,
+    pub address: String,
+    pub key: String,
+    pub mods: Vec<(String, String)>,
+}
+
+/// What [`record_server`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recorded {
+    /// A new profile in the Servers tab.
+    New,
+    /// The server's mods changed: the profile plays the new ones from its next start.
+    Updated,
+    /// Nothing to change.
+    Same,
+}
+
+impl ServerProfile {
+    /// Its folder in `game_dir`: its settings, logs and server list, as another profile's.
+    pub fn dir(&self, game_dir: &Path) -> PathBuf {
+        game_dir.join(DIR).join(&self.id)
+    }
+    /// The game's command line for it, after the usual folders: join the server at once, with
+    /// its mods from the content cache `cache` (`--server-mod`, which plays them alone).
+    pub fn args(&self, cache: &Path) -> Vec<String> {
+        let mut args = vec!["--server".to_owned(), self.address.clone()];
+        for (hash, _) in &self.mods {
+            let Some(hash) = horizon_server_content::parse_hex(hash) else {
+                continue;
+            };
+            let name = horizon_server_content::hex(&hash);
+            let path = cache.join("sha256").join(&name[..2]).join(&name);
+            args.push("--server-mod".to_owned());
+            args.push(path.to_string_lossy().into_owned());
+        }
+        args
+    }
+    /// Whether every mod's file is still in the content cache `cache`.
+    pub fn complete(&self, cache: &Path) -> bool {
+        self.args(cache)
+            .chunks(2)
+            .skip(1)
+            .all(|pair| Path::new(&pair[1]).is_file())
+    }
+}
+
+/// The folder id of `address`'s profile with `key`: the key's start, or the address's hash for
+/// a server that doesn't sign.
+fn server_id(address: &str, key: &str) -> String {
+    let source = match key {
+        "unsigned" | "" => horizon_server_content::hex(&horizon_server_content::sha256(
+            address.to_ascii_lowercase().as_bytes(),
+        )),
+        key => key.to_ascii_lowercase(),
+    };
+    let short: String = source
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .take(16)
+        .collect();
+    format!("server-{short}")
+}
+
+/// The servers' profiles in `game_dir`, by address.
+pub fn servers(game_dir: &Path) -> Vec<ServerProfile> {
+    let mut out: Vec<ServerProfile> = fs::read_dir(game_dir.join(DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.file_name().to_str()?.to_owned();
+            let text = fs::read_to_string(entry.path().join(SERVER_FILE)).ok()?;
+            let value: Value = serde_json::from_str(&text).ok()?;
+            let text_of = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+            let mods = value
+                .get("mods")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|m| {
+                    Some((
+                        m.get("hash")?.as_str()?.to_owned(),
+                        m.get("name")?.as_str()?.to_owned(),
+                    ))
+                })
+                .collect();
+            Some(ServerProfile {
+                id,
+                address: text_of("address")?,
+                key: text_of("key").unwrap_or_default(),
+                mods,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.address.cmp(&b.address).then(a.id.cmp(&b.id)));
+    out
+}
+
+/// Keeps `address`'s profile with these mods: made the first time, with the settings of the
+/// player's folder `settings_from`.
+pub fn record_server(
+    game_dir: &Path,
+    settings_from: &Path,
+    address: &str,
+    key: &str,
+    mods: &[(String, String)],
+) -> io::Result<Recorded> {
+    let id = server_id(address, key);
+    let dir = game_dir.join(DIR).join(&id);
+    let old = servers(game_dir).into_iter().find(|s| s.id == id);
+    let wanted = ServerProfile {
+        id,
+        address: address.to_owned(),
+        key: key.to_owned(),
+        mods: mods.to_vec(),
+    };
+    let outcome = match &old {
+        Some(old) if *old == wanted => return Ok(Recorded::Same),
+        Some(_) => Recorded::Updated,
+        None => Recorded::New,
+    };
+    fs::create_dir_all(&dir)?;
+    if old.is_none() {
+        for file in SETTINGS {
+            let source = settings_from.join(file);
+            if source.is_file() {
+                fs::copy(&source, dir.join(file))?;
+            }
+        }
+    }
+    let mods: Vec<Value> = mods
+        .iter()
+        .map(|(hash, name)| json!({ "hash": hash, "name": name }))
+        .collect();
+    let text = json!({ "address": address, "key": key, "mods": mods }).to_string();
+    let tmp = dir.join(format!("{SERVER_FILE}.tmp"));
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, dir.join(SERVER_FILE))?;
+    Ok(outcome)
+}
+
+/// Deletes the server's profile `id` and its folder.
+pub fn forget_server(game_dir: &Path, id: &str) -> io::Result<()> {
+    if !id.starts_with("server-") || id.contains(['/', '\\', '.']) {
+        return Ok(());
+    }
+    let dir = game_dir.join(DIR).join(id);
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// A name as kept: trimmed, at most [`NAME_MAX`] characters.
 fn clean(name: &str) -> String {
     name.trim().chars().take(NAME_MAX).collect()
@@ -236,6 +398,59 @@ mod tests {
         let back = Profiles::load(&game);
         assert_eq!(back.current().name.as_deref(), Some("PvP"));
         assert_eq!(back.player_dir(), Some(dir));
+        let _ = fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn a_servers_profile_is_kept_apart_and_plays_its_mods() {
+        let game = game_dir("servers");
+        fs::write(game.join("options.txt"), "lang:ru_ru\n").unwrap();
+        let key = "ab".repeat(32);
+        let hash = "cd".repeat(32);
+        let mods = vec![(hash.clone(), "wings.hmod".to_owned())];
+        assert_eq!(
+            record_server(&game, &game, "play.example.org", &key, &mods).unwrap(),
+            Recorded::New
+        );
+        assert_eq!(
+            record_server(&game, &game, "play.example.org", &key, &mods).unwrap(),
+            Recorded::Same
+        );
+        // Not among the ordinary profiles.
+        assert_eq!(Profiles::load(&game).list.len(), 1);
+        let listed = servers(&game);
+        assert_eq!(listed.len(), 1);
+        let server = &listed[0];
+        assert_eq!(server.id, "server-abababababababab");
+        assert_eq!(
+            fs::read_to_string(server.dir(&game).join("options.txt")).unwrap(),
+            "lang:ru_ru\n"
+        );
+        let cache = game.join("cache");
+        let args = server.args(&cache);
+        let path = cache.join("sha256").join("cd").join(&hash);
+        assert_eq!(
+            args,
+            [
+                "--server".to_owned(),
+                "play.example.org".to_owned(),
+                "--server-mod".to_owned(),
+                path.to_string_lossy().into_owned()
+            ]
+        );
+        assert!(!server.complete(&cache));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"x").unwrap();
+        assert!(server.complete(&cache));
+        // New mods: the same profile, updated.
+        let newer = vec![("ef".repeat(32), "wings.hmod".to_owned())];
+        assert_eq!(
+            record_server(&game, &game, "play.example.org", &key, &newer).unwrap(),
+            Recorded::Updated
+        );
+        assert_eq!(servers(&game)[0].mods, newer);
+        forget_server(&game, &server.id).unwrap();
+        assert!(servers(&game).is_empty());
         let _ = fs::remove_dir_all(&game);
     }
 

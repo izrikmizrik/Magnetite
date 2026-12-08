@@ -104,6 +104,17 @@ impl Local {
                 .validate_client_handlers()
                 .map_err(|errors| errors.join("; "))?;
         }
+        // A server's profile: its mods speak only on their own channels (`<mod id>:...`).
+        if let Some(registry) = &registry {
+            let foreign =
+                horizon_mod_package::server_profile::foreign_channels(registry.owned_channels());
+            if !foreign.is_empty() {
+                return Err(format!(
+                    "a server's mod may use only its own payload channels: {}",
+                    foreign.join(", ")
+                ));
+            }
+        }
         let mut manifest = Manifest::builder();
         for declaration in registry.iter().flat_map(|registry| registry.declarations()) {
             if horizon_protocol::packets::custom_payload::is_reserved_channel(&declaration.id.0) {

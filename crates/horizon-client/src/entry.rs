@@ -153,6 +153,8 @@ pub fn start<G>(
         _capture,
     } = startup;
     runtime_environment::capture(&launch);
+    // A server's profile (`--server-mod`): set before any mod list is read.
+    horizon_mod_package::server_profile::start(&launch.context.server_mods);
     horizon_threads::configure_allocator();
     horizon_chat_filter::install();
     horizon_look::give();

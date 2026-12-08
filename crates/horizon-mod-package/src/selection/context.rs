@@ -30,6 +30,10 @@ pub struct ModSelectionContext {
     pub game_dir: PathBuf,
     pub home: PathBuf,
     pub dev_mods: Vec<PathBuf>,
+    /// `--server-mod PATH`: a mod a server sent, for the launcher's profile of that server. Also
+    /// among [`Self::dev_mods`], always on; with any, the game plays the server's profile
+    /// (`server_profile::start`): only these mods, in the restricted profile.
+    pub server_mods: Vec<PathBuf>,
 }
 
 /// Arguments the game owns after the selection options have been consumed.
@@ -128,6 +132,7 @@ impl LaunchArguments {
                     .unwrap_or(default_home.as_os_str()),
             ),
             dev_mods: Vec::new(),
+            server_mods: Vec::new(),
         };
         let mut rest = Vec::new();
         while let Some(arg) = args.next() {
@@ -163,6 +168,10 @@ impl LaunchArguments {
                         "--game-dir" | "--gameDir" => context.game_dir = cwd.join(value),
                         "--home" => context.home = cwd.join(value),
                         "--dev-mod" => context.dev_mods.push(cwd.join(value)),
+                        "--server-mod" => {
+                            context.dev_mods.push(cwd.join(&value));
+                            context.server_mods.push(cwd.join(value));
+                        }
                         _ => rest.push(Argument::Value(arg, value)),
                     }
                 }
@@ -175,6 +184,23 @@ impl LaunchArguments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_mod_is_always_on_and_marks_the_servers_profile() {
+        let cwd = Path::new("/game");
+        let args = ["--server-mod", "cache/ab", "--server", "play.example.org"].map(str::to_owned);
+        let launch =
+            LaunchArguments::parse(args.into_iter(), cwd, Path::new("/home"), None).unwrap();
+        assert_eq!(launch.context.server_mods, [cwd.join("cache/ab")]);
+        assert_eq!(launch.context.dev_mods, [cwd.join("cache/ab")]);
+        assert_eq!(
+            launch.rest,
+            [Argument::Value(
+                "--server".into(),
+                "play.example.org".into()
+            )]
+        );
+    }
 
     #[test]
     fn final_command_owns_paths_values_and_environment() {

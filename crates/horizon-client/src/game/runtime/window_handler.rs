@@ -23,6 +23,33 @@ impl Game<'_> {
         true
     }
 
+    /// A server's profile (`--server-mod`, the launcher's Servers tab) plays its one server:
+    /// once the game is back at the title or the server list after it, it quits. A server that
+    /// turned the player away keeps its Disconnected screen until they leave it.
+    fn quit_after_server_profile(&self) {
+        use horizon_client::{multiplayer::Screen as Page, title::Mode};
+        static JOINED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !horizon_mod_package::server_profile::active() || self.options.split_guest {
+            return;
+        }
+        // Joined, or turned away (the join failing counts: the server's mods never play
+        // anywhere else, a world of this computer included).
+        let tried = self.title.as_ref().is_some_and(|t| {
+            matches!(t.mode, Mode::Error { .. } | Mode::Multiplayer(Page::Disconnected { .. }))
+        });
+        if self.remote.is_some() || tried {
+            JOINED.store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        let back = self
+            .title
+            .as_ref()
+            .is_some_and(|t| matches!(t.mode, Mode::Main | Mode::Multiplayer(Page::List { .. })));
+        if back && JOINED.load(std::sync::atomic::Ordering::Relaxed) {
+            self.request_client_quit();
+        }
+    }
+
     /// A run that a person's stray key, click or mouse move would spoil: a screenshot sequence, a
     /// `HORIZON_TICK_SCRIPT` scenario or a `record-replay`. While one runs, the keyboard, mouse
     /// and pad at this computer don't reach the game (`locks_out`, `poll_pads`), the window's
@@ -278,6 +305,7 @@ impl Game<'_> {
     /// winit's `about_to_wait`: what happens between frames (stop requests, the closing
     /// save, world entry, the control socket, pads), then the next frame.
     pub(super) fn idle(&mut self, event_loop: &dyn EventLoopCtl) {
+        self.quit_after_server_profile();
         // A splitscreen player's game has nothing to save: P1's shuts the process down.
         let client_quit = self.client_quit.get();
         if !self.options.split_guest

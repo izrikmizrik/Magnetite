@@ -126,6 +126,9 @@ pub enum Page {
     Profiles,
     /// The current profile: its name, removing it.
     EditProfile,
+    /// The profiles' Servers tab: a profile for each server whose mods the player took, which
+    /// joins that server at once.
+    ServerProfiles,
     /// A setting's values, the chosen one checked.
     Pick(Setting),
     /// The installed mods, each turned on or off.
@@ -276,6 +279,10 @@ pub enum Action {
     EditProfile(usize),
     /// A new profile, from the current one's settings.
     NewProfile,
+    /// Play the server's profile at this index: the game joins the server at once.
+    PlayServer(usize),
+    /// Forget the server's profile at this index (asked twice).
+    ForgetServer(usize),
     /// Type the current profile's name (the system keyboard).
     RenameProfile,
     /// Remove the current profile (asked twice).
@@ -504,6 +511,16 @@ pub struct ServersView {
 
 /// What the launcher shows: the boot loop fills it from the account, the profile and the game's
 /// settings files.
+/// A server's profile as the Servers tab lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerProfileRow {
+    pub address: String,
+    /// Its line: the number of mods, or that their files are gone.
+    pub detail: String,
+    /// Its mods' files are in the cache: it can play.
+    pub ready: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
     /// The account's name and kind (Microsoft, Ely.by, offline), already in the player's language.
@@ -542,6 +559,9 @@ pub struct View {
     pub renaming: bool,
     pub profile_removable: bool,
     pub confirm_remove_profile: bool,
+    /// The Servers tab's profiles, by address, and the one whose removal waits for a second tap.
+    pub server_profiles: Vec<ServerProfileRow>,
+    pub confirm_forget_server: Option<usize>,
     /// The app's version, whether game files are ready, and the files line ("Minecraft 26.3 · ready").
     pub version: String,
     pub files_ready: bool,
@@ -738,6 +758,13 @@ impl LauncherScreen {
             }
             (None, Page::Profiles) => {
                 self.draw_profiles(ui, &mut targets);
+                (
+                    Some(("horizon.launcher.profiles", top(Action::Back))),
+                    false,
+                )
+            }
+            (None, Page::ServerProfiles) => {
+                self.draw_server_profiles(ui, &mut targets);
                 (
                     Some(("horizon.launcher.profiles", top(Action::Back))),
                     false,
@@ -1715,7 +1742,7 @@ impl LauncherScreen {
         let current = match self.page {
             Page::Home => 0,
             Page::Mods | Page::BrowseMods | Page::Mod => 1,
-            Page::Profiles | Page::EditProfile => 2,
+            Page::Profiles | Page::EditProfile | Page::ServerProfiles => 2,
             Page::Servers | Page::Server => 4,
             Page::Settings
             | Page::Pick(_)
@@ -2024,9 +2051,141 @@ impl LauncherScreen {
         targets.push((Action::AddAccount, add));
     }
 
+    /// The profiles' tabs: the player's own profiles and the servers' ones. Returns the y below.
+    fn draw_profile_tabs(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>, y: f32) -> f32 {
+        let col = self.area.get();
+        let bar_bottom = self.bar_bottom();
+        let mut x = col.x;
+        for (key, page) in [
+            ("horizon.launcher.profiles.tab.own", Page::Profiles),
+            (
+                "horizon.launcher.profiles.tab.servers",
+                Page::ServerProfiles,
+            ),
+        ] {
+            let label = lang::get(key);
+            let w = ui.measure(Face::Medium, 13.5, &label) + 32.0;
+            let tab = Rect::new(x, y, w, 34.0);
+            let on = self.page == page;
+            let over = hovered_below(ui, tab, bar_bottom);
+            ui.rounded(
+                tab.x,
+                tab.y,
+                tab.w,
+                tab.h,
+                10.0,
+                if on {
+                    palette::ACTIVE
+                } else if over {
+                    palette::HOVER
+                } else {
+                    palette::SURFACE
+                },
+            );
+            ui.border(
+                tab.x,
+                tab.y,
+                tab.w,
+                tab.h,
+                10.0,
+                if on {
+                    palette::BORDER_STRONG
+                } else {
+                    palette::BORDER
+                },
+            );
+            ui.text(
+                Face::Medium,
+                13.5,
+                tab.x + 16.0,
+                tab.y + 7.0,
+                if on { palette::ACCENT } else { palette::TEXT },
+                &label,
+            );
+            targets.push((Action::Open(page), tab));
+            x += w + 8.0;
+        }
+        y + 34.0 + 16.0
+    }
+
+    /// The Servers tab: each server's profile, which plays it at once, and forgetting one.
+    fn draw_server_profiles(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
+        let col = self.area.get();
+        let mut y = self.content_top();
+        y = self.draw_profile_tabs(ui, targets, y);
+        let bar_bottom = self.bar_bottom();
+        if self.view.server_profiles.is_empty() {
+            self.note_lines(ui, &lang::get("horizon.launcher.profiles.servers.empty"), y);
+            return;
+        }
+        for (i, row) in self.view.server_profiles.iter().enumerate() {
+            let rect = Rect::new(col.x, y, col.w, ROW + 8.0);
+            let over = hovered_below(ui, rect, bar_bottom);
+            let forget = Rect::new(rect.x + rect.w - 46.0, rect.y + 8.0, 40.0, rect.h - 16.0);
+            row_card(
+                ui,
+                rect,
+                "launcher/play",
+                "",
+                None,
+                false,
+                over && row.ready,
+            );
+            let room = rect.w - 48.0 - 56.0;
+            let name = first_line(ui, Face::Medium, 14.5, &row.address, room);
+            ui.text(
+                Face::Medium,
+                14.5,
+                rect.x + 48.0,
+                rect.y + 9.0,
+                if row.ready {
+                    palette::TEXT
+                } else {
+                    palette::MUTED
+                },
+                &name,
+            );
+            let detail = first_line(ui, Face::Mono, 11.5, &row.detail, room);
+            ui.text(
+                Face::Mono,
+                11.5,
+                rect.x + 48.0,
+                rect.y + 33.0,
+                palette::MUTED,
+                &detail,
+            );
+            let asking = self.view.confirm_forget_server == Some(i);
+            if asking {
+                ui.rounded(forget.x, forget.y, forget.w, forget.h, 8.0, palette::HOVER);
+            }
+            ui.icon(
+                "launcher/delete",
+                forget.x + 11.0,
+                forget.y + (forget.h - 18.0) / 2.0,
+                18.0,
+                if asking {
+                    palette::ACCENT
+                } else {
+                    palette::MUTED
+                },
+            );
+            targets.push((Action::ForgetServer(i), forget));
+            if row.ready {
+                targets.push((Action::PlayServer(i), rect));
+            }
+            y += ROW + 8.0 + GAP;
+        }
+        self.note_lines(
+            ui,
+            &lang::get("horizon.launcher.profiles.servers.hint"),
+            y + 6.0,
+        );
+    }
+
     fn draw_profiles(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         let mut y = self.content_top();
+        y = self.draw_profile_tabs(ui, targets, y);
         let bar_bottom = self.bar_bottom();
         let wide = wide(ui);
 
@@ -4118,6 +4277,18 @@ mod tests {
             profile: "Основной".into(),
             profile_detail: "Minecraft 26.3".into(),
             profiles: vec!["Основной".into(), "Ванилла + Шейдеры".into()],
+            server_profiles: vec![
+                ServerProfileRow {
+                    address: "play.example.org".into(),
+                    detail: "Модов: 3".into(),
+                    ready: true,
+                },
+                ServerProfileRow {
+                    address: "192.168.1.20:25565".into(),
+                    detail: "Файлы модов удалены: зайдите на сервер из обычного профиля".into(),
+                    ready: false,
+                },
+            ],
             profile_current: 0,
             touch_layout: true,
             version: "0.1.0".into(),
@@ -4252,6 +4423,12 @@ mod tests {
             ("settings", Page::Settings, Vec::new(), Vec::new()),
             ("mods", Page::Mods, Vec::new(), Vec::new()),
             ("profiles", Page::Profiles, Vec::new(), Vec::new()),
+            (
+                "server_profiles",
+                Page::ServerProfiles,
+                Vec::new(),
+                Vec::new(),
+            ),
             ("servers", Page::Servers, Vec::new(), Vec::new()),
             ("server", Page::Server, Vec::new(), Vec::new()),
             ("accounts", Page::Accounts, Vec::new(), Vec::new()),

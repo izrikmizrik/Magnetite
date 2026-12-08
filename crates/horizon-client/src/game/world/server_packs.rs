@@ -322,7 +322,49 @@ impl Game<'_> {
             log::info!("Horizon: the server's pack {:?} from the content cache", file.name);
             self.server_packs.packs.push_content(file.pack_id(), file.path.clone());
         }
+        let mods: Vec<(String, String)> = files
+            .iter()
+            .filter(|f| f.kind == Kind::WasmMod)
+            .map(|f| (f.hash_hex(), f.name.clone()))
+            .collect();
+        let server = files.first().map(|f| (f.address.clone(), f.server.clone()));
         horizon_client::content_client::models::bake(files);
+        if let (false, Some((address, key))) = (mods.is_empty(), server) {
+            self.server_mods_arrived(&address, &key, &mods);
+        }
+    }
+    /// A server's WebAssembly mods are in: they play only in the launcher's profile of that
+    /// server (Profiles > Servers), which this keeps. An ordinary game leaves the server, saying
+    /// where to play it; the server's profile plays on unless the server's mods changed.
+    fn server_mods_arrived(&mut self, address: &str, key: &str, mods: &[(String, String)]) {
+        let playing: std::collections::BTreeSet<String> =
+            horizon_mod_package::server_profile::playing()
+                .iter()
+                .filter_map(|p| p.file_name()?.to_str().map(str::to_owned))
+                .collect();
+        let active = horizon_mod_package::server_profile::active();
+        if active && mods.iter().all(|(hash, _)| playing.contains(hash)) && playing.len() == mods.len() {
+            return;
+        }
+        let recorded = horizon_client::profiles::record_server(
+            &Self::game_dir(),
+            &horizon_client::logging::player_dir(),
+            address,
+            key,
+            mods,
+        );
+        if let Err(e) = &recorded {
+            log::warn!("Horizon: could not keep {address}'s profile: {e}");
+        }
+        let key = if active {
+            "horizon.server_mods.updated"
+        } else {
+            "horizon.server_mods.recorded"
+        };
+        let reason = Text::translate(key, &[Text::literal(address.to_owned())]);
+        if let Err(e) = self.leave_server(Some(reason)) {
+            log::warn!("Horizon: leaving {address}: {e}");
+        }
     }
     /// `handleResourcePackPush`.
     pub(super) fn handle_pack_push(&mut self, p: ResourcePackPush) {

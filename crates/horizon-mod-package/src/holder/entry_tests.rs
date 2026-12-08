@@ -30,6 +30,7 @@ fn fixture() -> (
         game_dir: path.clone(),
         home: path,
         dev_mods: vec![],
+        server_mods: vec![],
     };
     let (reference, file) = record::Reference::publish(&snapshot, &entry, &context).unwrap();
     (root, reference, file, context)
@@ -151,6 +152,7 @@ fn symlinked_ancestor_in_launch_roots_publishes_and_acquires() {
         game_dir: aliased_game.clone(),
         home: aliased_game.clone(),
         dev_mods: vec![],
+        server_mods: vec![],
     };
     let (reference, _file) =
         record::Reference::publish(&install_snapshot, &entry, &aliased_context).unwrap();
@@ -158,6 +160,7 @@ fn symlinked_ancestor_in_launch_roots_publishes_and_acquires() {
         game_dir: real_game,
         home: aliased_game,
         dev_mods: vec![],
+        server_mods: vec![],
     };
     assert!(reference.acquire(&mixed_context).is_ok());
 }

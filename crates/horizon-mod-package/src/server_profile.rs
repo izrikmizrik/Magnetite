@@ -5,6 +5,66 @@
 //! A mod reaches the game through one import per call, `horizon` `Owner::method#hash`; the
 //! method's name is what is checked.
 
+/// The server's mods this game plays, when it plays a server's profile (`--server-mod`): set
+/// once, at the start, before any mod list is read.
+static PLAYING: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+/// Their ids, read once from their packages.
+static IDS: std::sync::OnceLock<std::collections::BTreeSet<String>> = std::sync::OnceLock::new();
+
+/// This game plays a server's profile with `mods` (none: an ordinary game, nothing changes).
+/// From then on the player's own list of mods is left alone: none of their mods is on
+/// ([`crate::mod_list::ModList::load`]), the list is never written, and the wasm memory cap is
+/// [`MEMORY_MIB`].
+pub fn start(mods: &[std::path::PathBuf]) {
+    if !mods.is_empty() {
+        let _ = PLAYING.set(mods.to_vec());
+    }
+}
+
+/// The server's mods this game plays (`--server-mod`): empty in an ordinary game.
+pub fn playing() -> &'static [std::path::PathBuf] {
+    PLAYING.get().map_or(&[], Vec::as_slice)
+}
+
+/// Whether this game plays a server's profile.
+pub fn active() -> bool {
+    PLAYING.get().is_some()
+}
+
+/// The ids of the server's mods this game plays: empty in an ordinary game.
+pub fn mod_ids() -> &'static std::collections::BTreeSet<String> {
+    IDS.get_or_init(|| {
+        PLAYING
+            .get()
+            .into_iter()
+            .flatten()
+            .filter_map(|path| crate::Package::read(path).ok())
+            .map(|package| package.manifest.id)
+            .collect()
+    })
+}
+
+/// The payload channels a server's mod declared outside its own namespace, as
+/// `mod: channel`: empty when every one fits [`channel_allowed`]. `declared` is every
+/// declaration's owner and channel; other mods' are not checked.
+pub fn foreign_channels<'o, 'c>(
+    declared: impl IntoIterator<Item = (&'o str, &'c str)>,
+) -> Vec<String> {
+    foreign_channels_of(mod_ids(), declared)
+}
+
+/// [`foreign_channels`] for the server's mods `ids`.
+fn foreign_channels_of<'o, 'c>(
+    ids: &std::collections::BTreeSet<String>,
+    declared: impl IntoIterator<Item = (&'o str, &'c str)>,
+) -> Vec<String> {
+    declared
+        .into_iter()
+        .filter(|(owner, channel)| ids.contains(*owner) && !channel_allowed(owner, channel))
+        .map(|(owner, channel)| format!("{owner}: {channel}"))
+        .collect()
+}
+
 /// The calls a server's mod may not make: files (its folders are shared by every server that
 /// sends the same mod), the clipboard, screenshots, the microphone, the player's own settings
 /// files and profile lookups, which go to the network.
@@ -184,5 +244,16 @@ mod tests {
         assert!(!channel_allowed("wings", "wingsx:flap"));
         assert!(!channel_allowed("wings", "wings:"));
         assert!(!channel_allowed("wings", "wings"));
+        // Only the server's mods are held to it.
+        let ids = ["wings".to_owned()].into_iter().collect();
+        let declared = [
+            ("wings", "wings:flap"),
+            ("wings", "minimap:sync"),
+            ("minimap", "minimap:sync"),
+            ("minimap", "wings:flap"),
+        ];
+        assert_eq!(foreign_channels_of(&ids, declared), ["wings: minimap:sync"]);
+        // An ordinary game plays no server's mods: nothing is held to it.
+        assert!(!active() && foreign_channels(declared).is_empty());
     }
 }

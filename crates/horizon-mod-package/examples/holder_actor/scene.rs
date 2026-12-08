@@ -44,6 +44,7 @@ pub fn start(root: &Path, mode: &str) -> Started {
         game_dir: root.join("world"),
         home: root.join("world"),
         dev_mods: vec![],
+        server_mods: vec![],
     };
     let prepared = Prepared::new(
         root.join("data"),
