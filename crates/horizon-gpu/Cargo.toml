@@ -1,0 +1,15 @@
+[package]
+name = "horizon-gpu"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bit-exact world generation on a GPU (HIP, later CUDA and Vulkan), loaded at run time, with the CPU as reference and fallback"
+build = "build.rs"
+
+[dependencies]
+horizon-core = { path = "../horizon-core" }
+libloading = "0.8.9"
+
+[lints]
+workspace = true

@@ -2299,6 +2299,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-gpu"
+version = "0.1.0"
+dependencies = [
+ "horizon-core",
+ "libloading",
+]
+
+[[package]]
 name = "horizon-guest-stack"
 version = "0.1.0"
 dependencies = [

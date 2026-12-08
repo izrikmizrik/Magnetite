@@ -105,7 +105,8 @@
     "horizon-telemetry": "horizon",
     "horizon-telemetry-server": "horizon",
     "horizon-mod-vocab": "engine",
-    "horizon-engine-slots": "engine"
+    "horizon-engine-slots": "engine",
+    "horizon-gpu": "engine"
   },
   "portable": {
     "_doc": "docs/layers.md#engine: vanilla's rules and data with no desktop in them, which a port builds on. They depend only on each other, and never on a forbidden library.",
@@ -129,7 +130,8 @@
       "horizon-engine-slots",
       "horizon-threads",
       "horizon-guest-stack",
-      "horizon-java-properties"
+      "horizon-java-properties",
+      "horizon-gpu"
     ],
     "pending": {
       "_doc": "Engine crates that still take a non-portable crate, until the types they need move down. Entries only go away.",

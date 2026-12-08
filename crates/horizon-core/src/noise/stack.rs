@@ -46,9 +46,17 @@ pub trait Noise: std::fmt::Debug + Send + Sync {
     ) -> Result<(), DensityError> {
         self.add_to_volume(buffer, volume, xz_scale, y_scale, amplitude)
     }
+    /// This noise as a plain [`PerlinNoise`], for a caller that copies its
+    /// gradient table elsewhere (a GPU). `None` for every other kind.
+    fn as_perlin(&self) -> Option<&PerlinNoise> {
+        None
+    }
 }
 
 impl Noise for PerlinNoise {
+    fn as_perlin(&self) -> Option<&PerlinNoise> {
+        Some(self)
+    }
     fn range(&self) -> Result<[f32; 2], NanRange> {
         Ok(PerlinNoise::range(self))
     }
