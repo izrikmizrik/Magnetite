@@ -1746,7 +1746,7 @@ impl Boot {
         };
         let open = self.server_open.as_ref().and_then(|dir| {
             let s = snapshot.servers.iter().find(|s| &s.dir == dir)?;
-            let (detail, running, toggle, can_toggle) = words(s);
+            let (detail, _, toggle, can_toggle) = words(s);
             Some(OpenServer {
                 name: s.name.clone(),
                 detail,
@@ -2907,6 +2907,15 @@ impl Boot {
                 }
             }
             Action::Boot(boot_action) => self.boot_action(event_loop, boot_action),
+            // Answered by `server_click` above.
+            Action::CreateServer
+            | Action::ToggleServer(_)
+            | Action::OpenServer(_)
+            | Action::ToggleOpenServer
+            | Action::ServerPanel
+            | Action::ServerFolder
+            | Action::Player(..)
+            | Action::World(_) => {}
             Action::FlowBack => {
                 self.signing_in = false;
                 if let Some(current) = self.keyring.current {

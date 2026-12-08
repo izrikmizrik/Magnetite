@@ -2975,20 +2975,36 @@ impl LauncherScreen {
             return;
         }
         for (i, name) in server.players.iter().enumerate() {
-            let rect = Rect::new(col.x, y, col.w, 56.0);
+            let labels: Vec<(PlayerOp, String, f32)> = PlayerOp::ALL
+                .iter()
+                .map(|op| {
+                    let label = if *op == PlayerOp::Ban && server.confirm_ban == Some(i) {
+                        lang::get("horizon.launcher.server.ban_confirm")
+                    } else {
+                        lang::get(op.label_key())
+                    };
+                    let w = ui.measure(Face::Medium, 12.5, &label) + 24.0;
+                    (*op, label, w)
+                })
+                .collect();
+            let row: f32 = labels.iter().map(|(_, _, w)| w + 6.0).sum();
+            // Too narrow for the name and the buttons on one line: buttons go under the name.
+            let wrapped = row + 140.0 > col.w;
+            let rect = Rect::new(col.x, y, col.w, if wrapped { 96.0 } else { 56.0 });
             card(ui, rect, false);
-            let mut bx = rect.x + rect.w - 10.0;
+            let (mut bx, by) = if wrapped {
+                (rect.x + rect.w - 10.0, rect.y + 52.0)
+            } else {
+                (rect.x + rect.w - 10.0, rect.y + 12.0)
+            };
             let mut buttons = Vec::new();
-            for op in PlayerOp::ALL.iter().rev() {
-                let label = if *op == PlayerOp::Ban && server.confirm_ban == Some(i) {
-                    lang::get("horizon.launcher.server.ban_confirm")
-                } else {
-                    lang::get(op.label_key())
-                };
-                let w = ui.measure(Face::Medium, 12.5, &label) + 24.0;
+            for (op, label, w) in labels.into_iter().rev() {
                 bx -= w;
-                buttons.push((*op, label, Rect::new(bx, rect.y + 12.0, w, 32.0)));
+                buttons.push((op, label, Rect::new(bx, by, w, 32.0)));
                 bx -= 6.0;
+            }
+            if wrapped {
+                bx = rect.x + rect.w;
             }
             let room = bx - rect.x - 20.0;
             ui.text(Face::Medium, 14.5, rect.x + 16.0, rect.y + 17.0, palette::TEXT, &first_line(ui, Face::Medium, 14.5, name, room));
@@ -3005,7 +3021,7 @@ impl LauncherScreen {
                 }
                 targets.push((Action::Player(i, op), button));
             }
-            y += 56.0 + GAP;
+            y += rect.h + GAP;
         }
     }
 
@@ -3942,6 +3958,9 @@ mod tests {
             ] {
                 if kind != "phone" {
                     screen.set_insets([0.0; 4]);
+                } else if matches!(page, Page::Servers | Page::Server) {
+                    // Servers are a PC page: phones never list them.
+                    continue;
                 }
                 let density = LauncherScreen::density_for(size[0] as f32, size[1] as f32, scale);
                 crate::ui_theme::reset_atlas();
