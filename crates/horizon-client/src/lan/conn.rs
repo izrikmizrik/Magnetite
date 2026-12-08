@@ -1631,6 +1631,57 @@ fn login_and_configure(
         lost(shared, &format!("{name} ({})", uuid_string(uuid)), text);
         return Ok(None);
     }
+    // A Horizon client is offered the server's files (`horizon-content/`) and gets the pieces it
+    // lacks before it plays (docs/design/server-content-delivery.md); a vanilla one is told nothing.
+    if brand == "horizon"
+        && let Some(catalog) = shared.content()
+    {
+        use horizon_protocol::content_delivery::{CHANNEL, Clientbound, Serverbound};
+        let payload = |m: Clientbound| {
+            cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+                channel: CHANNEL.into(),
+                data: m.encode(),
+            })
+        };
+        send(c, payload(Clientbound::Offer(catalog.offer.clone())))?;
+        loop {
+            let (id, body) = c.recv().map_err(e)?;
+            let Some(packet) = receive_configuration(
+                c,
+                id,
+                &body,
+                &payload_transport,
+                &mut payload_negotiation,
+            )?
+            else {
+                continue;
+            };
+            let cfg::Serverbound::CustomPayload(p) = packet else {
+                continue;
+            };
+            if p.channel != CHANNEL {
+                continue;
+            }
+            let message = Serverbound::decode(&p.data).map_err(e)?;
+            let mut out = |m: Clientbound| send(c, payload(m)).map_err(std::io::Error::other);
+            match catalog
+                .answer(message, &mut out)
+                .map_err(|error| error.to_string())?
+            {
+                super::content::Exchange::Going => {}
+                super::content::Exchange::Ready => break,
+                super::content::Exchange::Declined(why) => {
+                    let text = format!("Declined the server's files: {why}");
+                    let reason = horizon_core::nbt::Tag::String(
+                        horizon_core::nbt::JavaString::from(text.as_str()),
+                    );
+                    let _ = send(c, cfg::Clientbound::Disconnect(cfg::Disconnect { reason }));
+                    lost(shared, &format!("{name} ({})", uuid_string(uuid)), &text);
+                    return Ok(None);
+                }
+            }
+        }
+    }
     // A Horizon client hears that this server runs its mods' quiet commands
     // (horizon_protocol::quiet); a vanilla one is told nothing.
     if brand == "horizon" {

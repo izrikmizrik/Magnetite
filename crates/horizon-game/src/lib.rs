@@ -16,7 +16,11 @@
 //! ```
 //!
 //! The platform's own parts register here, in [`main`], as they leave the engine (layer plan M6).
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+
+/// Magnetite for PC: the launcher, then the game (`src/bin/magnetite`, and native builds).
+#[cfg(feature = "desktop")]
+pub mod magnetite;
 
 /// Identifies an executable as the game for launcher imports, without an API version or build id.
 pub const GAME_IDENTITY: [u8; horizon_mod_package::game_identity::MARK.len()] =

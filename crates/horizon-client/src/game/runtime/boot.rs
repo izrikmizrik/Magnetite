@@ -305,6 +305,19 @@ fn sensitivity_percent(sensitivity: f32) -> u32 {
     (sensitivity * 200.0).round() as u32
 }
 
+/// What the native mods' folder held when last read (`Boot::read_native`).
+#[derive(Default)]
+struct NativeState {
+    /// Native mods installed, and how many of them are on.
+    installed: usize,
+    on: usize,
+    status: horizon_client::native_build::Status,
+    /// A mod that is on and the source route can't build: its name, and what.
+    blocked: Option<(String, String)>,
+    /// Whether `cargo` is here.
+    rust: bool,
+}
+
 /// What a mod is made of, as its row says.
 fn code_label(code: horizon_client::launcher_mods::Code) -> String {
     use horizon_client::launcher_mods::Code;
@@ -312,6 +325,7 @@ fn code_label(code: horizon_client::launcher_mods::Code) -> String {
         Code::Wasm => "horizon.launcher.mods.wasm",
         Code::Lua => "horizon.launcher.mods.lua",
         Code::Content => "horizon.launcher.mods.content",
+        Code::Native => "horizon.launcher.mods.native",
     })
 }
 
@@ -1006,6 +1020,12 @@ struct Boot {
     server_open: Option<std::path::PathBuf>,
     confirm_create_server: bool,
     confirm_ban: Option<usize>,
+    /// Native mods on a PC (`native_build`): the build running, how the last one ended, whether
+    /// the first build's warning waits for a second tap, and what the mods' folder held when read.
+    native_build: Option<horizon_client::native_build::Builder>,
+    native_ended: Option<horizon_client::native_build::Phase>,
+    native_confirm: bool,
+    native: NativeState,
     /// The game's languages (`lang::available` over the prepared files), once they are there.
     languages: RefCell<Option<Vec<horizon_client::lang::LanguageInfo>>>,
     clipboard: SystemClipboard,
@@ -1121,6 +1141,10 @@ impl Boot {
             server_open: None,
             confirm_create_server: false,
             confirm_ban: None,
+            native_build: None,
+            native_ended: None,
+            native_confirm: false,
+            native: NativeState::default(),
             clipboard: SystemClipboard::default(),
             awake: false,
             keyboard_for: None,
@@ -1670,7 +1694,7 @@ impl Boot {
                 .map(|m| launcher_screen::ModLine {
                     name: m.name.clone(),
                     detail: format!("{} · {}", m.version, code_label(m.code)),
-                    enabled: self.settings.mods.enabled.contains(&m.id),
+                    enabled: self.mod_on(m),
                 })
                 .collect(),
             browse: self
@@ -1695,6 +1719,7 @@ impl Boot {
                 .collect(),
             browse_note: self.platform.note.clone(),
             servers: self.servers_view(),
+            native: self.native_view(),
         }
     }
 
@@ -2010,7 +2035,7 @@ impl Boot {
         let mut detail = vec![row.version.clone(), code_label(row.code)];
         detail.extend((!row.authors.is_empty()).then(|| row.authors.join(", ")));
         detail.extend((!row.license.is_empty()).then(|| row.license.clone()));
-        let enabled = self.settings.mods.enabled.contains(&row.id);
+        let enabled = self.mod_on(row);
         ModPage {
             name: row.name.clone(),
             detail: detail.join(" · "),
@@ -2308,7 +2333,7 @@ impl Boot {
     /// Install the mod at `path`, a file the player picked or dropped, and turn it on.
     fn import_mod(&mut self, path: &Path) {
         use horizon_client::mod_registry::ImportError;
-        match mod_registry::import(&self.game_dir, path) {
+        match mod_registry::import(&self.game_dir, path, !self.on_phone) {
             Ok(done) => {
                 log::info!("Magnetite: installed {} {}", done.id, done.version);
                 self.settings.mods.enabled.insert(done.id);
@@ -2366,19 +2391,185 @@ impl Boot {
         }
     }
 
+    /// Whether the installed mod `row` is on: a native mod unless turned off, any other once
+    /// turned on.
+    fn mod_on(&self, row: &horizon_client::launcher_mods::ModRow) -> bool {
+        if row.code == horizon_client::launcher_mods::Code::Native {
+            !self.settings.mods.disabled.contains(&row.id)
+        } else {
+            self.settings.mods.enabled.contains(&row.id)
+        }
+    }
+
     /// Turn the installed mod `id` on or off.
     fn toggle_mod(&mut self, id: String) {
-        let enabled = &mut self.settings.mods.enabled;
-        if !enabled.remove(&id) {
-            enabled.insert(id);
+        let native = self
+            .mod_rows
+            .iter()
+            .any(|m| m.id == id && m.code == horizon_client::launcher_mods::Code::Native);
+        // A native mod is on until turned off (`disabled`), and a build holds what is on.
+        let set = if native {
+            &mut self.settings.mods.disabled
+        } else {
+            &mut self.settings.mods.enabled
+        };
+        if !set.remove(&id) {
+            set.insert(id);
         }
         let options = self.options_path();
         self.settings.save(&options);
     }
 
+    /// The native mods' folder read again: what Play does about them, and whether Rust is here.
+    fn read_native(&mut self) {
+        use horizon_client::native_build;
+        if self.on_phone {
+            return;
+        }
+        let installed = native_build::installed(&self.game_dir);
+        let blocked = installed
+            .iter()
+            .filter(|m| m.on)
+            .find_map(|m| Some((m.name.clone(), m.unsupported.clone()?)));
+        self.native = NativeState {
+            installed: installed.len(),
+            on: installed.iter().filter(|m| m.on).count(),
+            status: native_build::status(&self.game_dir),
+            blocked,
+            rust: native_build::cargo().is_some(),
+        };
+    }
+
+    /// The build button: a second tap starts the first build, a tap during one stops it.
+    fn native_click(&mut self) {
+        if let Some(builder) = &self.native_build {
+            builder.cancel();
+            return;
+        }
+        if !self.native_confirm && self.native_ended.is_none() {
+            self.native_confirm = true;
+            return;
+        }
+        self.native_confirm = false;
+        self.native_ended = None;
+        self.native_build = Some(horizon_client::native_build::Builder::start(
+            self.game_dir.clone(),
+        ));
+    }
+
+    /// The build's end: kept for the card, and the folder read again.
+    fn poll_native(&mut self) {
+        let Some(builder) = &self.native_build else {
+            return;
+        };
+        if !builder.ended() {
+            return;
+        }
+        let phase = builder.phase();
+        self.native_build = None;
+        if phase == horizon_client::native_build::Phase::Done {
+            self.say(lang::get("horizon.launcher.native.built"));
+        }
+        self.native_ended = Some(phase);
+        self.read_native();
+    }
+
+    /// The Mods page's build card, on a PC with native mods installed.
+    fn native_view(&self) -> Option<launcher_screen::NativeView> {
+        use horizon_client::native_build::{Failure, Phase, Status};
+        if self.on_phone || self.native.installed == 0 {
+            return None;
+        }
+        let mut view = launcher_screen::NativeView::default();
+        if let Some(builder) = &self.native_build {
+            let (line, progress) = match builder.phase() {
+                Phase::Source { done, total } => (
+                    lang::tr(
+                        "horizon.launcher.native.source",
+                        &[
+                            &horizon_client::native_build::megabytes(done),
+                            &total
+                                .map(horizon_client::native_build::megabytes)
+                                .unwrap_or_else(|| "?".into()),
+                        ],
+                    ),
+                    total.map(|t| done as f32 / t.max(1) as f32),
+                ),
+                Phase::Compiling { done, total } => (
+                    lang::tr(
+                        "horizon.launcher.native.compiling",
+                        &[&done.to_string(), &total.to_string()],
+                    ),
+                    Some(done as f32 / total.max(1) as f32),
+                ),
+                Phase::Installing => (lang::get("horizon.launcher.native.installing"), Some(1.0)),
+                _ => (lang::get("horizon.launcher.native.checking"), None),
+            };
+            view.line = line;
+            view.progress = progress;
+            view.note = Some(lang::get("horizon.launcher.native.time"));
+            view.button = Some(lang::get("horizon.launcher.native.stop"));
+            return Some(view);
+        }
+        let build = lang::get("horizon.launcher.native.build");
+        match (&self.native.status, &self.native.blocked) {
+            (Status::None, _) => view.line = lang::get("horizon.launcher.native.all_off"),
+            (Status::Ready(_), _) => {
+                view.line = lang::tr("horizon.launcher.native.ready", &[&self.native.on.to_string()])
+            }
+            (Status::Stale, Some((name, what))) => {
+                view.line = lang::tr("horizon.launcher.native.unsupported", &[name]);
+                view.note = Some(lang::tr("horizon.launcher.native.unsupported_why", &[what]));
+            }
+            (Status::Stale, None) if !self.native.rust => {
+                view.line = lang::get("horizon.launcher.native.no_rust");
+                view.note = Some(lang::get("horizon.launcher.native.no_rust_note"));
+                view.get_rust = true;
+            }
+            (Status::Stale, None) => {
+                view.line = lang::tr("horizon.launcher.native.stale", &[&self.native.on.to_string()]);
+                view.note = Some(lang::get(if self.native_confirm {
+                    "horizon.launcher.native.trust"
+                } else {
+                    "horizon.launcher.native.time"
+                }));
+                view.button = Some(if self.native_confirm {
+                    lang::get("horizon.launcher.native.build_confirm")
+                } else {
+                    build.clone()
+                });
+                view.confirm = self.native_confirm;
+            }
+        }
+        match &self.native_ended {
+            Some(Phase::Failed { why, log }) if self.native.status == Status::Stale => {
+                view.line = lang::get("horizon.launcher.native.failed");
+                view.note = Some(match why {
+                    Failure::NoRust => lang::get("horizon.launcher.native.no_rust_note"),
+                    Failure::NoMods => lang::get("horizon.launcher.native.all_off"),
+                    Failure::Unsupported(name, what) => {
+                        lang::tr("horizon.launcher.native.unsupported_mod", &[name, what])
+                    }
+                    Failure::Source(e) => lang::tr("horizon.launcher.native.source_failed", &[e]),
+                    Failure::Compile => lang::get("horizon.launcher.native.compile_failed"),
+                    Failure::Files(e) => lang::tr("horizon.launcher.native.files_failed", &[e]),
+                });
+                view.log = log.iter().rev().take(8).rev().cloned().collect();
+                view.button = self.native.rust.then(|| lang::get("horizon.launcher.native.again"));
+                view.get_rust = matches!(why, Failure::NoRust);
+            }
+            Some(Phase::Cancelled) if self.native.status == Status::Stale => {
+                view.line = lang::get("horizon.launcher.native.cancelled");
+            }
+            _ => {}
+        }
+        Some(view)
+    }
+
     /// The Mods page opens: the installed mods read again.
     fn read_mods(&mut self) {
         self.mod_rows = horizon_client::launcher_mods::installed(&self.game_dir);
+        self.read_native();
     }
 
     /// The platform's page opens: its index read on a thread (the kept copy offline).
@@ -2390,11 +2581,12 @@ impl Boot {
             self.platform.note = Some(lang::get("horizon.launcher.browse.loading"));
         }
         let home = self.game_dir.clone();
+        let pc = !self.on_phone;
         let (send, receive) = channel();
         self.platform.job = Some(receive);
         spawn_mods_job("mod-platform-index", move || {
             let read = mod_registry::load_index(&home, &mod_registry::location()).map(|index| {
-                let listings = mod_registry::listings_any(&index, &home);
+                let listings = mod_registry::listings_for(&index, &home, pc);
                 (Arc::new(index), listings)
             });
             let _ = send.send(PlatformJob::Index(read));
@@ -2413,11 +2605,18 @@ impl Boot {
         let id = listing.id.clone();
         self.platform.installing = Some(id.clone());
         let home = self.game_dir.clone();
+        let pc = !self.on_phone;
         let (send, receive) = channel();
         self.platform.job = Some(receive);
         spawn_mods_job("mod-platform-install", move || {
-            let done = mod_registry::install_any(&index, &home, &id, &mod_registry::download);
-            let listings = mod_registry::listings_any(&index, &home);
+            // A PC also installs native mods, which its launcher builds into the game.
+            let install = if pc {
+                mod_registry::install_pc
+            } else {
+                mod_registry::install_any
+            };
+            let done = install(&index, &home, &id, &mod_registry::download);
+            let listings = mod_registry::listings_for(&index, &home, pc);
             let _ = send.send(PlatformJob::Installed(done, listings));
         });
     }
@@ -2754,6 +2953,19 @@ impl Boot {
                 if matches!(self.ctrl.phase, Phase::Choose) {
                     // No account yet: Play asks for one first.
                     self.add_account();
+                } else if !self.on_phone
+                    && {
+                        self.read_native();
+                        true
+                    }
+                    && (self.native_build.is_some()
+                        || self.native.status == horizon_client::native_build::Status::Stale)
+                {
+                    // Native mods are on that no build holds: build first, on the Mods page.
+                    note(self, "horizon.launcher.native.play_first");
+                    if let Some(launcher) = self.launcher.as_mut() {
+                        launcher.set_page(launcher_screen::Page::Mods);
+                    }
                 } else if self.ctrl.files_ready && !self.ctrl.installing {
                     self.played = true;
                     self.sync_orientation();
@@ -2775,13 +2987,17 @@ impl Boot {
             Action::ToggleMod(i) => {
                 if let Some(id) = self.mod_rows.get(i).map(|m| m.id.clone()) {
                     self.toggle_mod(id);
+                    self.read_native();
                 }
             }
             Action::ToggleOpenMod => {
                 if let Some(id) = self.open_mod.as_ref().map(|open| open.id.clone()) {
                     self.toggle_mod(id);
+                    self.read_native();
                 }
             }
+            Action::NativeBuild => self.native_click(),
+            Action::GetRust => (self.open_link)("https://rustup.rs"),
             Action::OpenMod(i) => self.open_mod(i),
             Action::ModStep(i, forward) => {
                 if let Some(open) = &mut self.open_mod
@@ -2810,6 +3026,7 @@ impl Boot {
                         Ok(()) => {
                             self.open_mod = None;
                             self.settings.mods.enabled.remove(&id);
+                            self.settings.mods.disabled.remove(&id);
                             self.settings.save(&self.options_path());
                             self.read_mods();
                             page(self, Page::Mods);
@@ -3533,6 +3750,7 @@ impl ApplicationHandler for Boot {
         self.sync_system_keyboard(event_loop);
         self.poll_platform();
         self.poll_servers();
+        self.poll_native();
         self.poll_pages();
         while let Ok((attempt, event)) = self.rx.try_recv() {
             let jobs = self.ctrl.apply(attempt, event);
@@ -3570,7 +3788,11 @@ impl ApplicationHandler for Boot {
             });
             return;
         }
-        if self.ctrl.version != self.drawn || self.ctrl.installing || self.frame_missed {
+        if self.ctrl.version != self.drawn
+            || self.ctrl.installing
+            || self.frame_missed
+            || self.native_build.is_some()
+        {
             self.drawn = self.ctrl.version;
             self.frame_missed = false;
             if let Some(window) = &self.window {

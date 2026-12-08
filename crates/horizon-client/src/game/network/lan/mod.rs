@@ -1302,6 +1302,12 @@ impl Game<'_> {
         let far = (net.lod_distance > 0)
             .then(|| horizon_client::lod_net::Service::new(net.lod_distance, biome_names.clone()));
         let lan = Lan::start_with(sync.clone(), net)?;
+        // The files the server sends Horizon clients: `horizon-content/` in its folder.
+        lan.shared.set_content(horizon_client::lan::content::Catalog::scan(
+            &std::env::current_dir()
+                .unwrap_or_default()
+                .join(horizon_client::lan::content::FOLDER),
+        ));
         let mut hub = Hub::new(lan, sync, encoder, config, self.loop_context.clone());
         self.bind_guest_residency(&mut hub);
         self.passages.record_on(&mut hub);

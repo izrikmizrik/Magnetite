@@ -357,7 +357,7 @@ fn a_picked_file_is_installed_replaced_and_removed() {
     let home = scratch("import");
     let picked = home.join("My mod (1).hmod");
     fs::write(&picked, ruby_wasm()).unwrap();
-    let done = import(&home, &picked).unwrap();
+    let done = import(&home, &picked, false).unwrap();
     assert_eq!((done.id.as_str(), done.version.as_str()), ("ruby", "1.0"));
     assert!(done.missing.is_empty());
     let target = home.join("horizon-mods/ruby.hmod");
@@ -366,7 +366,7 @@ fn a_picked_file_is_installed_replaced_and_removed() {
     assert!(picked.exists());
     fs::write(home.join("horizon-mods/old-ruby.hmod"), ruby("0.9")).unwrap();
     fs::write(&picked, ruby("2.0")).unwrap();
-    assert_eq!(import(&home, &picked).unwrap().version, "2.0");
+    assert_eq!(import(&home, &picked, false).unwrap().version, "2.0");
     assert!(!home.join("horizon-mods/old-ruby.hmod").exists());
     assert_eq!(fs::read(&target).unwrap(), ruby("2.0"));
     // The platform's record of it goes with the player's own file.
@@ -378,7 +378,7 @@ fn a_picked_file_is_installed_replaced_and_removed() {
         .to_string(),
     )
     .unwrap();
-    import(&home, &picked).unwrap();
+    import(&home, &picked, false).unwrap();
     let kept = Installed::load(&home).unwrap();
     assert!(kept.position("ruby").is_none());
     assert_eq!(kept.entries.len(), 1);
@@ -393,7 +393,7 @@ fn a_picked_file_that_is_no_mod_here_changes_nothing() {
     let picked = home.join("notes.hmod");
     fs::write(&picked, "not a zip").unwrap();
     assert!(matches!(
-        import(&home, &picked),
+        import(&home, &picked, false),
         Err(ImportError::NotAMod(_))
     ));
     assert!(!home.join("horizon-mods/ruby.hmod").exists());
@@ -406,7 +406,10 @@ fn a_picked_file_that_is_no_mod_here_changes_nothing() {
     )
     .unwrap();
     fs::write(&picked, ruby("2.0")).unwrap();
-    assert!(matches!(import(&home, &picked), Err(ImportError::Files(_))));
+    assert!(matches!(
+        import(&home, &picked, false),
+        Err(ImportError::Files(_))
+    ));
     assert!(folder.exists() && !home.join("horizon-mods/ruby.hmod").exists());
     fs::remove_dir_all(home).unwrap();
 }

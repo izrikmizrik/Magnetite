@@ -130,6 +130,29 @@ pub fn listings_any(index: &Index, home: &Path) -> Vec<Listing> {
     listings_with(index, home, installable_any)
 }
 
+/// [`installable_any`] on a PC, which also builds native mods into the game
+/// (`native_build`): a native mod's newest version for this Minecraft version too.
+pub fn installable_pc<'a>(index: &Index, p: &'a Project) -> Option<&'a Version> {
+    if !matches!(p.kind, Kind::Mod | Kind::NativeMod) {
+        return None;
+    }
+    index.installable(p, GAME)
+}
+
+/// The platform's mods a launcher installs: [`listings_pc`] on a PC, else [`listings_any`].
+pub fn listings_for(index: &Index, home: &Path, pc: bool) -> Vec<Listing> {
+    if pc {
+        listings_pc(index, home)
+    } else {
+        listings_any(index, home)
+    }
+}
+
+/// [`listings`] of every mod the PC launcher installs ([`installable_pc`]).
+pub fn listings_pc(index: &Index, home: &Path) -> Vec<Listing> {
+    listings_with(index, home, installable_pc)
+}
+
 fn listings_with(
     index: &Index,
     home: &Path,
@@ -184,7 +207,7 @@ pub fn install(
     id: &str,
     get: &dyn Fn(&str, u64) -> Result<Vec<u8>, String>,
 ) -> Result<Done, String> {
-    install_with(index, home, id, get, installable, false)
+    install_with(index, home, id, get, installable, Code::Content)
 }
 
 /// [`install`] of any mod the launcher installs ([`installable_any`]): WebAssembly ones too.
@@ -194,13 +217,37 @@ pub fn install_any(
     id: &str,
     get: &dyn Fn(&str, u64) -> Result<Vec<u8>, String>,
 ) -> Result<Done, String> {
-    install_with(index, home, id, get, installable_any, true)
+    install_with(index, home, id, get, installable_any, Code::Wasm)
 }
 
-/// Why a package with code is refused where it can't be installed: native code always, WebAssembly
-/// in the game's own content browser (`wasm` false).
-fn refuse_code(package: &horizon_mod_package::Package, wasm: bool) -> Result<(), String> {
-    if package.is_native() || (package.manifest.wasm.is_some() && !wasm) {
+/// [`install_any`] on a PC: native mods too, into `horizon-native-mods/`, for the launcher to
+/// build into the game (`native_build`).
+pub fn install_pc(
+    index: &Index,
+    home: &Path,
+    id: &str,
+    get: &dyn Fn(&str, u64) -> Result<Vec<u8>, String>,
+) -> Result<Done, String> {
+    install_with(index, home, id, get, installable_pc, Code::Native)
+}
+
+/// The most code an installer puts in the game folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Code {
+    /// Content only: the game's own content browser.
+    Content,
+    /// WebAssembly and Lua too: the phone launcher.
+    Wasm,
+    /// Native too: the PC launcher, which builds it into the game.
+    Native,
+}
+
+/// Why a package with code is refused where it can't be installed: native code but on a PC,
+/// WebAssembly in the game's own content browser.
+fn refuse_code(package: &horizon_mod_package::Package, code: Code) -> Result<(), String> {
+    if (package.is_native() && code < Code::Native)
+        || (package.manifest.wasm.is_some() && code < Code::Wasm)
+    {
         return Err("code mods are installed and updated in the launcher".into());
     }
     Ok(())
@@ -212,14 +259,20 @@ fn install_with(
     id: &str,
     get: &dyn Fn(&str, u64) -> Result<Vec<u8>, String>,
     installable: for<'a> fn(&Index, &'a Project) -> Option<&'a Version>,
-    wasm: bool,
+    code: Code,
 ) -> Result<Done, String> {
     let p = index
         .project(id)
         .ok_or_else(|| format!("{id} isn't on Magnetite's mod platform"))?;
     let v = installable(index, p)
         .ok_or_else(|| format!("{} has no version this game can install", p.name))?;
-    let relative = format!("{}/{id}.hmod", crate::mod_list::DIR);
+    let native = p.kind == Kind::NativeMod;
+    let folder = if native {
+        crate::mod_list::NATIVE_DIR
+    } else {
+        crate::mod_list::DIR
+    };
+    let relative = format!("{folder}/{id}.hmod");
     let target = home.join(&relative);
     // Share the entire read/modify/write transaction with the launcher's installers.
     let _lock = horizon_mod_package::install_lock::lock_home(home)
@@ -229,15 +282,16 @@ fn install_with(
     let old_file = ours.and_then(|i| list.entries[i]["file"].as_str().map(str::to_owned));
     // A missing file does not relinquish the launcher's native pin or change its kind.
     if (ours.is_some() && old_file.as_deref() != Some(relative.as_str()))
-        || home
-            .join(crate::mod_list::NATIVE_DIR)
-            .join(format!("{id}.hmod"))
-            .exists()
+        || (!native
+            && home
+                .join(crate::mod_list::NATIVE_DIR)
+                .join(format!("{id}.hmod"))
+                .exists())
     {
         return Err("code mods are installed and updated in the launcher".into());
     }
     if target.exists() && old_file.as_deref() == Some(relative.as_str()) {
-        refuse_code(&horizon_mod_package::Package::read(&target)?, wasm)?;
+        refuse_code(&horizon_mod_package::Package::read(&target)?, code)?;
     }
     if let Some(i) = ours
         && list.entries[i]["version"].as_str() == Some(v.version.as_str())
@@ -251,10 +305,9 @@ fn install_with(
     }
     // Never over a mod the player put there themselves.
     let theirs = target.exists() && old_file.as_deref() != Some(relative.as_str());
-    if theirs || home.join(crate::mod_list::DIR).join(id).is_dir() {
+    if theirs || home.join(folder).join(id).is_dir() {
         return Err(format!(
-            "a mod with the id {id} is already in {}: move it away first",
-            crate::mod_list::DIR
+            "a mod with the id {id} is already in {folder}: move it away first"
         ));
     }
     if let Some(other) = list.taken_by(&relative, id) {
@@ -268,7 +321,13 @@ fn install_with(
     let checked = || -> Result<_, String> {
         let trust = index::check_file(index, p, v, &download)?;
         let package = horizon_mod_package::Package::read(&download)?;
-        refuse_code(&package, wasm)?;
+        refuse_code(&package, code)?;
+        if package.is_native() != native {
+            return Err(format!(
+                "{}'s file isn't the kind of mod its page says",
+                p.name
+            ));
+        }
         Ok(trust)
     };
     let trust = checked().inspect_err(|_| {
@@ -284,7 +343,7 @@ fn install_with(
         "project": p.id,
         "slug": p.id,
         "title": p.name,
-        "kind": "mod",
+        "kind": if native { "native-mod" } else { "mod" },
         "version": v.version,
         "number": v.version,
         "file": relative,
@@ -333,7 +392,10 @@ pub struct Imported {
 /// then copied to `horizon-mods/<id>.hmod` over any version of the mod already there (a file with
 /// the same id under another name goes, so the game doesn't find the mod twice). A mod the platform
 /// installed becomes the player's own: its record goes. Turning it on is the caller's.
-pub fn import(home: &Path, from: &Path) -> Result<Imported, ImportError> {
+///
+/// With `native` (a PC), a native mod goes to `horizon-native-mods/<id>.hmod` instead, for the
+/// launcher to build into the game (`native_build`); without it, it is refused.
+pub fn import(home: &Path, from: &Path, native: bool) -> Result<Imported, ImportError> {
     let files = ImportError::Files;
     let size = fs::metadata(from)
         .map_err(|e| files(format!("{}: {e}", from.display())))?
@@ -342,14 +404,18 @@ pub fn import(home: &Path, from: &Path) -> Result<Imported, ImportError> {
         return Err(ImportError::TooBig);
     }
     let package = horizon_mod_package::Package::read(from).map_err(ImportError::NotAMod)?;
-    if package.is_native() {
+    if package.is_native() && !native {
         return Err(ImportError::Native);
     }
     if package.manifest.wasm.is_some() && package.wasm(from).is_err() {
         return Err(ImportError::Source);
     }
+    let dir = home.join(if package.is_native() {
+        crate::mod_list::NATIVE_DIR
+    } else {
+        crate::mod_list::DIR
+    });
     let manifest = package.manifest;
-    let dir = home.join(crate::mod_list::DIR);
     fs::create_dir_all(&dir).map_err(|e| files(format!("{}: {e}", dir.display())))?;
     let _lock = horizon_mod_package::install_lock::lock_home(home)
         .map_err(|e| files(format!("cannot lock {}: {e}", home.display())))?;
@@ -403,10 +469,12 @@ pub fn remove(home: &Path, id: &str) -> Result<(), String> {
     forget(home, id)
 }
 
-/// The packages in `horizon-mods/` whose manifest says `id`: files, or a folder being worked on.
+/// The packages in `horizon-mods/` and `horizon-native-mods/` whose manifest says `id`: files, or
+/// a folder being worked on.
 fn packages_of(home: &Path, id: &str) -> Vec<PathBuf> {
-    fs::read_dir(home.join(crate::mod_list::DIR))
+    [crate::mod_list::DIR, crate::mod_list::NATIVE_DIR]
         .into_iter()
+        .flat_map(|dir| fs::read_dir(home.join(dir)))
         .flatten()
         .flatten()
         .map(|entry| entry.path())
