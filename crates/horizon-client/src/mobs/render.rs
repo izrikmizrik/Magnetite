@@ -1505,6 +1505,20 @@ pub fn render_with_hidden(
     out: &mut Vec<Vertex>,
 ) {
     let paint = Some(body_color(m, alpha));
+    // A model the server put on the mob (`horizon:model_entity`), maybe in place of its own.
+    if !m.is_invisible()
+        && super::server_model::draw(
+            m,
+            base_transform(m, alpha, camera),
+            atlas,
+            light,
+            body_color(m, alpha),
+            body_overlay(m, alpha),
+            out,
+        )
+    {
+        return;
+    }
     // The invisibility effect hides the model (a drinking wandering trader);
     // an illusioner shows its four mirror images instead.
     if m.is_invisible() {

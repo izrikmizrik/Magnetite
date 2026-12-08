@@ -48,6 +48,13 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_client::lan::recipes::CONTENT_CHANNEL => {
                 self.remote_recipe_content(&p.data);
             }
+            // A server's 3D model on an entity (`horizon:model_entity`).
+            C::CustomPayload(p) if p.channel == horizon_protocol::model_entity::CHANNEL => {
+                match horizon_protocol::model_entity::Message::decode(&p.data) {
+                    Ok(message) => horizon_client::content_client::models::apply(message),
+                    Err(e) => log::warn!("Horizon: a server's model message: {e}"),
+                }
+            }
             // The passages of the chunks the server shows the window.
             C::CustomPayload(p) if p.channel == horizon_protocol::passage_sync::CHANNEL => {
                 self.remote_passage_sync(&p.data);
@@ -405,6 +412,7 @@ impl Game<'_> {
             C::RemoveEntities(p) => {
                 for &id in &p.ids {
                     self.forget_remote_entity_construction(id);
+                    horizon_client::content_client::models::forget(id as u32);
                     if let Some(r) = self.remote.as_mut() {
                         if let Some(uuid) = r.level_players.remove(&id) {
                             r.attachments.remove(&Holder::Player(uuid));

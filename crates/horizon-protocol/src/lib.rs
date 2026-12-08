@@ -19,6 +19,7 @@ pub mod ids;
 pub mod item;
 pub mod menu_extra;
 pub mod mod_list;
+pub mod model_entity;
 pub mod packets;
 pub mod passage_sync;
 pub mod payload_negotiation;

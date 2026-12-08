@@ -65,6 +65,7 @@ pub mod model_layers;
 pub mod monster_brain;
 pub mod nautilus;
 pub mod neutral_anger;
+mod server_model;
 pub use mob_slot::MobSlot;
 mod push;
 mod type_attributes;

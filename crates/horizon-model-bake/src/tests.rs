@@ -258,3 +258,39 @@ fn a_baked_model_reads_back_and_another_baker_s_does_not() {
         baked_name("ab", &Limits::PHONE)
     );
 }
+
+#[test]
+fn a_posed_model_moves_with_its_animation() {
+    let mut g = Glb::default();
+    let pos = g.floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], "VEC3");
+    let times = g.floats(&[0.0, 2.0], "SCALAR");
+    let moves = g.floats(&[0.0, 0.0, 0.0, 4.0, 0.0, 0.0], "VEC3");
+    let glb = g.finish(json!({
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "box", "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": pos}}]}],
+        "animations": [{
+            "name": "slide",
+            "samplers": [{"input": times, "output": moves}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+        }],
+    }));
+    let model = bake(&glb, &Limits::PC).unwrap();
+    let slide = model.animation("slide");
+    assert!(slide.is_some());
+    let corners = |seconds: f32| {
+        let skin = model.skin(&model.pose(slide, seconds));
+        let mut out = Vec::new();
+        model.posed(&skin, |_, t| out.push(t));
+        out
+    };
+    // Half way, two along x; the animation loops after its two seconds.
+    assert_eq!(corners(1.0)[0][1].position, Vec3::new(3.0, 0.0, 0.0));
+    assert_eq!(corners(3.0)[0][1].position, Vec3::new(3.0, 0.0, 0.0));
+    assert_eq!(corners(1.0)[0][0].normal, Vec3::Z);
+    // At rest without one.
+    let rest = model.skin(&model.pose(None, 1.0));
+    let mut first = None;
+    model.posed(&rest, |_, t| first = first.or(Some(t[1].position)));
+    assert_eq!(first, Some(Vec3::X));
+}

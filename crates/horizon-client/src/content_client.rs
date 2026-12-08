@@ -45,11 +45,8 @@ impl Received {
     /// folder, or baked from the file and kept there. Takes as long as baking: off the game's
     /// thread.
     pub fn baked_model(&self) -> Result<horizon_model_bake::Model, String> {
-        let limits = if cfg!(any(target_os = "android", target_os = "ios")) {
-            horizon_model_bake::Limits::PHONE
-        } else {
-            horizon_model_bake::Limits::PC
-        };
+        // Models draw with the entity atlas for now: its textures stay small on every device.
+        let limits = horizon_model_bake::Limits::ATLAS;
         let dir = self.cache.join("baked");
         let baked = dir.join(horizon_model_bake::baked_name(
             &horizon_server_content::hex(&self.hash),
@@ -232,35 +229,151 @@ impl Receiver {
     }
 }
 
-/// The models of the server this client is on, baked, by the name the server gave each.
+/// The models of the server this client is on, baked, by the name the server gave each, and
+/// the pack that puts their textures in the entity atlas (`horizon_server:entity/...`).
 pub mod models {
     use horizon_model_bake::Model;
     use std::{
         collections::HashMap,
+        io::Write,
+        path::{Path, PathBuf},
         sync::{
             Arc, Mutex,
             atomic::{AtomicU64, Ordering},
         },
     };
 
-    static MODELS: Mutex<Option<HashMap<String, Arc<Model>>>> = Mutex::new(None);
+    /// The most texels of all a server's model textures the atlas packs: a quarter of the
+    /// entity atlas's budget for packs' own models. Past it a texture is left out and its
+    /// material draws in its colour.
+    pub const TEXELS: u64 = 4096 * 512;
+    /// The namespace the textures have in the atlas.
+    pub const NAMESPACE: &str = "horizon_server";
+
+    /// A server's model ready to draw.
+    pub struct ServerModel {
+        pub model: Model,
+        /// Each of [`Model::textures`]' atlas sprite, unless the budget left it out.
+        pub sprites: Vec<Option<String>>,
+    }
+
+    /// A model the server put on an entity (`horizon:model_entity`).
+    #[derive(Clone, Debug)]
+    pub struct Attached {
+        pub shown: horizon_protocol::model_entity::Shown,
+        /// When its animation started.
+        pub since: std::time::Instant,
+    }
+    impl Attached {
+        /// Seconds into its animation; held at the end when it does not loop.
+        pub fn seconds(&self, model: &Model) -> (Option<usize>, f32) {
+            let animation = self
+                .shown
+                .animation
+                .as_deref()
+                .and_then(|a| model.animation(a));
+            let mut t = self.since.elapsed().as_secs_f32();
+            if !self.shown.looped
+                && let Some(a) = animation.and_then(|i| model.animations.get(i))
+            {
+                // Just short of the end, where the loop would start again.
+                t = t.min(a.duration * 0.9999);
+            }
+            (animation, t)
+        }
+    }
+
+    #[derive(Default)]
+    struct State {
+        attached: HashMap<u32, Attached>,
+        models: HashMap<String, Arc<ServerModel>>,
+        /// The textures' pack, waiting for the game to load it.
+        pack: Option<(u128, PathBuf)>,
+    }
+    static STATE: Mutex<Option<State>> = Mutex::new(None);
     /// Bumped at every clear, so a bake that outlives its server is dropped.
     static SESSION: AtomicU64 = AtomicU64::new(0);
 
     /// A model by its name.
-    pub fn get(name: &str) -> Option<Arc<Model>> {
-        MODELS.lock().unwrap().as_ref()?.get(name).cloned()
+    pub fn get(name: &str) -> Option<Arc<ServerModel>> {
+        STATE.lock().unwrap().as_ref()?.models.get(name).cloned()
     }
     /// How many models there are.
     pub fn count() -> usize {
-        MODELS.lock().unwrap().as_ref().map_or(0, HashMap::len)
+        STATE.lock().unwrap().as_ref().map_or(0, |s| s.models.len())
     }
+    /// The pack of the models' textures, once, when it is made: the game loads it with the
+    /// server's own packs.
+    pub fn take_pack() -> Option<(u128, PathBuf)> {
+        STATE.lock().unwrap().as_mut()?.pack.take()
+    }
+    /// What the server says about an entity's model. The model need not be baked yet.
+    pub fn apply(message: horizon_protocol::model_entity::Message) {
+        use horizon_protocol::model_entity::Message;
+        let mut state = STATE.lock().unwrap();
+        let attached = &mut state.get_or_insert_default().attached;
+        let since = std::time::Instant::now();
+        match message {
+            Message::Show(shown) => {
+                attached.insert(shown.entity as u32, Attached { shown, since });
+            }
+            Message::Hide(entity) => {
+                attached.remove(&(entity as u32));
+            }
+            Message::Animate {
+                entity,
+                animation,
+                looped,
+            } => {
+                if let Some(a) = attached.get_mut(&(entity as u32)) {
+                    a.shown.animation = animation;
+                    a.shown.looped = looped;
+                    a.since = since;
+                }
+            }
+        }
+    }
+    /// The model on entity `id` and how it sits, once the model is baked.
+    pub fn on_entity(id: u32) -> Option<(Arc<ServerModel>, Attached)> {
+        let state = STATE.lock().unwrap();
+        let state = state.as_ref()?;
+        let attached = state.attached.get(&id)?;
+        Some((
+            state.models.get(&attached.shown.model)?.clone(),
+            attached.clone(),
+        ))
+    }
+    /// Whether any entity has a model: the renderer asks nothing per mob otherwise.
+    pub fn any_attached() -> bool {
+        STATE
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| !s.attached.is_empty())
+    }
+    /// The entity is gone.
+    pub fn forget(id: u32) {
+        if let Some(state) = STATE.lock().unwrap().as_mut() {
+            state.attached.remove(&id);
+        }
+    }
+
     /// The server is gone: so are its models.
     pub fn clear() {
         SESSION.fetch_add(1, Ordering::SeqCst);
-        *MODELS.lock().unwrap() = None;
+        *STATE.lock().unwrap() = None;
     }
-    /// Bakes `files`' models on a thread of their own; each is there once baked.
+
+    /// The atlas sprite of a model's `texture`.
+    pub fn sprite(hash: &[u8; 32], texture: usize) -> String {
+        format!(
+            "{NAMESPACE}:entity/{}/{texture}",
+            &horizon_server_content::hex(hash)[..16]
+        )
+    }
+
+    /// Bakes `files`' models on a thread of their own; once all are baked, they are there
+    /// and their textures' pack waits for [`take_pack`].
     pub fn bake(files: Vec<super::Received>) {
         let models: Vec<_> = files
             .into_iter()
@@ -273,7 +386,8 @@ pub mod models {
         let spawned = std::thread::Builder::new()
             .name("server-models".into())
             .spawn(move || {
-                for file in models {
+                let mut baked = Vec::new();
+                for file in &models {
                     let started = std::time::Instant::now();
                     match file.baked_model() {
                         Ok(model) => {
@@ -285,18 +399,145 @@ pub mod models {
                                 model.animations.len(),
                                 started.elapsed()
                             );
-                            let mut all = MODELS.lock().unwrap();
-                            if SESSION.load(Ordering::SeqCst) != session {
-                                return;
-                            }
-                            all.get_or_insert_default().insert(file.name, Arc::new(model));
+                            baked.push((file, model));
                         }
                         Err(e) => log::warn!("Horizon: the server's model {:?}: {e}", file.name),
                     }
                 }
+                let Some(cache) = models.first().map(|f| f.cache.join("baked")) else {
+                    return;
+                };
+                let mut texels = 0u64;
+                let mut entries = HashMap::new();
+                let mut textures = Vec::new();
+                for (file, model) in baked {
+                    let mut sprites = Vec::new();
+                    for (i, t) in model.textures.iter().enumerate() {
+                        texels += u64::from(t.width) * u64::from(t.height);
+                        if texels > TEXELS {
+                            log::warn!(
+                                "Horizon: the server's model {:?}: a texture past the atlas budget",
+                                file.name
+                            );
+                            sprites.push(None);
+                            continue;
+                        }
+                        let name = sprite(&file.hash, i);
+                        textures.push((name.clone(), t.clone()));
+                        sprites.push(Some(name));
+                    }
+                    entries.insert(file.name.clone(), Arc::new(ServerModel { model, sprites }));
+                }
+                let pack = if textures.is_empty() {
+                    None
+                } else {
+                    match write_pack(&cache, &textures) {
+                        Ok(pack) => Some(pack),
+                        Err(e) => {
+                            log::warn!("Horizon: the server's model textures: {e}");
+                            None
+                        }
+                    }
+                };
+                let mut state = STATE.lock().unwrap();
+                if SESSION.load(Ordering::SeqCst) != session {
+                    return;
+                }
+                let state = state.get_or_insert_default();
+                state.models.extend(entries);
+                state.pack = pack;
             });
         if let Err(e) = spawned {
             log::warn!("Horizon: could not bake the server's models: {e}");
+        }
+    }
+
+    /// A resource pack of `textures` (sprite name, pixels) in `dir`, named after its contents;
+    /// its id for the game's server packs, and its path.
+    fn write_pack(
+        dir: &Path,
+        textures: &[(String, horizon_model_bake::Texture)],
+    ) -> std::io::Result<(u128, PathBuf)> {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        for (name, _) in textures {
+            digest.update(name.as_bytes());
+            digest.update([0]);
+        }
+        let digest: [u8; 32] = digest.finalize().into();
+        let path = dir.join(format!(
+            "models-{}.zip",
+            &horizon_server_content::hex(&digest)[..16]
+        ));
+        let id = u128::from_be_bytes(digest[..16].try_into().expect("16 bytes"));
+        if path.is_file() {
+            return Ok((id, path));
+        }
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(".models-{}.tmp", std::process::id()));
+        let written = (|| -> std::io::Result<()> {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&tmp)?);
+            let options = zip::write::SimpleFileOptions::default();
+            let error = |e: zip::result::ZipError| std::io::Error::other(e.to_string());
+            zip.start_file("pack.mcmeta", options).map_err(error)?;
+            let (major, minor) = horizon_core::version::RESOURCE_PACK_FORMAT;
+            write!(
+                zip,
+                r#"{{"pack":{{"description":"Server models","min_format":[{major},{minor}],"max_format":[{major},{minor}]}}}}"#
+            )?;
+            for (name, texture) in textures {
+                let (namespace, relative) = name.split_once(':').expect("namespaced");
+                zip.start_file(
+                    format!("assets/{namespace}/textures/{relative}.png"),
+                    options,
+                )
+                .map_err(error)?;
+                let mut png = Vec::new();
+                let mut encoder = png::Encoder::new(&mut png, texture.width, texture.height);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                encoder
+                    .write_header()
+                    .and_then(|mut w| w.write_image_data(&texture.rgba))
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+                zip.write_all(&png)?;
+            }
+            zip.finish().map_err(error)?;
+            Ok(())
+        })();
+        match written.and_then(|()| std::fs::rename(&tmp, &path)) {
+            Ok(()) => Ok((id, path)),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn the_textures_pack_reads_as_a_pack() {
+            let dir =
+                std::env::temp_dir().join(format!("horizon-models-pack-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let texture = horizon_model_bake::Texture {
+                width: 2,
+                height: 1,
+                rgba: vec![255, 0, 0, 255, 0, 255, 0, 255],
+            };
+            let name = super::sprite(&[7; 32], 0);
+            assert_eq!(name, "horizon_server:entity/0707070707070707/0");
+            let (id, path) = super::write_pack(&dir, &[(name, texture)]).unwrap();
+            let pack = crate::packs::server_pack(id, &path).unwrap();
+            assert!(pack.compatible);
+            let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+            assert!(
+                archive
+                    .by_name("assets/horizon_server/textures/entity/0707070707070707/0.png")
+                    .is_ok()
+            );
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }
