@@ -17,6 +17,30 @@ use std::path::{Path, PathBuf};
 /// The server folder's folder of files it sends.
 pub const FOLDER: &str = "horizon-content";
 
+/// The server's signing key beside it: made at the first start, kept for good. Clients that
+/// approved this server's mods remember its public half (docs/design/server-content-delivery.md
+/// §3.3).
+pub const KEY_FILE: &str = "server-content.key";
+
+/// The key in `path` (PKCS#8), made and written there when there is none.
+pub fn server_key(path: &Path) -> std::io::Result<ring::signature::Ed25519KeyPair> {
+    use ring::signature::Ed25519KeyPair;
+    let invalid = |e: &dyn std::fmt::Display| std::io::Error::other(e.to_string());
+    match std::fs::read(path) {
+        Ok(pkcs8) => Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|e| invalid(&e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let rng = ring::rand::SystemRandom::new();
+            let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|e| invalid(&e))?;
+            let tmp = path.with_extension("key.tmp");
+            std::fs::write(&tmp, pkcs8.as_ref())?;
+            std::fs::rename(&tmp, path)?;
+            log::info!("Horizon: made the server's content key {}", path.display());
+            Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|e| invalid(&e))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// The files a server offers, with where each one is.
 #[derive(Debug)]
 pub struct Catalog {
@@ -100,6 +124,17 @@ impl Catalog {
             },
             files,
         })
+    }
+
+    /// Signs the offer with the server's key: clients check it, and remember the key.
+    pub fn sign(&mut self, key: &ring::signature::Ed25519KeyPair) {
+        use ring::signature::KeyPair;
+        let mut public = [0; 32];
+        public.copy_from_slice(key.public_key().as_ref());
+        self.offer.server_key = Some(public);
+        let mut signature = [0; 64];
+        signature.copy_from_slice(key.sign(&self.offer.signed_bytes()).as_ref());
+        self.offer.signature = Some(signature);
     }
 
     /// The status answer's `horizon` field.
@@ -298,6 +333,165 @@ mod tests {
             again.handle(&Clientbound::Offer(catalog.offer.clone()).encode()),
             vec![Serverbound::Ready]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A WebAssembly `.hmod` whose module calls the host's `calls`.
+    fn wasm_mod(id: &str, calls: &[&str]) -> Vec<u8> {
+        let imports: String = calls
+            .iter()
+            .map(|c| format!("(import \"horizon\" \"{c}\" (func))"))
+            .collect();
+        let module = wat::parse_str(format!(
+            r#"(module {imports} (@custom "dylink.0" "\01\04\00\00\00\00")
+                (func (export "horizon_layout")) (func (export "horizon_in")) (func (export "horizon_hook")))"#
+        ))
+        .unwrap();
+        let manifest = format!(
+            "id = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\napi = \"0.2\"\n\
+             capabilities = [\"registries\"]\n[wasm]\nsha512 = \"{}\"\ntoolchain = \"1.99.1\"\nbuilt_with = \"test\"\n",
+            horizon_mod_package::manifest::sha512_of(&module)
+        );
+        horizon_mod_package::Package::write_files(&manifest, &[("mod.wasm", &module)]).unwrap()
+    }
+
+    /// A server folder with `files`, its catalog signed by a key of `seed`, and a client cache
+    /// whose server mods setting is `setting`.
+    fn server_with(
+        name: &str,
+        files: &[(&str, Vec<u8>)],
+        seed: u8,
+        setting: &str,
+    ) -> (PathBuf, Catalog) {
+        let root = std::env::temp_dir().join(format!("horizon-mods-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("server");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        std::fs::write(
+            root.join("cache").join(crate::content_client::SETTING_FILE),
+            setting,
+        )
+        .unwrap();
+        for (file, bytes) in files {
+            std::fs::write(dir.join(file), bytes).unwrap();
+        }
+        let mut catalog = Catalog::scan(&dir).unwrap();
+        catalog.sign(&ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap());
+        (root, catalog)
+    }
+
+    /// How an exchange ends: `Ok` when the client is ready, else the reason it declined. A
+    /// question for the player is answered `answer`, and counted.
+    fn exchange(
+        catalog: &Catalog,
+        client: &mut crate::content_client::Receiver,
+        answer: bool,
+        asked: &mut Vec<(bool, bool)>,
+    ) -> Result<(), String> {
+        let mut to_server = client.handle(&Clientbound::Offer(catalog.offer.clone()).encode());
+        loop {
+            if to_server.is_empty()
+                && let Some(question) = client.take_question()
+            {
+                let (key_changed, full_access) = (question.key_changed, question.full_access);
+                to_server = question.answer(answer);
+                asked.push((key_changed, full_access));
+            }
+            let Some(message) = to_server.pop() else {
+                return Err("the client stopped answering".into());
+            };
+            let message = Serverbound::decode(&message.encode()).unwrap();
+            let mut to_client = Vec::new();
+            match catalog
+                .answer(message, &mut |m| {
+                    to_client.push(m.encode());
+                    Ok(())
+                })
+                .unwrap()
+            {
+                Exchange::Ready => return Ok(()),
+                Exchange::Declined(why) => return Err(why),
+                Exchange::Going => {}
+            }
+            for data in to_client {
+                to_server.extend(client.handle(&data));
+            }
+        }
+    }
+
+    #[test]
+    fn a_tampered_offer_is_declined() {
+        let (root, mut catalog) = server_with("tampered", &[("a.zip", vec![1, 2, 3])], 1, "allow");
+        catalog.offer.items[0].name = "b.zip".into();
+        let mut client = crate::content_client::Receiver::at(root.join("cache"));
+        let why = exchange(&catalog, &mut client, true, &mut Vec::new()).unwrap_err();
+        assert!(why.contains("not signed"), "{why}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mods_from_servers_are_off_until_the_player_allows_them() {
+        let files = [("m.hmod", wasm_mod("m", &["Host::dist#1"]))];
+        let (root, catalog) = server_with("off", &files, 2, "off");
+        assert_eq!(catalog.offer.items[0].kind, Kind::WasmMod);
+        let mut client = crate::content_client::Receiver::at(root.join("cache"));
+        let why = exchange(&catalog, &mut client, true, &mut Vec::new()).unwrap_err();
+        assert!(why.contains("off"), "{why}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_player_is_asked_once_and_again_when_the_key_changes() {
+        crate::content_client::set_thread_server("example.org");
+        let files = [("m.hmod", wasm_mod("m", &["Host::dist#1"]))];
+        let (root, catalog) = server_with("asked", &files, 3, "allow");
+        let cache = root.join("cache");
+        // A no drops the player, and nothing is remembered.
+        let mut asked = Vec::new();
+        let mut client = crate::content_client::Receiver::at(cache.clone());
+        assert!(exchange(&catalog, &mut client, false, &mut asked).is_err());
+        assert_eq!(asked.len(), 1);
+        // A yes takes the mod; the next time nobody asks.
+        let mut client = crate::content_client::Receiver::at(cache.clone());
+        exchange(&catalog, &mut client, true, &mut asked).unwrap();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[1], (false, false));
+        assert_eq!(client.received()[0].kind, Kind::WasmMod);
+        let mut client = crate::content_client::Receiver::at(cache.clone());
+        exchange(&catalog, &mut client, true, &mut asked).unwrap();
+        assert_eq!(asked.len(), 2);
+        // The same address with another key: asked again, loudly.
+        let mut other = Catalog::scan(&root.join("server")).unwrap();
+        other.sign(&ring::signature::Ed25519KeyPair::from_seed_unchecked(&[4; 32]).unwrap());
+        let mut client = crate::content_client::Receiver::at(cache);
+        exchange(&other, &mut client, true, &mut asked).unwrap();
+        assert_eq!(asked.len(), 3);
+        assert_eq!(asked[2], (true, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_mod_that_reaches_for_files_is_refused_unless_every_function_is_allowed() {
+        crate::content_client::set_thread_server("files.example.org");
+        let files = [(
+            "m.hmod",
+            wasm_mod("m", &["Host::data_files#d9d4f097e8bd40e3"]),
+        )];
+        let (root, catalog) = server_with("denied", &files, 5, "allow");
+        let mut client = crate::content_client::Receiver::at(root.join("cache"));
+        let why = exchange(&catalog, &mut client, true, &mut Vec::new()).unwrap_err();
+        assert!(why.contains("data_files"), "{why}");
+        std::fs::write(
+            root.join("cache").join(crate::content_client::SETTING_FILE),
+            "allow_all",
+        )
+        .unwrap();
+        let mut asked = Vec::new();
+        let mut client = crate::content_client::Receiver::at(root.join("cache"));
+        exchange(&catalog, &mut client, true, &mut asked).unwrap();
+        // Approved before in the restricted profile: the same mods are not asked about again.
+        assert!(asked.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

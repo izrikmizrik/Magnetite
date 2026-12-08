@@ -73,6 +73,7 @@ toml = "1.1"
 # The cache of what servers send (content_client.rs).
 horizon-server-content = { path = "../horizon-server-content" }
 horizon-model-bake = { path = "../horizon-model-bake" }
+ring = "0.17"
 serde_json = { version = "1.0.151", features = ["raw_value"] }
 # hlsl-out: the gfx.rs tests translate every shader as wgpu's DirectX 12 backend does. A normal feature,
 # not a dev-dependency's, so builds, tests and examples share one build of naga, wgpu and this crate.
@@ -174,6 +175,7 @@ workspace = true
 horizon-threads = { path = "../horizon-threads", features = ["test-allocation-probe"] }
 horizon-mod-wasm = { path = "../horizon-mod-wasm", features = ["listener-fixture", "test-copy-probe"] }
 tempfile = "3"
+wat = "1.261"
 mod_platform = { package = "horizon-mod-api", path = "../horizon-mod-api", features = ["testing"] }
 mod_api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab", features = ["testing"] }
 # ui_theme's unit tests draw text in the design system's fonts.

@@ -1303,11 +1303,19 @@ impl Game<'_> {
             .then(|| horizon_client::lod_net::Service::new(net.lod_distance, biome_names.clone()));
         let lan = Lan::start_with(sync.clone(), net)?;
         // The files the server sends Horizon clients: `horizon-content/` in its folder.
-        lan.shared.set_content(horizon_client::lan::content::Catalog::scan(
-            &std::env::current_dir()
-                .unwrap_or_default()
-                .join(horizon_client::lan::content::FOLDER),
-        ));
+        {
+            use horizon_client::lan::content;
+            let here = std::env::current_dir().unwrap_or_default();
+            let catalog = content::Catalog::scan(&here.join(content::FOLDER)).and_then(|mut c| {
+                match content::server_key(&here.join(content::KEY_FILE)) {
+                    Ok(key) => c.sign(&key),
+                    // Unsigned: clients take its packs and models, never its mods.
+                    Err(e) => log::warn!("Horizon: the server's content key: {e}"),
+                }
+                Some(c)
+            });
+            lan.shared.set_content(catalog);
+        }
         let mut hub = Hub::new(lan, sync, encoder, config, self.loop_context.clone());
         self.bind_guest_residency(&mut hub);
         self.passages.record_on(&mut hub);

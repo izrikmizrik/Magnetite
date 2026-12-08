@@ -42,6 +42,9 @@ use std::{
 /// ServerCommonPacketListenerImpl.keepConnectionAlive: a keep-alive every 15 s,
 /// and a client that has not answered the last one by the next is dropped.
 const KEEP_ALIVE_EVERY: Duration = Duration::from_secs(15);
+/// How long a Horizon client may take over the server's files, its player's
+/// answer about the server's mods included.
+const CONTENT_WAIT: Duration = Duration::from_secs(300);
 /// ReadTimeoutHandler(30) in ServerConnectionListener: a connection that sends
 /// nothing for 30 s.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1644,8 +1647,22 @@ fn login_and_configure(
             })
         };
         send(c, payload(Clientbound::Offer(catalog.offer.clone())))?;
+        // The player may be asked whether to take the server's mods: keep the
+        // connection alive while they decide, as the configuration ticks do.
+        c.reader
+            .set_read_timeout(Some(KEEP_ALIVE_EVERY))
+            .map_err(e)?;
+        let waiting = Instant::now();
         loop {
-            let (id, body) = c.recv().map_err(e)?;
+            let (id, body) = match c.recv() {
+                Ok(packet) => packet,
+                Err(error) if error.is_timed_out() && waiting.elapsed() < CONTENT_WAIT => {
+                    let id = i64::try_from(waiting.elapsed().as_millis()).unwrap_or(0);
+                    send(c, cfg::Clientbound::KeepAlive(cfg::KeepAlive { id }))?;
+                    continue;
+                }
+                Err(error) => return Err(e(error)),
+            };
             let Some(packet) =
                 receive_configuration(c, id, &body, &payload_transport, &mut payload_negotiation)?
             else {
@@ -1676,6 +1693,7 @@ fn login_and_configure(
                 }
             }
         }
+        c.reader.set_read_timeout(Some(READ_TIMEOUT)).map_err(e)?;
     }
     // A Horizon client hears that this server runs its mods' quiet commands
     // (horizon_protocol::quiet); a vanilla one is told nothing.

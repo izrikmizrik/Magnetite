@@ -38,6 +38,7 @@ pub mod runtime;
 pub mod runtime_leases;
 pub mod sdk;
 pub mod selection;
+pub mod server_profile;
 
 pub use content::Content;
 pub use manifest::{Capability, Manifest, Package, find};

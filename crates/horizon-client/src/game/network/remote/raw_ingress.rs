@@ -205,6 +205,7 @@ impl Game<'_> {
                 Event::PackPush(p) => self.handle_pack_push(p),
                 Event::PackPop(id) => self.handle_pack_pop(id),
                 Event::ServerContent(files) => self.handle_server_content(files),
+                Event::ServerModsQuestion(ask) => self.handle_server_mods_question(*ask),
                 Event::ServerLinks(links) => {
                     if let Some(r) = self.remote.as_mut() {
                         r.server_links = crate::game::server_links::trusted(links);
