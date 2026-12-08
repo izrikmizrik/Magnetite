@@ -140,6 +140,10 @@ pub enum Page {
     Data,
     /// The version, the licences and the project's pages.
     About,
+    /// The servers of this computer (a PC): each one, starting and stopping it, making a new one.
+    Servers,
+    /// One server of this computer: its players and its world.
+    Server,
 }
 
 /// A setting the settings page lists, by what it changes.
@@ -296,6 +300,65 @@ pub enum Action {
     CheckFiles,
     /// A page in the system's browser.
     Link(String),
+    /// Make a new server (asked twice: the second tap agrees to the Minecraft EULA).
+    CreateServer,
+    /// Start or stop the server at this index.
+    ToggleServer(usize),
+    /// The page of the server at this index.
+    OpenServer(usize),
+    /// Start or stop the open server.
+    ToggleOpenServer,
+    /// The open server's web panel, in the system's browser.
+    ServerPanel,
+    /// The open server's folder.
+    ServerFolder,
+    /// An action on the open server's online player at this index.
+    Player(usize, PlayerOp),
+    /// An action on the open server's world.
+    World(WorldOp),
+}
+
+/// What the Server page does to an online player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerOp {
+    Heal,
+    Feed,
+    Kick,
+    /// Asked twice.
+    Ban,
+}
+
+impl PlayerOp {
+    pub const ALL: [PlayerOp; 4] = [Self::Heal, Self::Feed, Self::Kick, Self::Ban];
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Heal => "horizon.launcher.server.heal",
+            Self::Feed => "horizon.launcher.server.feed",
+            Self::Kick => "horizon.launcher.server.kick",
+            Self::Ban => "horizon.launcher.server.ban",
+        }
+    }
+}
+
+/// What the Server page does to the world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldOp {
+    Day,
+    Night,
+    Clear,
+    Rain,
+}
+
+impl WorldOp {
+    pub const ALL: [WorldOp; 4] = [Self::Day, Self::Night, Self::Clear, Self::Rain];
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Day => "horizon.launcher.server.day",
+            Self::Night => "horizon.launcher.server.night",
+            Self::Clear => "horizon.launcher.server.clear",
+            Self::Rain => "horizon.launcher.server.rain",
+        }
+    }
 }
 
 /// What the Data page clears: each is made again when it is needed.
@@ -372,6 +435,45 @@ pub struct BrowseLine {
     pub can_install: bool,
 }
 
+/// A server on the Servers page, already worded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServerLine {
+    pub name: String,
+    /// "Running · 2 of 20 players · port 25565".
+    pub detail: String,
+    pub running: bool,
+    /// "Start" or "Stop", and whether it can be pressed now (not while it starts).
+    pub toggle: String,
+    pub can_toggle: bool,
+}
+
+/// The open server on the Server page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OpenServer {
+    pub name: String,
+    pub detail: String,
+    pub running: bool,
+    pub toggle: String,
+    pub can_toggle: bool,
+    pub players: Vec<String>,
+    /// The online player whose ban waits for a second tap.
+    pub confirm_ban: Option<usize>,
+}
+
+/// The Servers and Server pages.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServersView {
+    /// This platform runs servers (a PC with horizon-server): the sidebar lists the page.
+    pub available: bool,
+    pub lines: Vec<ServerLine>,
+    /// A line over the list: horizon-server missing, a server being made.
+    pub note: Option<String>,
+    /// Whether a new server can be made now, and whether its EULA question waits for a second tap.
+    pub can_create: bool,
+    pub confirm_create: bool,
+    pub open: Option<OpenServer>,
+}
+
 /// What the launcher shows: the boot loop fills it from the account, the profile and the game's
 /// settings files.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -424,6 +526,8 @@ pub struct View {
     pub mods: Vec<ModLine>,
     pub browse: Vec<BrowseLine>,
     pub browse_note: Option<String>,
+    /// The servers of this computer.
+    pub servers: ServersView,
 }
 
 /// A sign-in page (the boot screen's content), drawn in the launcher's look.
@@ -646,6 +750,23 @@ impl LauncherScreen {
                 };
                 (
                     Some((title.label_key(), Some(Action::Open(Page::Settings)))),
+                    false,
+                )
+            }
+            (None, Page::Servers) => {
+                self.draw_servers(ui, &mut targets);
+                (
+                    Some(("horizon.launcher.servers", top(Action::Back))),
+                    false,
+                )
+            }
+            (None, Page::Server) => {
+                self.draw_server(ui, &mut targets);
+                (
+                    Some((
+                        "horizon.launcher.server.page",
+                        Some(Action::Open(Page::Servers)),
+                    )),
                     false,
                 )
             }
@@ -1568,6 +1689,7 @@ impl LauncherScreen {
             Page::Home => 0,
             Page::Mods | Page::BrowseMods | Page::Mod => 1,
             Page::Profiles | Page::EditProfile => 2,
+            Page::Servers | Page::Server => 4,
             Page::Settings
             | Page::Pick(_)
             | Page::Accounts
@@ -1575,24 +1697,32 @@ impl LauncherScreen {
             | Page::Data
             | Page::About => 3,
         };
-        let enabled_mods = self.enabled_mods_count();
-        for (i, (icon, key, page)) in [
-            ("launcher/play", "horizon.launcher.home", Page::Home),
-            ("launcher/mods", "horizon.launcher.mods", Page::Mods),
+        let mut entries = vec![
+            ("launcher/play", "horizon.launcher.home", Page::Home, 0),
+            ("launcher/mods", "horizon.launcher.mods", Page::Mods, 1),
             (
                 "launcher/profile",
                 "horizon.launcher.profiles",
                 Page::Profiles,
+                2,
             ),
-            (
-                "launcher/settings",
-                "horizon.launcher.settings",
-                Page::Settings,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ];
+        if self.view.servers.available {
+            entries.push((
+                "launcher/graphics",
+                "horizon.launcher.servers",
+                Page::Servers,
+                4,
+            ));
+        }
+        entries.push((
+            "launcher/settings",
+            "horizon.launcher.settings",
+            Page::Settings,
+            3,
+        ));
+        let enabled_mods = self.enabled_mods_count();
+        for (icon, key, page, i) in entries {
             let rect = Rect::new(x, y, w, 42.0);
             let on = i == current && self.flow.is_none();
             let over = hovered(ui, rect);
@@ -2708,6 +2838,177 @@ impl LauncherScreen {
         }
     }
 
+    /// Muted text wrapped to the column; returns the y under it.
+    fn note_lines(&self, ui: &mut Ui, text: &str, mut y: f32) -> f32 {
+        let col = self.area.get();
+        for line in wrap(ui, Face::Regular, 14.0, text, col.w) {
+            ui.text(Face::Regular, 14.0, col.x + 2.0, y, palette::MUTED, &line);
+            y += 20.0;
+        }
+        y + 12.0
+    }
+
+    fn draw_servers(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
+        let col = self.area.get();
+        let mut y = self.content_top();
+        let bar_bottom = self.bar_bottom();
+        let servers = &self.view.servers;
+        if let Some(note) = &servers.note {
+            y = self.note_lines(ui, note, y);
+        }
+        if servers.confirm_create {
+            y = self.note_lines(ui, &lang::get("horizon.launcher.servers.eula"), y);
+        }
+        let rect = Rect::new(col.x, y, col.w, ROW);
+        if servers.confirm_create {
+            confirm_row(
+                ui,
+                rect,
+                &lang::get("horizon.launcher.servers.create_confirm"),
+                palette::ACCENT,
+            );
+        } else {
+            row_card(
+                ui,
+                rect,
+                "launcher/add",
+                &lang::get("horizon.launcher.servers.create"),
+                None,
+                false,
+                servers.can_create && hovered_below(ui, rect, bar_bottom),
+            );
+        }
+        if servers.can_create {
+            targets.push((Action::CreateServer, rect));
+        }
+        y += ROW + GAP + 8.0;
+        if servers.lines.is_empty() {
+            self.note_lines(ui, &lang::get("horizon.launcher.servers.none"), y);
+        }
+        let row_h = 72.0;
+        for (i, line) in servers.lines.iter().enumerate() {
+            let rect = Rect::new(col.x, y, col.w, row_h);
+            let over = hovered_below(ui, rect, bar_bottom);
+            card(ui, rect, over);
+            let dot = if line.running {
+                palette::STATUS_OK
+            } else {
+                palette::DIM
+            };
+            ui.rounded(rect.x + 16.0, rect.y + 20.0, 8.0, 8.0, 4.0, dot);
+            let button = text_button(ui, rect, &line.toggle);
+            let room = button.x - rect.x - 44.0;
+            let name = first_line(ui, Face::Medium, 15.0, &line.name, room);
+            ui.text(Face::Medium, 15.0, rect.x + 32.0, rect.y + 14.0, palette::TEXT, &name);
+            let detail = first_line(ui, Face::Regular, 12.0, &line.detail, room);
+            ui.text(Face::Regular, 12.0, rect.x + 32.0, rect.y + 39.0, palette::MUTED, &detail);
+            draw_text_button(ui, button, &line.toggle, line.can_toggle, !line.running, hovered_below(ui, button, bar_bottom));
+            if line.can_toggle {
+                targets.push((Action::ToggleServer(i), button));
+            }
+            targets.push((Action::OpenServer(i), rect));
+            y += row_h + GAP;
+        }
+    }
+
+    fn draw_server(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
+        let col = self.area.get();
+        let mut y = self.content_top();
+        let bar_bottom = self.bar_bottom();
+        let Some(server) = &self.view.servers.open else {
+            return;
+        };
+        ui.text(Face::SemiBold, 17.0, col.x + 2.0, y, palette::TEXT, &first_line(ui, Face::SemiBold, 17.0, &server.name, col.w));
+        y += 26.0;
+        y = self.note_lines(ui, &server.detail, y);
+        for (icon, key, action, enabled) in [
+            (
+                if server.running { "launcher/close" } else { "launcher/play" },
+                if server.running {
+                    "horizon.launcher.server.stop"
+                } else {
+                    "horizon.launcher.server.start"
+                },
+                Action::ToggleOpenServer,
+                server.can_toggle,
+            ),
+            (
+                "launcher/link",
+                "horizon.launcher.server.panel",
+                Action::ServerPanel,
+                server.running,
+            ),
+            (
+                "launcher/folder",
+                "horizon.launcher.server.folder",
+                Action::ServerFolder,
+                true,
+            ),
+        ] {
+            let rect = Rect::new(col.x, y, col.w, ROW);
+            row_card(ui, rect, icon, &lang::get(key), None, false, enabled && hovered_below(ui, rect, bar_bottom));
+            if enabled {
+                targets.push((action, rect));
+            }
+            y += ROW + GAP;
+        }
+        if !server.running {
+            return;
+        }
+        y += 12.0;
+        ui.text(Face::Mono, 11.5, col.x + 2.0, y, palette::MUTED, &lang::get("horizon.launcher.server.world"));
+        y += 22.0;
+        let mut x = col.x;
+        for op in WorldOp::ALL {
+            let label = lang::get(op.label_key());
+            let w = ui.measure(Face::Medium, 12.5, &label) + 28.0;
+            let rect = Rect::new(x, y, w, 36.0);
+            draw_text_button(ui, rect, &label, true, false, hovered_below(ui, rect, bar_bottom));
+            targets.push((Action::World(op), rect));
+            x += w + 8.0;
+        }
+        y += 36.0 + 20.0;
+        ui.text(Face::Mono, 11.5, col.x + 2.0, y, palette::MUTED, &lang::get("horizon.launcher.server.players"));
+        y += 22.0;
+        if server.players.is_empty() {
+            self.note_lines(ui, &lang::get("horizon.launcher.server.nobody"), y);
+            return;
+        }
+        for (i, name) in server.players.iter().enumerate() {
+            let rect = Rect::new(col.x, y, col.w, 56.0);
+            card(ui, rect, false);
+            let mut bx = rect.x + rect.w - 10.0;
+            let mut buttons = Vec::new();
+            for op in PlayerOp::ALL.iter().rev() {
+                let label = if *op == PlayerOp::Ban && server.confirm_ban == Some(i) {
+                    lang::get("horizon.launcher.server.ban_confirm")
+                } else {
+                    lang::get(op.label_key())
+                };
+                let w = ui.measure(Face::Medium, 12.5, &label) + 24.0;
+                bx -= w;
+                buttons.push((*op, label, Rect::new(bx, rect.y + 12.0, w, 32.0)));
+                bx -= 6.0;
+            }
+            let room = bx - rect.x - 20.0;
+            ui.text(Face::Medium, 14.5, rect.x + 16.0, rect.y + 17.0, palette::TEXT, &first_line(ui, Face::Medium, 14.5, name, room));
+            for (op, label, button) in buttons {
+                let danger = op == PlayerOp::Ban;
+                let over = hovered_below(ui, button, bar_bottom);
+                if danger && server.confirm_ban == Some(i) {
+                    ui.rounded(button.x, button.y, button.w, button.h, 10.0, palette::DANGER);
+                    ui.text(Face::Medium, 12.5, button.x + 12.0, button.y + 7.0, palette::ON_ACCENT, &label);
+                } else {
+                    ui.rounded(button.x, button.y, button.w, button.h, 10.0, if over { palette::ACTIVE } else { palette::SURFACE_2 });
+                    let ink = if danger { palette::DANGER } else { palette::TEXT };
+                    ui.text(Face::Medium, 12.5, button.x + 12.0, button.y + 7.0, ink, &label);
+                }
+                targets.push((Action::Player(i, op), button));
+            }
+            y += 56.0 + GAP;
+        }
+    }
+
     fn draw_pick(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         let mut y = self.content_top();
@@ -3222,6 +3523,38 @@ fn switch(ui: &mut Ui, x: f32, y: f32, on: bool) {
 }
 
 /// A plate row: an icon, a label, a value or a chevron on the right.
+/// A card's plate, lit under the pointer.
+fn card(ui: &mut Ui, rect: Rect, over: bool) {
+    ui.rounded(rect.x, rect.y, rect.w, rect.h, 14.0, if over { palette::SURFACE_2 } else { palette::SURFACE });
+    ui.border(rect.x, rect.y, rect.w, rect.h, 14.0, if over { palette::BORDER_STRONG } else { palette::BORDER });
+}
+
+/// Where a card's button on the right goes for `label`.
+fn text_button(ui: &Ui, card: Rect, label: &str) -> Rect {
+    let w = ui.measure(Face::Medium, 12.5, label) + 24.0;
+    Rect::new(card.x + card.w - w - 14.0, card.y + (card.h - 32.0) / 2.0, w, 32.0)
+}
+
+/// A small button: filled with the accent when `primary`, greyed when not `enabled`.
+fn draw_text_button(ui: &mut Ui, rect: Rect, label: &str, enabled: bool, primary: bool, over: bool) {
+    let (fill, ink) = match (enabled, primary) {
+        (false, _) => (palette::SURFACE_2, palette::DIM),
+        (true, true) => (if over { palette::ACCENT_HOVER } else { palette::ACCENT }, palette::ON_ACCENT),
+        (true, false) => (if over { palette::ACTIVE } else { palette::SURFACE_2 }, palette::TEXT),
+    };
+    ui.rounded(rect.x, rect.y, rect.w, rect.h, 10.0, fill);
+    let lw = ui.measure(Face::Medium, 12.5, label);
+    ui.text(Face::Medium, 12.5, rect.x + (rect.w - lw) / 2.0, rect.y + (rect.h - 18.0) / 2.0, ink, label);
+}
+
+/// A row asking for its second tap, in `fill`.
+fn confirm_row(ui: &mut Ui, rect: Rect, label: &str, fill: u32) {
+    ui.rounded(rect.x, rect.y, rect.w, rect.h, 12.0, fill);
+    let label = first_line(ui, Face::Medium, 14.0, label, rect.w - 24.0);
+    let lw = ui.measure(Face::Medium, 14.0, &label);
+    ui.text(Face::Medium, 14.0, rect.x + (rect.w - lw) / 2.0, rect.y + (rect.h - 20.0) / 2.0, palette::ON_ACCENT, &label);
+}
+
 fn row_card(
     ui: &mut Ui,
     rect: Rect,
@@ -3396,6 +3729,37 @@ mod tests {
         };
         let link = || Some(Action::Link(String::new()));
         let view = View {
+            servers: ServersView {
+                available: true,
+                lines: vec![
+                    ServerLine {
+                        name: "Дом с друзьями".into(),
+                        detail: "Работает · игроков: 2 из 20 · порт 25565".into(),
+                        running: true,
+                        toggle: lang::get("horizon.launcher.server.stop"),
+                        can_toggle: true,
+                    },
+                    ServerLine {
+                        name: "server-2".into(),
+                        detail: "Выключен · порт 25566".into(),
+                        running: false,
+                        toggle: lang::get("horizon.launcher.server.start"),
+                        can_toggle: true,
+                    },
+                ],
+                note: None,
+                can_create: true,
+                confirm_create: true,
+                open: Some(OpenServer {
+                    name: "Дом с друзьями".into(),
+                    detail: "Работает · игроков: 2 из 20 · порт 25565".into(),
+                    running: true,
+                    toggle: lang::get("horizon.launcher.server.stop"),
+                    can_toggle: true,
+                    players: vec!["Kleveroffi".into(), "Lou_0".into()],
+                    confirm_ban: Some(1),
+                }),
+            },
             name: "Kleveroffi".into(),
             account_kind: "Microsoft".into(),
             signed_in: true,
@@ -3540,6 +3904,8 @@ mod tests {
             ("settings", Page::Settings, Vec::new(), Vec::new()),
             ("mods", Page::Mods, Vec::new(), Vec::new()),
             ("profiles", Page::Profiles, Vec::new(), Vec::new()),
+            ("servers", Page::Servers, Vec::new(), Vec::new()),
+            ("server", Page::Server, Vec::new(), Vec::new()),
             ("accounts", Page::Accounts, Vec::new(), Vec::new()),
             ("mod", Page::Mod, Vec::new(), Vec::new()),
             (
