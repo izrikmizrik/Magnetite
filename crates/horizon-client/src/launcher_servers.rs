@@ -306,15 +306,21 @@ pub fn call(dir: &Path, method: &str, path: &str, body: Option<&Value>) -> Resul
     let request = agent
         .request(method, &format!("http://{address}{path}"))
         .set("Authorization", &format!("Bearer {token}"));
-    let answer = match body {
-        Some(body) => request.send_json(body.clone()),
-        None if method == "GET" => request.call(),
-        None => request.send_json(json!({})),
+    let parse = |text: String| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string());
+    let answer = match (body, method) {
+        (None, "GET") => request.call(),
+        (body, _) => request
+            .set("Content-Type", "application/json")
+            .send_string(&body.cloned().unwrap_or_else(|| json!({})).to_string()),
     };
     match answer {
-        Ok(response) => response.into_json().map_err(|e| e.to_string()),
+        Ok(response) => parse(response.into_string().map_err(|e| e.to_string())?),
         Err(ureq::Error::Status(_, response)) => {
-            let value: Value = response.into_json().unwrap_or(Value::Null);
+            let value = response
+                .into_string()
+                .ok()
+                .and_then(|t| parse(t).ok())
+                .unwrap_or(Value::Null);
             Err(value["error"].as_str().unwrap_or("error").to_owned())
         }
         Err(e) => Err(e.to_string()),
