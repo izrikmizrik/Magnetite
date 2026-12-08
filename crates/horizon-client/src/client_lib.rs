@@ -130,6 +130,8 @@ pub mod launcher_mod_settings;
 pub mod launcher_mods;
 pub mod launcher_screen;
 pub mod launcher_servers;
+pub mod native_build;
+pub mod content_client;
 pub mod launcher_updates;
 pub mod move_gate;
 pub mod profiles;

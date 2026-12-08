@@ -309,6 +309,49 @@ fn microphone_input(host: &mut impl ClientHost, mod_id: &str, samples: &[f32], r
 Only the mod that started recording hears its sound. A mod that does not take it keeps at most
 two seconds; older samples are dropped. Native and WebAssembly mods; not Lua yet.
 
+## Native mods on a PC
+
+On a PC Magnetite's launcher builds native mods into the game itself: it compiles Magnetite again from
+the source of its own version, with the mods inside. A native mod therefore has all of Magnetite's mod
+API, the additions above included, without a separate SDK.
+
+**What the computer needs.** Rust ([rustup.rs](https://rustup.rs)), and on Windows the Visual Studio
+Build Tools with "Desktop development with C++". The launcher finds `cargo` on the `PATH` or in
+`~/.cargo/bin`; without it, the build card offers to install it.
+
+**How it goes.**
+1. A mod installs as usual: from the platform (`"kind": "native-mod"`) or from a `.hmod` file. It goes
+   to the game folder's `horizon-native-mods/` and is on at once; its switch turns it off like any
+   mod's (`horizon-mods.txt`, the `disabled` list).
+2. The Mods page shows a "Build with native mods" card. The first Build asks for a second tap: native
+   code runs outside any sandbox, with the player's rights.
+3. The launcher downloads its version's source once (the commit's archive on GitHub, about 70 MB) and
+   builds the game with the `fast` profile. The first build compiles the whole game (20 to 60
+   minutes); later ones only the mods and the link (a few minutes): `native-build/target/` is kept.
+4. Play starts the built program, `native-build/bin/magnetite-native(.exe)`. The mods' packages are
+   unpacked beside it in `horizon-native-mods/`, where the game reads their `assets/` and `data/`.
+5. A mod turned on or off, updated, or a new Magnetite version makes the build stale, and Play sends
+   the player to the Mods page first.
+
+**How the build is made.** In `native-build/work/` the launcher writes a Cargo workspace of its own:
+- a generated `game` crate whose `main` calls `horizon_game::magnetite::run` with the mods' entries,
+  the same code as `magnetite.exe`;
+- each mod's crate, its SDK paths (`.horizon/sdk/api/crates/<crate>`) pointed at the source's crates;
+- the patches and profiles of the source's `Cargo.toml`, and its `Cargo.lock`.
+
+The source itself is never changed. Magnetite's build settings (Microsoft sign-in, the tables, the
+version, the mod platform) carry over to the new program.
+
+**Not built yet** (the launcher names the mod and why; turn it off to play): `[[inject]]`,
+`[[native.mixin]]` and the other edits of the game's code (`module`, `bridge`, `state`),
+`[[native.loop]]`, `internals`, `jar`, `build.rs`, and path dependencies other than the SDK's crates.
+Ordinary crates.io dependencies work. Library mods (`[dependencies]` between native mods) are a later
+step too.
+
+For developers: `MAGNETITE_NATIVE_SOURCE=<a source folder>` builds from your copy instead of the
+download. The whole build is checked by
+`MAGNETITE_NATIVE_SOURCE=$PWD cargo test -p horizon-client-lib --lib native_build::tests::a_real_build -- --ignored`.
+
 ## Lua mods
 
 ```toml

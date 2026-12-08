@@ -27,47 +27,57 @@ pub enum Code {
     Wasm,
     /// Lua scripts (`[lua]`).
     Lua,
+    /// Rust built into the game on a PC (`[native]`, `horizon-native-mods/`, `native_build`).
+    Native,
 }
 
-/// The content, WebAssembly and Lua mods in `game_dir`'s `horizon-mods/`, by name. Native mods are
-/// left out: a phone runs only those built into it, which the game's own Mods page lists.
+/// The content, WebAssembly and Lua mods in `game_dir`'s `horizon-mods/`, and the native mods in
+/// its `horizon-native-mods/` (only a PC puts them there), by name.
 pub fn installed(game_dir: &Path) -> Vec<ModRow> {
-    let dir = game_dir.join(crate::mod_list::DIR);
-    let mut rows: Vec<ModRow> = std::fs::read_dir(&dir)
+    let mut rows: Vec<ModRow> = [crate::mod_list::DIR, crate::mod_list::NATIVE_DIR]
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir() || path.extension().is_some_and(|e| e == "hmod"))
-        .filter_map(|path| match horizon_mod_package::Package::read(&path) {
-            Ok(package) if !package.is_native() => {
-                let m = package.manifest;
-                Some(ModRow {
-                    code: if m.wasm.is_some() {
-                        Code::Wasm
-                    } else if m.lua.is_some() {
-                        Code::Lua
-                    } else {
-                        Code::Content
-                    },
-                    id: m.id,
-                    name: m.name,
-                    version: m.version,
-                    description: m.description,
-                    authors: m.authors,
-                    license: m.license,
-                    homepage: m.homepage,
-                })
-            }
-            Ok(_) => None,
-            Err(e) => {
-                log::warn!(
-                    "Horizon: {} is not a mod the launcher reads: {e}",
-                    path.display()
-                );
-                None
-            }
+        .map(|dir| (dir == crate::mod_list::NATIVE_DIR, game_dir.join(dir)))
+        .flat_map(|(native_dir, dir)| {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(move |entry| (native_dir, entry.path()))
         })
+        .filter(|(_, path)| path.is_dir() || path.extension().is_some_and(|e| e == "hmod"))
+        .filter_map(
+            |(native_dir, path)| match horizon_mod_package::Package::read(&path) {
+                Ok(package) if package.is_native() == native_dir => {
+                    let m = package.manifest;
+                    Some(ModRow {
+                        code: if native_dir {
+                            Code::Native
+                        } else if m.wasm.is_some() {
+                            Code::Wasm
+                        } else if m.lua.is_some() {
+                            Code::Lua
+                        } else {
+                            Code::Content
+                        },
+                        id: m.id,
+                        name: m.name,
+                        version: m.version,
+                        description: m.description,
+                        authors: m.authors,
+                        license: m.license,
+                        homepage: m.homepage,
+                    })
+                }
+                Ok(_) => None,
+                Err(e) => {
+                    log::warn!(
+                        "Horizon: {} is not a mod the launcher reads: {e}",
+                        path.display()
+                    );
+                    None
+                }
+            },
+        )
         .collect();
     rows.sort_by_key(|row| row.name.to_lowercase());
     rows.dedup_by(|a, b| a.id == b.id);

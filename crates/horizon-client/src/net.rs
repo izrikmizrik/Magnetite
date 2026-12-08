@@ -1398,6 +1398,8 @@ fn configure(
 ) -> Result<Dynamic, Reason> {
     let mut registries = Dynamic::default();
     let mut content_verified = false;
+    // The server's files (`horizon:content`), when it offers any.
+    let mut server_files = crate::content_client::Receiver::default();
     payloads.begin_configuration();
     let mut negotiation =
         horizon_protocol::payload_negotiation::Negotiation::new(payloads.local.manifest.clone());
@@ -1452,6 +1454,16 @@ fn configure(
             .map_err(|e| Reason::plain(connection_lost(e, lang)))?
         {
             cfg::Clientbound::KeepAlive(k) => reply(cfg::Serverbound::KeepAlive(k))?,
+            cfg::Clientbound::CustomPayload(p)
+                if p.channel == horizon_protocol::content_delivery::CHANNEL =>
+            {
+                for answer in server_files.handle(&p.data) {
+                    reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                        channel: horizon_protocol::content_delivery::CHANNEL.into(),
+                        data: answer.encode(),
+                    }))?;
+                }
+            }
             cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
                 server_build = crate::build_mismatch::decode(&p.data);
             }

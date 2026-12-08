@@ -31,6 +31,7 @@ pub mod entity;
 pub mod equipment_cache;
 pub mod far;
 pub mod forwarding;
+pub mod content;
 pub mod guest;
 pub mod guest_list;
 pub mod handoff;
@@ -499,6 +500,8 @@ pub struct Shared {
     status_asks: Mutex<std::collections::VecDeque<StatusAsk>>,
     /// The mods' say over a login connection's handshake (`player_handshake`).
     pub handshake: handshake_gate::Gate,
+    /// What the server sends its Horizon clients (`horizon-content/`), when anything.
+    content: Mutex<Option<Arc<content::Catalog>>>,
 }
 
 /// What a status answer says: [`Shared::status_parts`] fills it as vanilla's
@@ -776,7 +779,30 @@ impl Shared {
         if self.config.enforces_secure_chat() {
             status.push(("enforcesSecureChat".to_owned(), Json::Bool(true)));
         }
+        // What a Horizon client will be sent, before it joins; vanilla skips the field.
+        if let Some(catalog) = self.content() {
+            let summary = catalog.summary();
+            status.push((
+                horizon_protocol::content_delivery::StatusSummary::FIELD.to_owned(),
+                Json::Object(vec![
+                    (
+                        "content".to_owned(),
+                        Json::Number(horizon_protocol::content_delivery::VERSION.to_string()),
+                    ),
+                    ("mods".to_owned(), Json::Number(summary.mods.to_string())),
+                    ("download".to_owned(), Json::Number(summary.download.to_string())),
+                ]),
+            ));
+        }
         Json::Object(status).compact()
+    }
+    /// What the server sends its Horizon clients from now on (`None`: nothing).
+    pub fn set_content(&self, catalog: Option<content::Catalog>) {
+        *self.content.lock().unwrap_or_else(|e| e.into_inner()) = catalog.map(Arc::new);
+    }
+    /// What the server sends its Horizon clients.
+    pub fn content(&self) -> Option<Arc<content::Catalog>> {
+        self.content.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
     /// Whether a mod listens to `server_list_ping` (the game sets it each tick).
     pub fn set_status_hook(&self, listened: bool) {
@@ -906,6 +932,7 @@ impl Lan {
             status_hook: AtomicBool::new(false),
             status_asks: Mutex::new(std::collections::VecDeque::new()),
             handshake: handshake_gate::Gate::default(),
+            content: Mutex::new(None),
             random: Mutex::new(horizon_java_properties::now_millis() as u64 | 1),
             config,
         });

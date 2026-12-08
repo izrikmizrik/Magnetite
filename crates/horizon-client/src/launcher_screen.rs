@@ -312,6 +312,10 @@ pub enum Action {
     ServerPanel,
     /// The open server's folder.
     ServerFolder,
+    /// The native mods' build: start it (after a second tap the first time), or stop it.
+    NativeBuild,
+    /// The page to install Rust from, for native mods.
+    GetRust,
     /// An action on the open server's online player at this index.
     Player(usize, PlayerOp),
     /// An action on the open server's world.
@@ -460,6 +464,25 @@ pub struct OpenServer {
     pub confirm_ban: Option<usize>,
 }
 
+/// The native mods' build on the Mods page (a PC with native mods installed).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NativeView {
+    /// Where the build stands, in a line.
+    pub line: String,
+    /// More about it: why it failed, what to install, that native code isn't sandboxed.
+    pub note: Option<String>,
+    /// The button: build, build again, stop; none while nothing can be done.
+    pub button: Option<String>,
+    /// The button asks for a second tap (the first build: native code runs unsandboxed).
+    pub confirm: bool,
+    /// How far the build is, 0 to 1, while it runs.
+    pub progress: Option<f32>,
+    /// The compiler's last lines, after it failed.
+    pub log: Vec<String>,
+    /// Rust is missing: the button to its page shows.
+    pub get_rust: bool,
+}
+
 /// The Servers and Server pages.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServersView {
@@ -528,6 +551,8 @@ pub struct View {
     pub browse_note: Option<String>,
     /// The servers of this computer.
     pub servers: ServersView,
+    /// The native mods' build, when native mods are installed on a PC.
+    pub native: Option<NativeView>,
 }
 
 /// A sign-in page (the boot screen's content), drawn in the launcher's look.
@@ -2454,6 +2479,9 @@ impl LauncherScreen {
             y += 19.0;
         }
         y += 10.0;
+        if let Some(native) = &self.view.native {
+            y = self.draw_native(ui, targets, native, y) + 14.0;
+        }
 
         let gap = 12.0;
         let card_w = if two_col { (col.w - gap) / 2.0 } else { col.w };
@@ -2839,6 +2867,81 @@ impl LauncherScreen {
     }
 
     /// Muted text wrapped to the column; returns the y under it.
+    /// The native mods' build card at `y`; returns where it ends.
+    fn draw_native(
+        &self,
+        ui: &mut Ui,
+        targets: &mut Vec<(Action, Rect)>,
+        native: &NativeView,
+        y: f32,
+    ) -> f32 {
+        let col = self.area.get();
+        let bar_bottom = self.bar_bottom();
+        let room = col.w - 32.0;
+        let note = native
+            .note
+            .as_deref()
+            .map(|text| wrap(ui, Face::Regular, 12.5, text, room))
+            .unwrap_or_default();
+        let log: Vec<String> = native
+            .log
+            .iter()
+            .map(|line| first_line(ui, Face::Mono, 11.0, line, room))
+            .collect();
+        let buttons = native.button.is_some() || native.get_rust;
+        let h = 52.0
+            + note.len() as f32 * 18.0
+            + if native.progress.is_some() { 18.0 } else { 0.0 }
+            + if log.is_empty() { 0.0 } else { log.len() as f32 * 15.0 + 10.0 }
+            + if buttons { 52.0 } else { 0.0 };
+        let rect = Rect::new(col.x, y, col.w, h);
+        card(ui, rect, false);
+        let x = rect.x + 16.0;
+        let mut ty = rect.y + 14.0;
+        ui.text(Face::Medium, 12.0, x, ty, palette::MUTED, &lang::get("horizon.launcher.native.title"));
+        ty += 20.0;
+        ui.text(Face::Medium, 14.5, x, ty, palette::TEXT, &first_line(ui, Face::Medium, 14.5, &native.line, room));
+        ty += 24.0;
+        if let Some(done) = native.progress {
+            ui.rounded(x, ty, room, 6.0, 3.0, palette::SURFACE_2);
+            ui.rounded(x, ty, room * done.clamp(0.0, 1.0), 6.0, 3.0, palette::ACCENT);
+            ty += 18.0;
+        }
+        for line in note {
+            ui.text(Face::Regular, 12.5, x, ty, palette::MUTED, &line);
+            ty += 18.0;
+        }
+        if !log.is_empty() {
+            ty += 4.0;
+            for line in &log {
+                ui.text(Face::Mono, 11.0, x, ty, palette::DIM, line);
+                ty += 15.0;
+            }
+            ty += 6.0;
+        }
+        let mut bx = x;
+        if let Some(label) = &native.button {
+            let w = ui.measure(Face::Medium, 12.5, label) + 24.0;
+            let button = Rect::new(bx, ty + 4.0, w, 32.0);
+            if native.confirm {
+                ui.rounded(button.x, button.y, button.w, button.h, 10.0, palette::DANGER);
+                ui.text(Face::Medium, 12.5, button.x + 12.0, button.y + 7.0, palette::ON_ACCENT, label);
+            } else {
+                draw_text_button(ui, button, label, true, true, hovered_below(ui, button, bar_bottom));
+            }
+            targets.push((Action::NativeBuild, button));
+            bx += w + 8.0;
+        }
+        if native.get_rust {
+            let label = lang::get("horizon.launcher.native.get_rust");
+            let w = ui.measure(Face::Medium, 12.5, &label) + 24.0;
+            let button = Rect::new(bx, ty + 4.0, w, 32.0);
+            draw_text_button(ui, button, &label, true, false, hovered_below(ui, button, bar_bottom));
+            targets.push((Action::GetRust, button));
+        }
+        rect.y + rect.h
+    }
+
     fn note_lines(&self, ui: &mut Ui, text: &str, mut y: f32) -> f32 {
         let col = self.area.get();
         for line in wrap(ui, Face::Regular, 14.0, text, col.w) {
@@ -3745,6 +3848,13 @@ mod tests {
         };
         let link = || Some(Action::Link(String::new()));
         let view = View {
+            native: Some(NativeView {
+                line: lang::tr("horizon.launcher.native.compiling", &[&412, &880]),
+                note: Some(lang::get("horizon.launcher.native.time")),
+                button: Some(lang::get("horizon.launcher.native.stop")),
+                progress: Some(412.0 / 880.0),
+                ..NativeView::default()
+            }),
             servers: ServersView {
                 available: true,
                 lines: vec![
