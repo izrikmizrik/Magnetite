@@ -471,8 +471,11 @@ time. Set `HORIZON_NO_UPDATE_CHECK=1` in the server's environment to turn the ch
 ## 6. Web panel
 
 The panel runs inside `horizon-server` while the server runs. It shows live TPS, MSPT, RAM and CPU graphs for
-the last 10 minutes, the players with their ping (and a kick button), the console with a command line, and the
-backups (back up now, restore with a confirmation), with Restart and Stop. When a newer release is out it says
+the last 10 minutes, the players with their ping, the console with a command line, and the
+backups (back up now, restore with a confirmation), with Restart and Stop. For a player online: heal, feed, game
+mode, teleport (to a player or a place), effects, mute, kill, op, kick and ban (for good or for a while); banned
+players and addresses with Pardon. The World page sets the time, the weather and game rules, and the Journal lists
+every change made through the panel or the API, who made it and how it went. When a newer release is out it says
 so, with an Update button that runs `horizon-server update` (section 5), and shows how it went.
 
 ```sh

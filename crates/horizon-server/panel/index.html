@@ -60,9 +60,11 @@
     <nav class="nav" aria-label="Pages">
       <a href="#overview" data-page="overview"><svg><use href="#i-dashboard-square-01"/></svg>Overview</a>
       <a href="#players" data-page="players"><svg><use href="#i-user-multiple-02"/></svg>Players<span class="count" id="nav-players"></span></a>
+      <a href="#world" data-page="world"><svg><use href="#i-globe-02"/></svg>World</a>
       <a href="#console" data-page="console"><svg><use href="#i-computer-terminal-01"/></svg>Console</a>
       <a href="#backups" data-page="backups"><svg><use href="#i-folder-01"/></svg>Backups</a>
       <a href="#reports" data-page="reports"><svg><use href="#i-information-circle"/></svg>Crash reports<span class="count warn" id="nav-reports"></span></a>
+      <a href="#journal" data-page="journal"><svg><use href="#i-search-01"/></svg>Journal</a>
     </nav>
 
     <div class="side-foot">
@@ -130,10 +132,60 @@
         <form class="inline-form" id="ban-form">
           <input name="target" placeholder="Player name" maxlength="16" required autocomplete="off" spellcheck="false" aria-label="Player name">
           <input name="reason" placeholder="Reason (optional)" maxlength="200" autocomplete="off" aria-label="Reason">
+          <select name="duration" aria-label="For how long">
+            <option value="">For good</option>
+            <option value="1h">1 hour</option>
+            <option value="12h">12 hours</option>
+            <option value="1d">1 day</option>
+            <option value="7d">7 days</option>
+            <option value="30d">30 days</option>
+          </select>
           <button type="submit" class="destructive">Ban</button>
         </form>
         <ul class="rows" id="bans"></ul>
         <p class="empty" id="bans-none">Nobody is banned.</p>
+      </article>
+
+      <article class="plate card">
+        <header class="card-head"><h2>Banned addresses</h2></header>
+        <form class="inline-form" id="ban-ip-form">
+          <input name="ip" placeholder="IPv4 or IPv6 address" maxlength="45" required autocomplete="off" spellcheck="false" aria-label="Address">
+          <input name="reason" placeholder="Reason (optional)" maxlength="200" autocomplete="off" aria-label="Reason">
+          <button type="submit" class="destructive">Ban address</button>
+        </form>
+        <ul class="rows" id="ip-bans"></ul>
+        <p class="empty" id="ip-bans-none">No address is banned.</p>
+      </article>
+    </section>
+
+    <!-- World -->
+    <section class="page" data-page="world" hidden>
+      <div class="grid-2">
+        <article class="plate card">
+          <header class="card-head"><h2>Time</h2></header>
+          <div class="button-row" id="time-buttons"></div>
+        </article>
+        <article class="plate card">
+          <header class="card-head"><h2>Weather</h2></header>
+          <div class="button-row" id="weather-buttons"></div>
+        </article>
+      </div>
+      <article class="plate card">
+        <header class="card-head"><h2>Game rules</h2></header>
+        <form class="inline-form" id="gamerule-form">
+          <input name="rule" placeholder="Rule, like keep_inventory" maxlength="64" required autocomplete="off" spellcheck="false" aria-label="Game rule" list="gamerules">
+          <input name="value" placeholder="true, false or a number" maxlength="12" required autocomplete="off" spellcheck="false" aria-label="Value">
+          <button type="submit" class="primary">Set</button>
+        </form>
+        <datalist id="gamerules"></datalist>
+      </article>
+    </section>
+
+    <!-- Journal -->
+    <section class="page" data-page="journal" hidden>
+      <article class="plate card">
+        <ul class="rows" id="journal"></ul>
+        <p class="empty" id="journal-none">Nothing has been changed through the panel or the API yet.</p>
       </article>
     </section>
 
