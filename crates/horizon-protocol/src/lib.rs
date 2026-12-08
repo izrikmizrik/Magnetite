@@ -9,6 +9,7 @@ pub mod attachment_sync;
 pub mod buf;
 pub mod chunk;
 pub mod connection;
+pub mod content_delivery;
 pub mod crypto;
 pub mod custom_book;
 pub mod entity_data;

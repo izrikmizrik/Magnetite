@@ -67,6 +67,8 @@ fn uses_registered_payload_codec(channel: &str, play: bool, clientbound: bool) -
     match channel {
         "minecraft:brand" => true,
         crate::mod_list::CHANNEL => !play && !clientbound,
+        // Configuration both ways; its codec keeps every message below vanilla's limits.
+        crate::content_delivery::CHANNEL => !play,
         "horizon:block_registry" => !play,
         crate::quiet::CHANNEL => {
             if play {
@@ -229,6 +231,7 @@ mod tests {
             ("minecraft:brand", [true, true, true, true]),
             ("horizon:quiet_commands", [false, true, true, false]),
             ("horizon:mod_list", [true, false, false, false]),
+            ("horizon:content", [true, true, false, false]),
             ("horizon:attachment_sync", [false, false, false, true]),
             ("horizon:menu_extra", [true, true, false, true]),
             ("horizon:anvil_cost", [false, false, false, true]),
