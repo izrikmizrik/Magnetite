@@ -349,9 +349,12 @@ Keep it: with a new key players are warned that the server may have been replace
 What a player takes depends on the launcher's "Mods from servers" setting:
 
 - "Off" (the default): a server with required mods turns the player away.
-- "From the mod platform only": only mods published on Magnetite's mod platform.
+- "From the mod platform only": only mods published on Magnetite's mod platform. The client
+  downloads them from the platform, not from the server.
 - "Allow, with limits": any mod, once the player agrees. The mod may not call the file, clipboard,
-  microphone, screenshot or player profile functions, or the client refuses it.
+  microphone, screenshot or player profile functions or ask for more than 256 MiB of memory at the
+  start, or the client refuses it. Such a mod names its payload channels `<mod id>:...`: other
+  channels will be closed to it.
 - "Allow every function": the same, without the limits.
 
 The answer is kept for the server's key and the mods' hashes: a new version of a mod asks again.

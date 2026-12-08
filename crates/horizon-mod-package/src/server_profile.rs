@@ -24,6 +24,56 @@ pub const DENIED: &[&str] = &[
     "profile_by_uuid",
 ];
 
+/// The most memory a server's mod may have, in MiB: what its module asks for at the start is
+/// checked here, the runtime caps its growth at this.
+pub const MEMORY_MIB: u64 = 256;
+
+/// The memory `module` asks for at the start, in MiB (its memories' minimum pages, summed).
+pub fn initial_memory_mib(module: &[u8]) -> Result<u64, String> {
+    let mut pages = 0u64;
+    let mut add = |ty: wasmparser::MemoryType| {
+        let page = ty.page_size_log2.map_or(65536, |log2| 1u64 << log2);
+        pages = pages.saturating_add(ty.initial.saturating_mul(page) >> 16);
+    };
+    for payload in wasmparser::Parser::new(0).parse_all(module) {
+        match payload.map_err(|e| e.to_string())? {
+            wasmparser::Payload::MemorySection(reader) => {
+                for memory in reader {
+                    add(memory.map_err(|e| e.to_string())?);
+                }
+            }
+            wasmparser::Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    if let wasmparser::TypeRef::Memory(ty) = import.map_err(|e| e.to_string())?.ty {
+                        add(ty);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(pages.saturating_mul(64).div_ceil(1024))
+}
+
+/// Whether a server's mod `mod_id` may send or hear the payload channel `channel`: only its own
+/// namespace (`<mod_id>:...`), so it can't speak for another mod or the game.
+pub fn channel_allowed(mod_id: &str, channel: &str) -> bool {
+    channel
+        .split_once(':')
+        .is_some_and(|(namespace, path)| namespace == mod_id && !path.is_empty())
+}
+
+/// Why `module` doesn't fit the restricted profile: its denied calls, and too much memory.
+/// Empty when it fits.
+pub fn refusals(module: &[u8]) -> Result<Vec<String>, String> {
+    let mut out = refused_calls(module)?;
+    let memory = initial_memory_mib(module)?;
+    if memory > MEMORY_MIB {
+        out.push(format!("{memory} MiB of memory (at most {MEMORY_MIB})"));
+    }
+    Ok(out)
+}
+
 /// The game's calls `module` imports, by method name, in the order it imports them.
 pub fn imported_calls(module: &[u8]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
@@ -111,5 +161,28 @@ mod tests {
                 .is_empty()
         );
         assert!(refused_calls(b"not wasm").is_err());
+    }
+
+    /// A module with one memory of `pages` 64 KiB pages.
+    fn with_memory(pages: u8) -> Vec<u8> {
+        let mut out = b"\0asm\x01\0\0\0".to_vec();
+        out.extend([5, 3, 1, 0, pages]);
+        out
+    }
+
+    #[test]
+    fn memory_and_channels_are_limited() {
+        assert_eq!(initial_memory_mib(&with_memory(16)).unwrap(), 1);
+        assert!(refusals(&with_memory(16)).unwrap().is_empty());
+        // 4097 pages: just over 256 MiB, written as a two-byte LEB128.
+        let mut big = b"\0asm\x01\0\0\0".to_vec();
+        big.extend([5, 4, 1, 0, 0x81, 0x20]);
+        assert_eq!(initial_memory_mib(&big).unwrap(), 257);
+        assert_eq!(refusals(&big).unwrap(), ["257 MiB of memory (at most 256)"]);
+        assert!(channel_allowed("wings", "wings:flap"));
+        assert!(!channel_allowed("wings", "minecraft:brand"));
+        assert!(!channel_allowed("wings", "wingsx:flap"));
+        assert!(!channel_allowed("wings", "wings:"));
+        assert!(!channel_allowed("wings", "wings"));
     }
 }

@@ -313,7 +313,7 @@ fn ready_for(
             let path = store.path(hash);
             let checked = horizon_mod_package::Package::read(&path)
                 .and_then(|package| package.wasm(&path))
-                .and_then(|module| horizon_mod_package::server_profile::refused_calls(&module));
+                .and_then(|module| horizon_mod_package::server_profile::refusals(&module));
             let reason = match checked {
                 Ok(refused) if refused.is_empty() => continue,
                 Ok(refused) => format!(
@@ -396,6 +396,64 @@ fn setting_at(root: &std::path::Path) -> ServerMods {
     std::fs::read_to_string(root.join(SETTING_FILE))
         .map(|text| ServerMods::parse(text.trim()))
         .unwrap_or_default()
+}
+
+/// The server's mods put in the cache from the mod platform, each the version whose file has the
+/// mod's hash, checked as the launcher checks what it installs. A mod the platform doesn't
+/// publish, took down or can't give is an error.
+fn from_platform(
+    store: &Store,
+    index: &horizon_mod_package::index::Index,
+    mods: &[&Item],
+    fetch: &dyn Fn(&str, u64) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    let unknown: Vec<&str> = mods
+        .iter()
+        .filter(|m| published(index, &m.hash).is_none())
+        .map(|m| m.name.as_str())
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "the server's mods {} are not on Magnetite's mod platform",
+            unknown.join(", ")
+        ));
+    }
+    for item in mods {
+        let (project, version) = published(index, &item.hash).expect("checked above");
+        let path = store.path(&item.hash);
+        if store.contains(&item.hash) {
+            continue;
+        }
+        let fail = |e: String| format!("{} from the mod platform: {e}", project.name);
+        let bytes = fetch(&version.file.url, version.file.size).map_err(fail)?;
+        let mut download = store
+            .download(item.hash, bytes.len() as u64)
+            .map_err(|e| fail(e.to_string()))?;
+        download.push(0, &bytes).map_err(|e| fail(e.to_string()))?;
+        download.finish().map_err(|e| fail(e.to_string()))?;
+        if let Err(e) = horizon_mod_package::index::check_file(index, project, version, &path) {
+            let _ = std::fs::remove_file(&path);
+            return Err(fail(e));
+        }
+    }
+    Ok(())
+}
+
+/// The platform's project and version whose file is `hash`.
+fn published<'a>(
+    index: &'a horizon_mod_package::index::Index,
+    hash: &Hash,
+) -> Option<(
+    &'a horizon_mod_package::index::Project,
+    &'a horizon_mod_package::index::Version,
+)> {
+    let hex = horizon_server_content::hex(hash);
+    index.projects.iter().find_map(|p| {
+        p.versions
+            .iter()
+            .find(|v| v.file.sha256.eq_ignore_ascii_case(&hex))
+            .map(|v| (p, v))
+    })
 }
 
 /// What the player is asked about a server's mods.
@@ -485,31 +543,20 @@ fn decide(
             ));
         }
         ServerMods::Verified => {
+            // Taken from the mod platform, not the server: the platform's hash, takedowns and
+            // signature are what vouch for them.
             let home = crate::logging::game_home();
-            let published =
-                crate::mod_registry::load_index(&home, &crate::mod_registry::location())
-                    .ok()
-                    .map(|index| {
-                        index
-                            .projects
-                            .iter()
-                            .flat_map(|p| &p.versions)
-                            .map(|v| v.file.sha256.to_ascii_lowercase())
-                            .collect::<std::collections::HashSet<_>>()
-                    })
-                    .unwrap_or_default();
-            let unknown: Vec<&str> = mods
-                .iter()
-                .filter(|m| !published.contains(&horizon_server_content::hex(&m.hash)))
-                .map(|m| m.name.as_str())
-                .collect();
-            if unknown.is_empty() {
-                return Decision::Take { full_access: false };
-            }
-            return Decision::Refuse(format!(
-                "the server's mods {} are not on Magnetite's mod platform",
-                unknown.join(", ")
-            ));
+            let taken = Store::open(root)
+                .map_err(|e| e.to_string())
+                .and_then(|store| {
+                    let index =
+                        crate::mod_registry::load_index(&home, &crate::mod_registry::location())?;
+                    from_platform(&store, &index, mods, &crate::mod_registry::download)
+                });
+            return match taken {
+                Ok(()) => Decision::Take { full_access: false },
+                Err(e) => Decision::Refuse(e),
+            };
         }
         ServerMods::Allow | ServerMods::AllowAll => {}
     }
@@ -929,5 +976,78 @@ pub mod models {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A platform index with one mod whose file is `bytes`, maybe taken down.
+    fn index(bytes: &[u8], revoked: bool) -> horizon_mod_package::index::Index {
+        let sha = horizon_mod_package::index::sha256(bytes);
+        let project = serde_json::json!({
+            "id": "wings", "kind": "mod", "name": "Wings", "summary": "Wings",
+            "license": "MIT", "source": "https://github.com/someone/wings",
+            "versions": [{ "version": "1.0", "api": "0.2", "game": crate::mod_registry::GAME,
+                "side": "both", "capabilities": ["registries"],
+                "file": { "name": "wings-1.0.hmod", "url": "https://example.org/wings.hmod",
+                    "size": bytes.len(), "sha256": sha } }]
+        });
+        let revoked = match revoked {
+            true => serde_json::json!([{ "id": "wings", "reason": "malware" }]),
+            false => serde_json::json!([]),
+        };
+        let text = serde_json::json!({ "schema": 1, "projects": [project], "revoked": revoked })
+            .to_string();
+        horizon_mod_package::index::Index::parse_local(&text).unwrap()
+    }
+
+    fn item(bytes: &[u8]) -> Item {
+        Item {
+            hash: horizon_server_content::sha256(bytes),
+            size: bytes.len() as u64,
+            kind: Kind::WasmMod,
+            name: "wings-1.0.hmod".into(),
+            required: true,
+        }
+    }
+
+    #[test]
+    fn published_mods_come_from_the_platform_and_others_are_refused() {
+        let root = std::env::temp_dir().join(format!("horizon-platform-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let bytes = horizon_mod_package::Package::write_files(
+            "id = \"wings\"\nname = \"Wings\"\nversion = \"1.0\"\napi = \"0.2\"\nside = \"both\"\ncapabilities = [\"registries\"]\n",
+            &[],
+        )
+        .unwrap();
+        let wings = item(&bytes);
+        let fetched = std::cell::Cell::new(0);
+        let fetch = |url: &str, max: u64| {
+            assert_eq!(url, "https://example.org/wings.hmod");
+            assert_eq!(max, bytes.len() as u64);
+            fetched.set(fetched.get() + 1);
+            Ok(bytes.clone())
+        };
+        from_platform(&store, &index(&bytes, false), &[&wings], &fetch).unwrap();
+        assert_eq!(std::fs::read(store.path(&wings.hash)).unwrap(), bytes);
+        // In the cache: not fetched again.
+        from_platform(&store, &index(&bytes, false), &[&wings], &fetch).unwrap();
+        assert_eq!(fetched.get(), 1);
+        // A mod the platform doesn't list, and one it took down.
+        let other = item(b"a server's own build");
+        let why = from_platform(&store, &index(&bytes, false), &[&other], &fetch).unwrap_err();
+        assert!(why.contains("not on Magnetite's mod platform"), "{why}");
+        let fresh = Store::open(root.join("again")).unwrap();
+        let why = from_platform(&fresh, &index(&bytes, true), &[&wings], &fetch).unwrap_err();
+        assert!(why.contains("taken down"), "{why}");
+        assert!(!fresh.contains(&wings.hash));
+        // The platform gives other bytes than it lists: nothing is kept.
+        let lying = |_: &str, _: u64| Ok(b"something else entirely".to_vec());
+        assert!(from_platform(&fresh, &index(&bytes, false), &[&wings], &lying).is_err());
+        assert!(!fresh.contains(&wings.hash));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
