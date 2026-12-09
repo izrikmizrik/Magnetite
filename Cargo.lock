@@ -2052,6 +2052,7 @@ dependencies = [
  "horizon-core",
  "horizon-engine-slots",
  "horizon-game-discovery",
+ "horizon-gpu",
  "horizon-guest-stack",
  "horizon-hdr",
  "horizon-hooks",
