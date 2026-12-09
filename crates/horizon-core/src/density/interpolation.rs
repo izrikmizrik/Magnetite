@@ -466,6 +466,13 @@ fn lerp(alpha: f32, first: f32, second: f32) -> f32 {
     first + alpha * (second - first)
 }
 impl DensitySampler for InterpolatedSampler {
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::Interpolated {
+            input: &self.input,
+            cell_size: self.cell_size,
+            inverse: self.inverse,
+        })
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

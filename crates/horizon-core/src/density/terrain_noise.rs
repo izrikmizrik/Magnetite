@@ -34,6 +34,9 @@ struct ShiftBSampler {
     noise: Arc<dyn Noise>,
 }
 impl DensitySampler for ShiftBSampler {
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::ShiftB { noise: &self.noise })
+    }
     fn sample_value(
         &self,
         _: &mut SamplerContext,

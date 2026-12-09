@@ -51,6 +51,14 @@ pub trait Noise: std::fmt::Debug + Send + Sync {
     fn as_perlin(&self) -> Option<&PerlinNoise> {
         None
     }
+    /// This noise as a [`SmearedPerlinNoise`], as [`Self::as_perlin`].
+    fn as_smeared(&self) -> Option<&SmearedPerlinNoise> {
+        None
+    }
+    /// This noise as a [`NoiseStack`], as [`Self::as_perlin`].
+    fn as_stack(&self) -> Option<&NoiseStack> {
+        None
+    }
 }
 
 impl Noise for PerlinNoise {
@@ -89,6 +97,9 @@ impl Noise for PerlinNoise {
     }
 }
 impl Noise for SmearedPerlinNoise {
+    fn as_smeared(&self) -> Option<&SmearedPerlinNoise> {
+        Some(self)
+    }
     fn range(&self) -> Result<[f32; 2], NanRange> {
         SmearedPerlinNoise::range(self)
     }
@@ -159,6 +170,9 @@ impl NoiseStack {
     }
 }
 impl Noise for NoiseStack {
+    fn as_stack(&self) -> Option<&NoiseStack> {
+        Some(self)
+    }
     fn range(&self) -> Result<[f32; 2], NanRange> {
         Ok(self.range)
     }
