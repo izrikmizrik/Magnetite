@@ -1,0 +1,28 @@
+﻿loaded resources in 1.82s
+seeded generator in 205.57ms
+generated 1024 proto chunks with 1 threads in 4.65s: 220.4 chunks/s (4.5 ms/chunk/thread)
+  cpu time 0.0 ms/chunk
+  per chunk: biomes 0.21 ms, noise 2.41 ms, surface 1.14 ms, carvers 0.49 ms
+BENCH {"biomes_ms_chunk":0.2113052734375,"carvers_ms_chunk":0.48870869140625,"chunks":1024,"cpu_s":0.0,"noise_ms_chunk":2.4071302734375,"phase":"proto","structures_ms_chunk":0.2491646484375,"surface_ms_chunk":1.14227001953125,"threads":1,"wall_s":4.6468976}
+BENCH {"chunks":900,"phase":"decorate","wall_s":2.7008074}
+decorated 900 chunks in 2.70s: 333.2 chunks/s; feature roots placed 53759, unsupported 0, failed 0
+structure minecraft:ancient_city start chunk (-18, -18) box [-406, -64, -411]..[-164, -10, -167]
+structure minecraft:ancient_city start chunk (11, -11) box [55, -64, -299]..[297, -10, -58]
+structure minecraft:mineshaft start chunk (-16, -11) box [-341, 7, -235]..[-180, 33, -113]
+structure minecraft:mineshaft start chunk (-16, 2) box [-329, -61, -41]..[-185, -34, 125]
+structure minecraft:mineshaft start chunk (-12, 14) box [-254, -32, 140]..[-137, -14, 267]
+structure minecraft:mineshaft start chunk (-4, -22) box [-106, 3, -405]..[1, 23, -254]
+structure minecraft:mineshaft start chunk (-4, 1) box [-127, 33, -32]..[28, 52, 109]
+structure minecraft:mineshaft start chunk (-3, 10) box [-117, 21, 112]..[6, 39, 223]
+structure minecraft:mineshaft start chunk (-1, 14) box [-103, 5, 162]..[65, 24, 276]
+structure minecraft:mineshaft start chunk (1, -14) box [-54, 11, -302]..[87, 28, -124]
+structure minecraft:mineshaft start chunk (4, -1) box [-9, -57, -84]..[149, -37, 73]
+structure minecraft:mineshaft start chunk (12, -14) box [120, 16, -272]..[275, 43, -155]
+structure minecraft:ocean_ruin_cold start chunk (-16, 5) box [-256, 90, 80]..[-251, 96, 86]
+structure minecraft:ocean_ruin_cold start chunk (7, 5) box [112, 90, 75]..[118, 96, 80]
+structure minecraft:ruined_portal start chunk (1, 0) box [15, 12, 1]..[21, 18, 5]
+structure minecraft:shipwreck start chunk (-8, 2) box [-139, 90, 43]..[-116, 98, 51]
+structure minecraft:shipwreck start chunk (11, 10) box [176, 90, 160]..[184, 98, 183]
+structure minecraft:trial_chambers start chunk (-14, 4) box [-316, -59, 5]..[-201, 18, 142]
+structure minecraft:trial_chambers start chunk (0, 14) box [-42, -57, 140]..[93, 7, 283]
+block entities: 300

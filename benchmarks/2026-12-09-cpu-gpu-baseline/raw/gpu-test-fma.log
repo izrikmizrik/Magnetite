@@ -1,0 +1,34 @@
+﻿cargo :    Compiling horizon-gpu v0.1.0 (D:\Завантаження\Новая папка (6)\Magnetite-main\crates\horizon-gpu)
+At line:1 char:681
++ ... t-fma.log'; cargo test --profile fast -p horizon-gpu -- --nocapture * ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ho...es\horizon-gpu):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `fast` profile [optimized] target(s) in 3.77s
+     Running unittests src\lib.rs (D:\mag-target\fast\deps\horizon_gpu-fa4538e2806c4872.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\hip_noise.rs (D:\mag-target\fast\deps\hip_noise-259ecb142fb5a2bd.exe)
+
+running 1 test
+AMD Radeon RX 7600 seed 0: 18 layers, 1048576 points, CPU 449.1 ms (1 thread), GPU 11.9 ms with copies, 957983 mismatch
+es
+
+thread 'hip_perlin_stack_matches_cpu_bits' (4964) panicked at crates\horizon-gpu\tests\hip_noise.rs:150:13:
+seed 0: point [-6917268.979542222, -133.75911300845615, -2029772.1543279267] CPU 0.11335231 (0x3de82542) GPU 0.11335237
+ (0x3de8254a)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test hip_perlin_stack_matches_cpu_bits ... FAILED
+
+failures:
+
+failures:
+    hip_perlin_stack_matches_cpu_bits
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.85s
+
+error: test failed, to rerun pass `-p horizon-gpu --test hip_noise`

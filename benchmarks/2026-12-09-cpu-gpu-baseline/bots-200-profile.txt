@@ -1,0 +1,37 @@
+profile-20261208-230327Z.hzperf: dedicated server, 120.1 s, Horizon 0.1.0 release, Windows x86_64, 16 threads
+health  TPS 20.0/20 (1m 20.0) · MSPT avg 41.3 · worst-second p95 60.7 · max 64.2 ms · 36 of 2,400 ticks over 50 ms
+        CPU 1.7 cores (system 0.0 of 16) · RSS 946 MB (+95 MB over the window) · 200 players · 1,978 chunks · 1,364 entities
+tick phases                      ms/tick   %MSPT  cpu ms  waited
+  level_overworld                   41.3    99.8    35.0     6.3   [s:level_overworld]
+    level_tick                      40.9    98.7    34.6     6.3   [s:level_tick]
+      tick_lan                      22.1    53.3    15.9     6.1   [s:tick_lan]
+        lan_guests                   5.9    14.2     5.8     0.0   [s:lan_guests]
+        lan_tick_level               3.7     9.0     3.6     0.1   [s:lan_tick_level]
+          lan_track_entities         2.6     6.3     2.5     0.1   [s:lan_track_entities]
+          lan_chunks                 1.0     2.4     1.0     0.0   [s:lan_chunks]
+        lan_entity_states            0.9     2.1     0.9     0.0   [s:lan_entity_states]
+      tick_mobs                      9.9    23.9     9.9     0.0   [s:tick_mobs]
+        tick_creature_entities       5.4    13.2     5.4     0.0   [s:tick_creature_entities]
+          creature_loop              3.0     7.2     3.0     0.0   [s:creature_loop]
+          creature_prepare           2.2     5.4     2.2     0.0   [s:creature_prepare]
+        spawn_natural                4.3    10.4     4.3     0.0   [s:spawn_natural]
+          sn_attempts                3.7     9.0     3.7     0.0   [s:sn_attempts]
+      tick_blocks                    2.9     7.1     2.9     0.0   [s:tick_blocks]
+        random_ticks                 1.7     4.1     1.7     0.0   [s:random_ticks]
+      tick_items                     2.3     5.6     2.3     0.0   [s:tick_items]
+      tick_block_entities            1.1     2.6     1.0     0.0   [s:tick_block_entities]
+      tick_lan_packets               0.7     1.7     0.7     0.0   [s:tick_lan_packets]
+        lan_drain                    0.6     1.3     0.6     0.0   [s:lan_drain]
+worst   91.8 ms at 0.5 s (level_overworld 91.8, close_idle_levels 0.0) [k:2310]
+        90.6 ms at 0.4 s (level_overworld 90.5, close_idle_levels 0.0) [k:2309]
+        64.2 ms at 102.6 s (level_overworld 64.2, close_idle_levels 0.0) [k:4352]
+        62.9 ms at 107.1 s (level_overworld 62.9, close_idle_levels 0.0) [k:4443]
+        62.9 ms at 109.5 s (level_overworld 62.8, close_idle_levels 0.0) [k:4491]
+net     out 24.8 MiB/s, in 122 KiB/s · per player out p50 156 KiB/s p95 168 KiB/s max 181 KiB/s [n:p6 max]
+memory  unattributed_mb 745 MB (+57) [m:unattributed_mb] · total_mb 86 MB (+4) [m:chunk_send.total_mb] · total_mb 83 MB (+33) [m:columns.total_mb]
+world   minecraft:overworld 1,987 chunks 1,365 entities [d:minecraft:overworld]
+        by entity type (sampled ms/tick): minecraft:skeleton 0.4 [e:minecraft:skeleton] · minecraft:zombie 0.4 [e:minecraft:zombie] · minecraft:creeper 0.4 [e:minecraft:creeper] · minecraft:bat 0.3 [e:minecraft:bat]
+workers generate 0.07 cores · decorate 0.03 · light 0.02 · finish 0.00 · other 0.00 (server)
+cost    spans 0.11 ms/tick (0.25% of the tick thread) · 0 samples dropped
+note    chunk coordinates and entity/block type names are included; no names, UUIDs, addresses, seed or world name
+next    horizon-perf query ticks --worst 5 --side server · horizon-perf query series h:mspt_p95 s:level_overworld --from -900 --side server · horizon-perf query memory --diff --side server

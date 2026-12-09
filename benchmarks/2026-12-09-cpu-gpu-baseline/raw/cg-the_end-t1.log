@@ -1,0 +1,9 @@
+﻿loaded resources in 1.82s
+seeded generator in 92.56ms
+generated 1024 proto chunks with 1 threads in 351.69ms: 2911.6 chunks/s (0.3 ms/chunk/thread)
+  cpu time 0.0 ms/chunk
+  per chunk: biomes 0.02 ms, noise 0.27 ms, surface 0.00 ms, carvers 0.01 ms
+BENCH {"biomes_ms_chunk":0.01993896484375,"carvers_ms_chunk":0.010759863281249999,"chunks":1024,"cpu_s":0.0,"noise_ms_chunk":0.26822929687499997,"phase":"proto","structures_ms_chunk":0.02511201171875,"surface_ms_chunk":0.000533203125,"threads":1,"wall_s":0.3516941}
+BENCH {"chunks":900,"phase":"decorate","wall_s":0.0260397}
+decorated 900 chunks in 26.04ms: 34562.6 chunks/s; feature roots placed 1800, unsupported 0, failed 0
+block entities: 0
