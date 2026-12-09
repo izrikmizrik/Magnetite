@@ -103,3 +103,15 @@ started up to 15 OS threads with 136 MB stacks on every call. Two calls in entit
 Whole-tick numbers move by a few ms between runs of the same code (41.3, 43.4 and 48.0 before the change); the
 locator bar's own span and its wait (6.5 ms to 0.1) are the measurement that holds. Packets, their order per
 player, and what each player sees are unchanged.
+
+Two follow-ups measured on the same build and world, and not kept:
+
+| Run (200 bots) | MSPT avg | locator bar |
+|---|---:|---:|
+| the locator bar's bodies queued as one batch per player (`raw/bots200-batch2.json`) | 37.8 | 5.1 |
+| the same with `HORIZON_PARALLEL_TICK=1` (`raw/bots200-parallel2.json`) | 36.5 | 5.1 |
+
+Batching gives nothing (the queueing was not the cost), so it was reverted. The parallel tick gives nothing here
+either: the phases it shares out are not the heavy ones in this run (natural spawning stays serial unless the
+`upstream-parallel-mobs` feature is built). Three earlier runs were thrown away: a stray `grep` over the whole
+drive ran beside them.
