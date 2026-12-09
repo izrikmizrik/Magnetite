@@ -81,3 +81,25 @@ what limits a full server here.
 points, three seeds. **0 differing values**; one CPU thread about 440 ms, the RX 7600 10.4 ms including the copies.
 Built with `HORIZON_GPU_HIP_FLAGS=-ffp-contract=fast` (fused multiply-add allowed), 958,000 of the 1,048,576
 values differ: the test catches a GPU that rounds differently.
+
+## Stage 1, first step: the locator bar's helper threads
+
+The same 200-bot run, with finer spans inside `tick_lan`, found half of it in one call:
+`lan_update_waypoints` (the locator bar, `ServerWaypointManager`), 12.7 ms a tick, 6.5 ms of it waiting.
+Its moves were already worked out by receiver on several threads, but `horizon_threads::par_chunks_mut`
+started up to 15 OS threads with 136 MB stacks on every call. Two calls in entity tracking did the same.
+
+1. The three calls go to the tick's helper pool (`horizon_client::parallel::par_chunks_mut`).
+2. The locator bar's packets (one per pair of players that moved, as vanilla sends them) are encoded on the
+   pool too; the tick thread only queues the bytes, each player's in their order.
+
+| Run (200 bots) | MSPT avg | p95 | p99 | Ticks > 50 ms | `tick_lan` | locator bar |
+|---|---:|---:|---:|---:|---:|---:|
+| before, spans build (`raw/bots200-spans.json`) | 43.4 | 48.7 | 57.4 | 128 | 23.2 | (in 11.9) |
+| before, finer spans (`raw/bots200-spans2.json`) | 48.0 | 55.2 | 60.5 | — | 25.4 | 12.7 |
+| helper pool (`raw/bots200-pool.json`) | 39.2 | 44.1 | 49.3 | 64 | 18.3 | 6.4 |
+| + encoding on the pool (`raw/bots200-encode.json`, `bots-200-after-waypoints.hzperf`) | 35.8 | 39.7 | 46.9 | 12 | 16.4 | 5.1 |
+
+Whole-tick numbers move by a few ms between runs of the same code (41.3, 43.4 and 48.0 before the change); the
+locator bar's own span and its wait (6.5 ms to 0.1) are the measurement that holds. Packets, their order per
+player, and what each player sees are unchanged.

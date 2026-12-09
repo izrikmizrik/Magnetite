@@ -1007,6 +1007,14 @@ impl Guest {
         }
         removed
     }
+    /// [`Self::send`] of `packet` already encoded to `body` (on another thread): for packets
+    /// that are no ping and that `note_change` ignores, so only the bytes are needed.
+    pub fn send_encoded(&self, body: Vec<u8>) {
+        if !self.participates_online() {
+            return;
+        }
+        self.sender.send(body);
+    }
     pub fn send_all(&self, packets: &[play::Clientbound]) {
         for p in packets {
             self.send(p);
