@@ -40,6 +40,8 @@ use std::{
 };
 
 mod biome_regions;
+#[cfg(feature = "agent-control")]
+mod build;
 mod missing_mods;
 pub(crate) use missing_mods::is_missing_mods_refusal;
 pub(super) mod events;
