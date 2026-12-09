@@ -1,0 +1,12 @@
+﻿loaded resources in 1.73s
+seeded generator in 92.29ms
+generated 1024 proto chunks with 8 threads in 358.00ms: 2860.4 chunks/s (2.8 ms/chunk/thread)
+  cpu time 0.0 ms/chunk
+  per chunk: biomes 0.09 ms, noise 0.38 ms, surface 1.42 ms, carvers 0.35 ms
+BENCH {"biomes_ms_chunk":0.0860294921875,"carvers_ms_chunk":0.3499033203125,"chunks":1024,"cpu_s":0.0,"noise_ms_chunk":0.38052617187500004,"phase":"proto","structures_ms_chunk":0.5345687499999999,"surface_ms_chunk":1.41877939453125,"threads":8,"wall_s":0.3579967}
+BENCH {"chunks":900,"phase":"decorate","wall_s":0.0598618}
+decorated 900 chunks in 59.86ms: 15034.6 chunks/s; feature roots placed 17822, unsupported 0, failed 0
+structure minecraft:bastion_remnant start chunk (-17, -8) box [-317, 32, -177]..[-251, 87, -128]
+structure minecraft:bastion_remnant start chunk (11, -16) box [129, 31, -287]..[192, 95, -232]
+structure minecraft:ruined_portal_nether start chunk (1, 0) box [16, 28, 1]..[26, 43, 16]
+block entities: 1

@@ -1,0 +1,96 @@
+﻿cargo :    Compiling horizon-world v0.1.0 (D:\Завантаження\Новая папка (6)\Magnetite-main\crates\horizon-world)
+At line:1 char:629
++ ... ntory.log'; cargo run --profile fast -p horizon-world --example densi ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ho...\horizon-world):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+   Compiling horizon-core v0.1.0 (D:\Завантаження\Новая папка (6)\Magnetite-main\crates\horizon-core)
+   Compiling horizon-assets v0.1.0 (D:\Завантаження\Новая папка (6)\Magnetite-main\crates\horizon-assets)
+    Finished `fast` profile [optimized] target(s) in 36.54s
+     Running `D:\mag-target\fast\examples\density_inventory.exe .local/horizon-client/26.3`
+minecraft:overworld: 1617816 bytes of debug text
+      43  Add
+      47  BinarySampler
+       1  BlendDensitySampler
+     128  CachingDensitySampler
+       8  Clamp
+     953  Constant
+      19  ConstantSampler
+      13  ContextBoundSampler
+      12  GradientSampler
+    1062  GradientTable
+       5  InterpolatedSampler
+       5  IntervalSelectSampler
+       6  LeakyRelu
+      14  LerpSampler
+       5  Maximum
+       6  Minimum
+      87  Multiply
+     354  Multipoint
+     354  MultipointSpline
+    1062  NoiseLayer
+     129  NoiseSampler
+     162  NoiseStack
+    1062  PerlinNoise
+       7  RangeChoiceSampler
+      20  Sampler
+      33  ShiftBSampler
+      33  ShiftedNoiseSampler
+     122  SliceSampler
+     120  SmearedPerlinNoise
+       5  Some
+    1290  SplinePoint
+       9  SplineSampler
+     178  UnarySampler
+     122  Y
+minecraft:the_nether: 57989 bytes of debug text
+       1  Add
+       1  BinarySampler
+       1  BlendDensitySampler
+       1  Clamp
+       2  Constant
+       1  ConstantSampler
+       1  ContextBoundSampler
+       2  GradientSampler
+      40  GradientTable
+       1  InterpolatedSampler
+       3  LerpSampler
+       1  Multiply
+      40  NoiseLayer
+       3  NoiseSampler
+       3  NoiseStack
+      40  PerlinNoise
+       4  Sampler
+      40  SmearedPerlinNoise
+       1  Some
+       4  UnarySampler
+minecraft:the_end: 59922 bytes of debug text
+       2  Add
+       3  BinarySampler
+       1  BlendDensitySampler
+       1  CachingDensitySampler
+       2  Clamp
+       2  Constant
+       1  ConstantSampler
+       1  ContextBoundSampler
+       1  DistanceToPointSampler
+       1  EndIslandSampler
+       2  GradientSampler
+      41  GradientTable
+       1  InterpolatedSampler
+       3  LerpSampler
+       1  Maximum
+       2  Multiply
+      40  NoiseLayer
+       3  NoiseSampler
+       3  NoiseStack
+      40  PerlinNoise
+       4  Sampler
+       1  SimplexNoise
+       3  SliceSampler
+      40  SmearedPerlinNoise
+       1  Some
+       1  SubtractFrom
+       8  UnarySampler
+       3  Y
