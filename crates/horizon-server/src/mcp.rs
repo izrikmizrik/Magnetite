@@ -291,12 +291,23 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "build",
-        what: "Build shapes in the overworld from a plan: the game MCP's builder (set, box, line, cylinder, sphere, cone, roof, arch, repeat), run as vanilla fill and setblock commands. Roads and terraforming need the game's own build (a player's world)",
+        what: "Build in the overworld from a plan: the game MCP's builder (set, box, line, cylinder, sphere, cone, roof, arch, repeat, road, terraform), run by the game as an operator. Roads and terraforming follow the ground; build_undo takes a build back",
         args: &[(
             "plan",
             "object",
             "{\"origin\": [x, y, z], \"rotation\": 0|90|180|270, \"mirror\", \"seed\", \"dry_run\": true to count only, \"ops\": [{\"op\": \"box\", \"from\": [0,0,0], \"to\": [4,3,4], \"block\": \"stone_bricks\", \"mode\": \"hollow\"}, ...]}",
             true,
+        )],
+        destructive: true,
+    },
+    Tool {
+        name: "build_undo",
+        what: "Put back what the last builds replaced (30 at most, until the server stops)",
+        args: &[(
+            "steps",
+            "integer",
+            "how many builds to take back (default 1)",
+            false,
         )],
         destructive: true,
     },
@@ -457,6 +468,11 @@ fn request(name: &str, args: &Value) -> Result<(&'static str, String, Option<Val
             };
             ("POST", "/api/v1/world/build".into(), Some(plan))
         }
+        "build_undo" => (
+            "POST",
+            "/api/v1/world/build/undo".into(),
+            Some(json!({ "steps": args["steps"].as_u64().unwrap_or(1) })),
+        ),
         "photo" => {
             let shot = match &args["shot"] {
                 Value::Object(_) => args["shot"].clone(),

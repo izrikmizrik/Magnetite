@@ -52,7 +52,7 @@ pub struct Route {
 }
 
 /// Every endpoint `start` and [`route`] answer; a test checks the two agree.
-pub const ROUTES: [Route; 60] = [
+pub const ROUTES: [Route; 61] = [
     Route {
         method: "GET",
         path: "/api/v1/status",
@@ -379,8 +379,15 @@ pub const ROUTES: [Route; 60] = [
         method: "POST",
         path: "/api/v1/world/build",
         takes: "a build plan: `origin`, `rotation`, `mirror`, `seed`, `dry_run`, `ops` (the game MCP's `build` JSON)",
-        answers: "`commands`, `failed`, `output`; with `dry_run`, the commands it would run",
-        what: "Builds in the overworld as vanilla fill and setblock commands from the console; journaled",
+        answers: "`placed`, `skipped_unloaded`, `bounds`, `undo_depth`; with `dry_run`, `blocks` it would place",
+        what: "The game's own build in the overworld, as an operator: roads and terraforming follow the ground; journaled",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/world/build/undo",
+        takes: "`steps` (1 to 30, default 1)",
+        answers: "`undone_steps`, `restored_blocks`, `undo_depth`",
+        what: "Puts back what the last builds replaced (until the server stops); journaled",
     },
     Route {
         method: "POST",
@@ -1100,6 +1107,23 @@ fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
                 // A big plan takes the game a while: it runs between ticks.
                 c.set_reply_timeout(std::time::Duration::from_secs(120))?;
                 c.ask(&format!("build {plan}"))
+            }) {
+                Ok(reply) if reply.get("error").is_some() => Response::json(422, &reply),
+                Ok(reply) => Response::json(200, &reply),
+                Err(e) => Response::error(409, &format!("the game didn't answer: {e}")),
+            }
+        }
+        ("POST", "/api/v1/world/build/undo") => {
+            let steps = serde_json::from_slice::<Value>(&request.body)
+                .ok()
+                .and_then(|v| v["steps"].as_u64())
+                .unwrap_or(1);
+            if shared.state.lock().unwrap().phase != Phase::Running {
+                return Response::error(409, "the game isn't running right now");
+            }
+            match engine::Control::connect(&shared.dir).and_then(|mut c| {
+                c.set_reply_timeout(std::time::Duration::from_secs(120))?;
+                c.ask(&format!("build-undo {steps}"))
             }) {
                 Ok(reply) if reply.get("error").is_some() => Response::json(422, &reply),
                 Ok(reply) => Response::json(200, &reply),

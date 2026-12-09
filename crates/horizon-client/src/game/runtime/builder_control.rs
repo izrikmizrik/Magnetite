@@ -1794,6 +1794,95 @@ impl Game<'_> {
         })))
     }
 
+    /// A dedicated server's `build` (`POST /api/v1/world/build`): the game's own build, run in the level
+    /// this game is in (the console's, the overworld), as an operator. The ground under roads and
+    /// terraforming is read, stairs and doors turn with a rotated build, and the blocks it replaced go on
+    /// this server's undo stack ([`Self::undo_on_server`]).
+    pub(in crate::game) fn build_on_server(
+        &mut self,
+        req: BuildRequest,
+    ) -> std::result::Result<Value, String> {
+        let dry_run = req.dry_run;
+        let mirror = req.mirror;
+        let rotation = normalize_rotation(req.rotation).map_err(|e| e.to_string())?;
+        let intents = builder::rasterize(&req, &|x, z| self.surface_y_at(x, z), MAX_BUILD_BLOCKS)?;
+        let staged: BTreeMap<[i32; 3], StagedIntent> = intents
+            .into_iter()
+            .map(|(p, intent)| {
+                (
+                    p,
+                    StagedIntent {
+                        intent,
+                        transforms: vec![(mirror, rotation)],
+                    },
+                )
+            })
+            .collect();
+        let (placements, undo, skipped_unloaded, _) = self
+            .prepare_from_staged(staged, true, &BTreeMap::new())
+            .map_err(|e| e.to_string())?;
+        let bounds = compute_bounds(placements.iter().map(|p| p.pos));
+        let placed = placements.len();
+        if dry_run {
+            return Ok(json!({
+                "ok": true,
+                "dry_run": true,
+                "blocks": placed,
+                "skipped_unloaded": skipped_unloaded,
+                "bounds": bounds,
+            }));
+        }
+        for p in &placements {
+            self.put_block(p.pos, p.target_state)
+                .map_err(|e| e.to_string())?;
+        }
+        self.push_undo(undo);
+        Ok(json!({
+            "ok": true,
+            "placed": placed,
+            "skipped_unloaded": skipped_unloaded,
+            "bounds": bounds,
+            "undo_depth": self.builder.undo_stack.len(),
+        }))
+    }
+
+    /// A dedicated server's `build-undo`: puts back what the last `steps` builds replaced.
+    pub(in crate::game) fn undo_on_server(
+        &mut self,
+        steps: usize,
+    ) -> std::result::Result<Value, String> {
+        if self.builder.undo_stack.is_empty() {
+            return Err("nothing to undo".into());
+        }
+        let mut restore: BTreeMap<[i32; 3], String> = BTreeMap::new();
+        let mut popped = 0usize;
+        for _ in 0..steps.max(1) {
+            let Some(entry) = self.builder.undo_stack.pop() else {
+                break;
+            };
+            popped += 1;
+            // An older build's block wins: it is what was there before all of them.
+            restore.extend(entry.previous);
+        }
+        let restored = restore.len();
+        for (pos, state_str) in restore {
+            let parsed = parse_state(&state_str).map_err(|e| e.to_string())?;
+            let sid = self
+                .pack
+                .assets
+                .registry
+                .resolve(&parsed)
+                .map_err(|e| e.to_string())?;
+            self.put_block(pos, sid).map_err(|e| e.to_string())?;
+        }
+        Ok(json!({
+            "ok": true,
+            "undone_steps": popped,
+            "restored_blocks": restored,
+            "undo_depth": self.builder.undo_stack.len(),
+        }))
+    }
+
     fn execute_build_undo(&mut self, steps: usize, reply: &Sender<String>) -> Result<Handled> {
         if self.builder.undo_stack.is_empty() {
             return Err("nothing to undo".into());

@@ -54,12 +54,16 @@ impl Game<'_> {
                 _ if request.line.trim() == "memory" => self.memory_value(),
                 // A proxy reading whether it may send players here (transfer.rs).
                 _ if request.line.trim() == "transfer-status" => self.transfer_status(),
+                #[cfg(feature = "agent-control")]
+                _ if request.line.trim() == "build-undo" => self.build_undo(""),
                 Some(("server-events", since)) => {
                     super::events::since(since.trim().parse().unwrap_or(0))
                 }
                 Some(("management", rest)) => self.management(state, rest),
                 #[cfg(feature = "agent-control")]
                 Some(("build", text)) => self.build(state, text),
+                #[cfg(feature = "agent-control")]
+                Some(("build-undo", text)) => self.build_undo(text),
                 // A proxy moving a player here or away (transfer.rs, lan/arrivals.rs).
                 Some((verb, rest)) if verb.starts_with("player-") => {
                     self.player_request(verb, rest)
