@@ -1024,6 +1024,8 @@ struct Boot {
     /// open server's folder, and the questions waiting for a second tap.
     servers: Option<horizon_client::launcher_servers::Servers>,
     server_open: Option<std::path::PathBuf>,
+    /// The open server's Files and file pages.
+    files: ServerFiles,
     confirm_create_server: bool,
     confirm_ban: Option<usize>,
     /// Native mods on a PC (`native_build`): the build running, how the last one ended, whether
@@ -1150,6 +1152,7 @@ impl Boot {
             platform: Platform::default(),
             servers: None,
             server_open: None,
+            files: ServerFiles::default(),
             confirm_create_server: false,
             confirm_ban: None,
             native_build: None,
@@ -1829,6 +1832,7 @@ impl Boot {
             can_create: snapshot.program && !snapshot.busy && self.ctrl.files_ready,
             confirm_create: self.confirm_create_server,
             open,
+            files: self.files_view(),
         }
     }
 
@@ -1838,7 +1842,7 @@ impl Boot {
         use launcher_screen::Page;
         let on_page = matches!(
             self.launcher.as_ref().map(LauncherScreen::page),
-            Some(Page::Servers | Page::Server)
+            Some(Page::Servers | Page::Server | Page::ServerFiles | Page::ServerFile)
         );
         if on_page && self.servers.is_none() && !self.on_phone {
             match Servers::start(self.game_dir.clone()) {
@@ -1941,7 +1945,12 @@ impl Boot {
             }
             Action::ToggleServer(i) => snapshot.servers.get(*i).map(|s| toggle(&s.dir)),
             Action::OpenServer(i) => {
-                self.server_open = snapshot.servers.get(*i).map(|s| s.dir.clone());
+                let dir = snapshot.servers.get(*i).map(|s| s.dir.clone());
+                if dir != self.server_open {
+                    // Another server's files start at its folder.
+                    self.files = ServerFiles::default();
+                }
+                self.server_open = dir;
                 if let Some(l) = self.launcher.as_mut() {
                     l.set_page(Page::Server);
                 }
@@ -1961,6 +1970,14 @@ impl Boot {
                 })
             }
             Action::ServerPanel => open.clone().map(Job::PanelLink),
+            Action::ServerFiles
+            | Action::FilesUp
+            | Action::FilesEntry(_)
+            | Action::FileSave
+            | Action::FileReload => {
+                self.files_click(action);
+                None
+            }
             Action::ServerFolder => {
                 if let Some(dir) = &open
                     && !(self.open_folder)(dir)
@@ -2995,6 +3012,9 @@ impl Boot {
     /// A tap on the launcher.
     fn launcher_click(&mut self, event_loop: &ActiveEventLoop) {
         use launcher_screen::{Action, Page, Setting};
+        if self.editor_click() {
+            return;
+        }
         let Some(action) = self
             .launcher
             .as_ref()
@@ -3032,6 +3052,11 @@ impl Boot {
                 | Action::ServerPanel
                 | Action::ServerFolder
                 | Action::ServerExperiment(_)
+                | Action::ServerFiles
+                | Action::FilesUp
+                | Action::FilesEntry(_)
+                | Action::FileSave
+                | Action::FileReload
                 | Action::Player(..)
                 | Action::World(_)
         ) {
@@ -3267,6 +3292,11 @@ impl Boot {
             | Action::ServerPanel
             | Action::ServerFolder
             | Action::ServerExperiment(_)
+            | Action::ServerFiles
+            | Action::FilesUp
+            | Action::FilesEntry(_)
+            | Action::FileSave
+            | Action::FileReload
             | Action::Player(..)
             | Action::World(_) => {}
             Action::FlowBack => {
@@ -3556,6 +3586,9 @@ impl Boot {
             // A phone's typing comes through its system keyboard (`sync_system_keyboard`).
             return;
         }
+        if self.editor_key(event) {
+            return;
+        }
         let edit = match &event.logical_key {
             Key::Named(NamedKey::Backspace) => Edit::Backspace,
             Key::Named(NamedKey::Enter) => Edit::Enter,
@@ -3618,6 +3651,8 @@ impl Boot {
             }
             Page::BrowseMods | Page::Mod => Page::Mods,
             Page::Server => Page::Servers,
+            Page::ServerFiles => Page::Server,
+            Page::ServerFile => Page::ServerFiles,
             Page::EditProfile | Page::ServerProfiles => Page::Profiles,
             _ => Page::Home,
         };
@@ -3875,6 +3910,9 @@ impl ApplicationHandler for Boot {
                 window.request_redraw();
             }
             // A PC's wheel scrolls the launcher's page: a line is a row's height.
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.files.ctrl = modifiers.state().control_key();
+            }
             WindowEvent::MouseWheel { delta, .. } if self.launcher_active() => {
                 let dy = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, lines) => {
@@ -3882,6 +3920,11 @@ impl ApplicationHandler for Boot {
                     }
                     winit::event::MouseScrollDelta::PixelDelta(at) => at.y as f32,
                 };
+                // Over the editor, the wheel scrolls its lines: three a notch.
+                if self.editor_scroll(dy / (WHEEL_LINE_DP * window.scale_factor() as f32)) {
+                    window.request_redraw();
+                    return;
+                }
                 if let Some(launcher) = &self.launcher {
                     launcher.scroll_by(dy);
                 }
@@ -4432,4 +4475,342 @@ fn load_lines(load: &crate::launcher_servers::Load) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// The open server's Files and file pages: the folder shown and the file in the editor. Read and saved
+/// here, on the same computer, by the rules the web panel's API keeps (`horizon_server_launch::files`).
+#[derive(Default)]
+struct ServerFiles {
+    path: String,
+    entries: Vec<horizon_server_launch::files::Entry>,
+    error: Option<String>,
+    editor: Option<FileEditor>,
+    /// Ctrl held (Ctrl+S saves; Ctrl+Home and Ctrl+End).
+    ctrl: bool,
+}
+
+struct FileEditor {
+    rel: String,
+    edit: horizon_client::launcher_text::TextEdit,
+    /// The file's modification time when it was read: a file changed on disk since isn't overwritten.
+    modified: u64,
+    editable: bool,
+    status: String,
+    ok: bool,
+}
+
+/// "12 KB", "3.4 MB".
+fn size_words(bytes: u64) -> String {
+    match bytes {
+        b if b < 1024 => format!("{b} B"),
+        b if b < 1024 * 1024 => format!("{} KB", b.div_ceil(1024)),
+        b => format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)),
+    }
+}
+
+impl Boot {
+    fn files_view(&self) -> Option<launcher_screen::FilesView> {
+        use launcher_screen::{FileEdit, FileRow, FilesView};
+        self.server_open.as_ref()?;
+        let files = &self.files;
+        let file = files.editor.as_ref().map(|e| {
+            let (rows, cols) = self
+                .launcher
+                .as_ref()
+                .and_then(LauncherScreen::text_size)
+                .unwrap_or((40, 100));
+            let (line, col) = e.edit.cursor();
+            let on_screen = line >= e.edit.top
+                && line < e.edit.top + rows
+                && col >= e.edit.left
+                && col <= e.edit.left + cols;
+            FileEdit {
+                path: e.rel.clone(),
+                lines: e.edit.visible(rows, cols),
+                cursor: on_screen.then(|| (line - e.edit.top, col - e.edit.left)),
+                status: e.status.clone(),
+                status_ok: e.ok,
+                dirty: e.edit.dirty,
+                line_count: e.edit.line_count(),
+            }
+        });
+        Some(FilesView {
+            path: files.path.clone(),
+            entries: files
+                .entries
+                .iter()
+                .map(|e| FileRow {
+                    name: e.name.clone(),
+                    dir: e.dir,
+                    detail: if e.dir {
+                        String::new()
+                    } else if e.editable {
+                        size_words(e.bytes)
+                    } else {
+                        format!(
+                            "{} · {}",
+                            size_words(e.bytes),
+                            lang::get("horizon.launcher.files.not_text")
+                        )
+                    },
+                    opens: e.dir || e.editable,
+                })
+                .collect(),
+            error: files.error.clone(),
+            file,
+        })
+    }
+
+    /// Lists `rel` in the open server's folder.
+    fn files_list(&mut self, rel: &str) {
+        let Some(dir) = self.server_open.clone() else {
+            return;
+        };
+        match horizon_server_launch::files::list(&dir, rel) {
+            Ok((rel, entries)) => {
+                self.files.path = rel;
+                self.files.entries = entries;
+                self.files.error = None;
+            }
+            Err((_, e)) => {
+                self.files.entries.clear();
+                self.files.error = Some(e);
+            }
+        }
+    }
+
+    /// Reads `rel` into the editor.
+    fn files_open(&mut self, rel: &str) {
+        let Some(dir) = self.server_open.clone() else {
+            return;
+        };
+        match horizon_server_launch::files::read(&dir, rel, None) {
+            Ok(file) => {
+                let status = if file.editable {
+                    lang::get("horizon.launcher.files.opened")
+                } else {
+                    lang::tr("horizon.launcher.files.read_only", &[&file.rel])
+                };
+                self.files.editor = Some(FileEditor {
+                    edit: horizon_client::launcher_text::TextEdit::new(&file.text),
+                    rel: file.rel,
+                    modified: file.modified,
+                    editable: file.editable,
+                    ok: true,
+                    status,
+                });
+                if let Some(l) = self.launcher.as_mut() {
+                    l.set_page(launcher_screen::Page::ServerFile);
+                }
+            }
+            Err((_, e)) => {
+                self.notice = Some((e, Instant::now() + Duration::from_secs(4)));
+            }
+        }
+    }
+
+    fn files_save(&mut self) {
+        let Some(dir) = self.server_open.clone() else {
+            return;
+        };
+        let Some(editor) = self.files.editor.as_mut() else {
+            return;
+        };
+        if !editor.editable || !editor.edit.dirty {
+            return;
+        }
+        // The owner, on this computer: no limit on server.toml beyond its own checks.
+        match horizon_server_launch::files::write(
+            &dir,
+            &editor.rel,
+            &editor.edit.text(),
+            Some(editor.modified),
+            |_, _, _| Ok(()),
+        ) {
+            Ok(saved) => {
+                editor.modified = saved.modified;
+                editor.edit.dirty = false;
+                editor.ok = true;
+                editor.status = lang::tr(
+                    if saved.restart {
+                        "horizon.launcher.files.saved_restart"
+                    } else {
+                        "horizon.launcher.files.saved"
+                    },
+                    &[&saved.check],
+                );
+            }
+            Err((_, e)) => {
+                editor.ok = false;
+                editor.status = lang::tr("horizon.launcher.files.failed", &[&e]);
+            }
+        }
+    }
+
+    fn files_click(&mut self, action: &launcher_screen::Action) {
+        use launcher_screen::{Action, Page};
+        match action {
+            Action::ServerFiles => {
+                let path = self.files.path.clone();
+                self.files_list(&path);
+                if let Some(l) = self.launcher.as_mut() {
+                    l.set_page(Page::ServerFiles);
+                }
+            }
+            Action::FilesUp => {
+                let up = self
+                    .files
+                    .path
+                    .rsplit_once('/')
+                    .map_or(String::new(), |(up, _)| up.to_owned());
+                self.files_list(&up);
+                if let Some(l) = self.launcher.as_mut() {
+                    l.set_page(Page::ServerFiles);
+                }
+            }
+            Action::FilesEntry(i) => {
+                let Some(entry) = self.files.entries.get(*i).cloned() else {
+                    return;
+                };
+                let rel = if self.files.path.is_empty() {
+                    entry.name
+                } else {
+                    format!("{}/{}", self.files.path, entry.name)
+                };
+                if entry.dir {
+                    self.files_list(&rel);
+                    if let Some(l) = self.launcher.as_mut() {
+                        l.set_page(Page::ServerFiles);
+                    }
+                } else if self
+                    .files
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.rel == rel && e.edit.dirty)
+                {
+                    // What was typed is kept until it is saved or reloaded.
+                    if let Some(l) = self.launcher.as_mut() {
+                        l.set_page(Page::ServerFile);
+                    }
+                } else {
+                    self.files_open(&rel);
+                }
+            }
+            Action::FileSave => self.files_save(),
+            Action::FileReload => {
+                if let Some(rel) = self.files.editor.as_ref().map(|e| e.rel.clone()) {
+                    self.files_open(&rel);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn editor_on_screen(&self) -> bool {
+        self.files.editor.is_some()
+            && self.launcher.as_ref().map(LauncherScreen::page)
+                == Some(launcher_screen::Page::ServerFile)
+    }
+
+    /// A key on the file page: true when the editor took it.
+    fn editor_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        use horizon_client::launcher_text::Key;
+        use winit::keyboard::{Key as K, NamedKey};
+        if !self.editor_on_screen() {
+            return false;
+        }
+        let ctrl = self.files.ctrl;
+        if ctrl
+            && matches!(&event.logical_key, K::Character(c) if c.eq_ignore_ascii_case("s") || c == "ы" || c == "Ы")
+        {
+            self.files_save();
+            return true;
+        }
+        if ctrl
+            && matches!(&event.logical_key, K::Character(c) if c.eq_ignore_ascii_case("v") || c == "м" || c == "М")
+        {
+            let pasted = self.clipboard.text();
+            return self.editor_apply((!pasted.is_empty()).then_some(Key::Text(pasted)));
+        }
+        let key = match &event.logical_key {
+            K::Named(NamedKey::ArrowLeft) => Some(Key::Left),
+            K::Named(NamedKey::ArrowRight) => Some(Key::Right),
+            K::Named(NamedKey::ArrowUp) => Some(Key::Up),
+            K::Named(NamedKey::ArrowDown) => Some(Key::Down),
+            K::Named(NamedKey::Home) if ctrl => Some(Key::Start),
+            K::Named(NamedKey::End) if ctrl => Some(Key::Finish),
+            K::Named(NamedKey::Home) => Some(Key::Home),
+            K::Named(NamedKey::End) => Some(Key::End),
+            K::Named(NamedKey::PageUp) => Some(Key::PageUp),
+            K::Named(NamedKey::PageDown) => Some(Key::PageDown),
+            K::Named(NamedKey::Backspace) => Some(Key::Backspace),
+            K::Named(NamedKey::Delete) => Some(Key::Delete),
+            K::Named(NamedKey::Enter) => Some(Key::Enter),
+            K::Named(NamedKey::Tab) => Some(Key::Tab),
+            _ if ctrl => None,
+            _ => event
+                .text
+                .as_deref()
+                .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+                .map(|t| Key::Text(t.to_owned())),
+        };
+        self.editor_apply(key)
+    }
+
+    fn editor_apply(&mut self, key: Option<horizon_client::launcher_text::Key>) -> bool {
+        use horizon_client::launcher_text::Key;
+        let (rows, cols) = self
+            .launcher
+            .as_ref()
+            .and_then(LauncherScreen::text_size)
+            .unwrap_or((40, 100));
+        let Some(editor) = self.files.editor.as_mut() else {
+            return false;
+        };
+        let Some(key) = key else {
+            return true;
+        };
+        let changes = matches!(
+            key,
+            Key::Text(_) | Key::Enter | Key::Tab | Key::Backspace | Key::Delete
+        );
+        // A file that isn't edited here still moves its cursor and scrolls.
+        if changes && !editor.editable {
+            return true;
+        }
+        editor.edit.key(key, rows);
+        editor.edit.follow(rows, cols);
+        true
+    }
+
+    /// The wheel over the file page: `notches` down (negative) or up.
+    fn editor_scroll(&mut self, notches: f32) -> bool {
+        if !self.editor_on_screen() {
+            return false;
+        }
+        let rows = self
+            .launcher
+            .as_ref()
+            .and_then(LauncherScreen::text_size)
+            .map_or(40, |(r, _)| r);
+        if let Some(editor) = self.files.editor.as_mut() {
+            editor.edit.scroll((-notches * 3.0).round() as isize, rows);
+        }
+        true
+    }
+
+    /// A click in the editor's text puts the cursor there.
+    fn editor_click(&mut self) -> bool {
+        if !self.editor_on_screen() {
+            return false;
+        }
+        let at = (self.pointer.0 as f32, self.pointer.1 as f32);
+        let Some((row, col)) = self.launcher.as_ref().and_then(|l| l.text_at(at)) else {
+            return false;
+        };
+        if let Some(editor) = self.files.editor.as_mut() {
+            editor.edit.click(row, col);
+        }
+        true
+    }
 }

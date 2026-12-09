@@ -161,7 +161,7 @@ pub fn list(dir: &Path, rel: &str) -> Result<(String, Vec<Entry>), Error> {
             })
         })
         .collect();
-    list.sort_by(|a, b| (!a.dir, a.name.to_lowercase()).cmp(&(!b.dir, b.name.to_lowercase())));
+    list.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
     Ok((target.rel, list))
 }
 
@@ -338,7 +338,7 @@ pub fn history(dir: &Path, rel: &str) -> Vec<(String, u64)> {
             Some((time, name, e.metadata().ok()?.len()))
         })
         .collect();
-    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.sort_by_key(|v| std::cmp::Reverse(v.0));
     list.into_iter().map(|(_, id, bytes)| (id, bytes)).collect()
 }
 

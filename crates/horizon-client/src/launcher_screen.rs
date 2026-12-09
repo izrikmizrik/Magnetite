@@ -147,6 +147,10 @@ pub enum Page {
     Servers,
     /// One server of this computer: its players and its world.
     Server,
+    /// The open server's folder: its files, a folder at a time.
+    ServerFiles,
+    /// One of its text files, in the editor.
+    ServerFile,
 }
 
 /// A setting the settings page lists, by what it changes.
@@ -326,6 +330,15 @@ pub enum Action {
     ServerFolder,
     /// Switch the open server's experiment at this index (`launcher_servers::EXPERIMENTS`).
     ServerExperiment(usize),
+    /// The open server's files.
+    ServerFiles,
+    /// The folder above the one shown.
+    FilesUp,
+    /// An entry of the folder shown: a folder opens, a text file goes to the editor.
+    FilesEntry(usize),
+    /// The editor's file: save it, or read it again from the disk (dropping what was typed).
+    FileSave,
+    FileReload,
     /// The native mods' build: start it (after a second tap the first time), or stop it.
     NativeBuild,
     /// The page to install Rust from, for native mods.
@@ -482,6 +495,54 @@ pub struct OpenServer {
     pub experiments: Vec<(String, bool)>,
 }
 
+/// The open server's files (the Files and file pages).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FilesView {
+    /// The folder shown, from the server's folder ("" for itself).
+    pub path: String,
+    pub entries: Vec<FileRow>,
+    /// Why the folder couldn't be listed.
+    pub error: Option<String>,
+    pub file: Option<FileEdit>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileRow {
+    pub name: String,
+    pub dir: bool,
+    /// Its size and age, or that it isn't edited here.
+    pub detail: String,
+    /// A folder, or a file the editor opens.
+    pub opens: bool,
+}
+
+/// The file in the editor: only the lines on screen (`launcher_text::TextEdit::visible`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileEdit {
+    pub path: String,
+    /// Line numbers (from 0) and the part of each line on screen.
+    pub lines: Vec<(usize, String)>,
+    /// The cursor's row and column on screen, when it is.
+    pub cursor: Option<(usize, usize)>,
+    /// The last check or save: "valid TOML", "saved · restart the server to apply"...
+    pub status: String,
+    pub status_ok: bool,
+    pub dirty: bool,
+    pub line_count: usize,
+}
+
+/// Where the last draw put the editor's text, in dp: its first character's corner, a character's width,
+/// a row's height, and how many rows and columns show.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct TextGrid {
+    x: f32,
+    y: f32,
+    char_w: f32,
+    row_h: f32,
+    rows: usize,
+    cols: usize,
+}
+
 /// The native mods' build on the Mods page (a PC with native mods installed).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativeView {
@@ -513,6 +574,7 @@ pub struct ServersView {
     pub can_create: bool,
     pub confirm_create: bool,
     pub open: Option<OpenServer>,
+    pub files: Option<FilesView>,
 }
 
 /// What the launcher shows: the boot loop fills it from the account, the profile and the game's
@@ -618,6 +680,8 @@ pub struct LauncherScreen {
     pane: Cell<Rect>,
     /// The system's insets over the window, in physical pixels (left, top, right, bottom).
     insets: Cell<[f32; 4]>,
+    /// The editor's text on the file page, from the last draw.
+    text_grid: Cell<Option<TextGrid>>,
 }
 
 impl LauncherScreen {
@@ -633,7 +697,31 @@ impl LauncherScreen {
             area: Cell::new(Rect::default()),
             pane: Cell::new(Rect::default()),
             insets: Cell::new([0.0; 4]),
+            text_grid: Cell::new(None),
         }
+    }
+
+    /// The editor's rows and columns on screen (the file page, after a draw).
+    pub fn text_size(&self) -> Option<(usize, usize)> {
+        self.text_grid.get().map(|g| (g.rows, g.cols))
+    }
+
+    /// The editor's row and column under `pos`, in the window's physical pixels.
+    pub fn text_at(&self, pos: (f32, f32)) -> Option<(usize, usize)> {
+        let g = self.text_grid.get()?;
+        let density = self.frame.borrow().density;
+        if density <= 0.0 {
+            return None;
+        }
+        let (x, y) = (pos.0 / density - g.x, pos.1 / density - g.y);
+        let width = g.cols as f32 * g.char_w;
+        if x < -8.0 || y < 0.0 || x > width + 8.0 || y > g.rows as f32 * g.row_h {
+            return None;
+        }
+        Some((
+            (y / g.row_h) as usize,
+            ((x.max(0.0) / g.char_w) + 0.5) as usize,
+        ))
     }
 
     /// The system's insets over the window (left, top, right, bottom), in physical pixels: the
@@ -721,6 +809,8 @@ impl LauncherScreen {
 
     /// Draws the page on `ui` (already at the launcher's density, `Ui::set_density`).
     pub fn draw(&self, ui: &mut Ui) {
+        // Set again by the file page's draw.
+        self.text_grid.set(None);
         let mut targets = Vec::new();
         ui.rounded(0.0, 0.0, ui.w, ui.h, 0.0, palette::BG);
         let wide = wide(ui);
@@ -826,6 +916,23 @@ impl LauncherScreen {
                     Some((
                         "horizon.launcher.server.page",
                         Some(Action::Open(Page::Servers)),
+                    )),
+                    false,
+                )
+            }
+            (None, Page::ServerFiles) => {
+                self.draw_files(ui, &mut targets);
+                (
+                    Some(("horizon.launcher.files", Some(Action::Open(Page::Server)))),
+                    false,
+                )
+            }
+            (None, Page::ServerFile) => {
+                self.draw_file(ui, &mut targets);
+                (
+                    Some((
+                        "horizon.launcher.files.edit",
+                        Some(Action::Open(Page::ServerFiles)),
                     )),
                     false,
                 )
@@ -1749,7 +1856,7 @@ impl LauncherScreen {
             Page::Home => 0,
             Page::Mods | Page::BrowseMods | Page::Mod => 1,
             Page::Profiles | Page::EditProfile | Page::ServerProfiles => 2,
-            Page::Servers | Page::Server => 4,
+            Page::Servers | Page::Server | Page::ServerFiles | Page::ServerFile => 4,
             Page::Settings
             | Page::Pick(_)
             | Page::Accounts
@@ -3255,6 +3362,187 @@ impl LauncherScreen {
         }
     }
 
+    /// The open server's folder: the folder above, then its folders and files.
+    fn draw_files(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
+        self.text_grid.set(None);
+        let col = self.area.get();
+        let mut y = self.content_top();
+        let bar_bottom = self.bar_bottom();
+        let Some(files) = &self.view.servers.files else {
+            return;
+        };
+        let path = if files.path.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("/{}", files.path)
+        };
+        ui.text(
+            Face::Mono,
+            13.0,
+            col.x + 2.0,
+            y,
+            palette::MUTED,
+            &first_line(ui, Face::Mono, 13.0, &path, col.w),
+        );
+        y += 26.0;
+        if let Some(error) = &files.error {
+            y = self.note_lines(ui, error, y);
+        }
+        if !files.path.is_empty() {
+            let rect = Rect::new(col.x, y, col.w, ROW);
+            row_card(
+                ui,
+                rect,
+                "launcher/back",
+                "..",
+                None,
+                false,
+                hovered_below(ui, rect, bar_bottom),
+            );
+            targets.push((Action::FilesUp, rect));
+            y += ROW + GAP;
+        }
+        if files.entries.is_empty() && files.error.is_none() {
+            self.note_lines(ui, &lang::get("horizon.launcher.files.empty"), y);
+        }
+        for (i, entry) in files.entries.iter().enumerate() {
+            let rect = Rect::new(col.x, y, col.w, ROW);
+            // Only the rows on screen are drawn: a mods folder may hold hundreds.
+            if rect.y + rect.h > bar_bottom && rect.y < ui.h {
+                row_card(
+                    ui,
+                    rect,
+                    if entry.dir {
+                        "launcher/folder"
+                    } else if entry.opens {
+                        "launcher/edit"
+                    } else {
+                        "launcher/info"
+                    },
+                    &entry.name,
+                    Some(&entry.detail),
+                    entry.dir,
+                    entry.opens && hovered_below(ui, rect, bar_bottom),
+                );
+            }
+            if entry.opens {
+                targets.push((Action::FilesEntry(i), rect));
+            } else {
+                // Unclickable, but the page still scrolls to it.
+                targets.push((
+                    Action::Open(Page::ServerFiles),
+                    Rect::new(rect.x, rect.y, 0.0, rect.h),
+                ));
+            }
+            y += ROW + GAP;
+        }
+    }
+
+    /// The editor: the file's path and state, Save and Reload, then the lines on screen with their
+    /// numbers. The page doesn't scroll: the editor does (`launcher_text`).
+    fn draw_file(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
+        const SIZE: f32 = 13.0;
+        const ROW_H: f32 = 19.0;
+        self.scroll.set(0.0);
+        let col = self.area.get();
+        let mut y = self.content_top();
+        let Some(file) = self
+            .view
+            .servers
+            .files
+            .as_ref()
+            .and_then(|f| f.file.as_ref())
+        else {
+            self.text_grid.set(None);
+            return;
+        };
+        let title = if file.dirty {
+            format!("{} •", file.path)
+        } else {
+            file.path.clone()
+        };
+        ui.text(
+            Face::Mono,
+            13.0,
+            col.x + 2.0,
+            y,
+            palette::TEXT,
+            &first_line(ui, Face::Mono, 13.0, &title, col.w),
+        );
+        y += 22.0;
+        ui.text(
+            Face::Regular,
+            12.5,
+            col.x + 2.0,
+            y,
+            if file.status_ok {
+                palette::MUTED
+            } else {
+                palette::DANGER
+            },
+            &first_line(ui, Face::Regular, 12.5, &file.status, col.w),
+        );
+        y += 26.0;
+        let mut x = col.x;
+        for (key, action, primary) in [
+            ("horizon.launcher.files.save", Action::FileSave, true),
+            ("horizon.launcher.files.reload", Action::FileReload, false),
+        ] {
+            let label = lang::get(key);
+            let w = ui.measure(Face::Medium, 12.5, &label) + 28.0;
+            let rect = Rect::new(x, y, w, 36.0);
+            let enabled = action != Action::FileSave || file.dirty;
+            draw_text_button(
+                ui,
+                rect,
+                &label,
+                enabled,
+                primary,
+                enabled && hovered(ui, rect),
+            );
+            if enabled {
+                targets.push((action, rect));
+            }
+            x += w + 8.0;
+        }
+        y += 36.0 + 12.0;
+        let bottom = col.y + col.h - 8.0;
+        let box_h = (bottom - y).max(ROW_H * 3.0);
+        ui.rounded(col.x, y, col.w, box_h, 12.0, palette::SURFACE);
+        ui.border(col.x, y, col.w, box_h, 12.0, palette::BORDER);
+        let digits = file.line_count.max(1).to_string().len().max(3);
+        let char_w = ui.measure(Face::Mono, SIZE, "0000000000") / 10.0;
+        let gutter = char_w * digits as f32 + 20.0;
+        let grid = TextGrid {
+            x: col.x + gutter + 6.0,
+            y: y + 10.0,
+            char_w: char_w.max(1.0),
+            row_h: ROW_H,
+            rows: ((box_h - 20.0) / ROW_H).floor().max(1.0) as usize,
+            cols: ((col.w - gutter - 18.0) / char_w.max(1.0)).floor().max(4.0) as usize,
+        };
+        self.text_grid.set(Some(grid));
+        for (row, (number, text)) in file.lines.iter().enumerate().take(grid.rows) {
+            let ty = grid.y + row as f32 * ROW_H;
+            let n = (number + 1).to_string();
+            let nx = col.x + gutter - 8.0 - ui.measure(Face::Mono, SIZE, &n);
+            ui.text(Face::Mono, SIZE, nx, ty, palette::DIM, &n);
+            ui.text(Face::Mono, SIZE, grid.x, ty, palette::TEXT, text);
+        }
+        if let Some((row, c)) = file.cursor
+            && row < grid.rows
+        {
+            ui.rounded(
+                grid.x + c as f32 * grid.char_w - 1.0,
+                grid.y + row as f32 * ROW_H - 1.0,
+                2.0,
+                ROW_H - 2.0,
+                1.0,
+                palette::ACCENT,
+            );
+        }
+    }
+
     fn draw_server(&self, ui: &mut Ui, targets: &mut Vec<(Action, Rect)>) {
         let col = self.area.get();
         let mut y = self.content_top();
@@ -3292,6 +3580,12 @@ impl LauncherScreen {
                 "horizon.launcher.server.panel",
                 Action::ServerPanel,
                 server.running,
+            ),
+            (
+                "launcher/edit",
+                "horizon.launcher.server.files",
+                Action::ServerFiles,
+                true,
             ),
             (
                 "launcher/folder",
@@ -4332,6 +4626,50 @@ mod tests {
                         (lang::get("horizon.launcher.server.exp.dab"), false),
                     ],
                 }),
+                files: Some(FilesView {
+                    path: "config".into(),
+                    entries: vec![
+                        FileRow {
+                            name: "horizon".into(),
+                            dir: true,
+                            detail: String::new(),
+                            opens: true,
+                        },
+                        FileRow {
+                            name: "anticheat.toml".into(),
+                            dir: false,
+                            detail: "2 KB".into(),
+                            opens: true,
+                        },
+                        FileRow {
+                            name: "icon.png".into(),
+                            dir: false,
+                            detail: "14 KB · Здесь не редактируется".into(),
+                            opens: false,
+                        },
+                    ],
+                    error: None,
+                    file: Some(FileEdit {
+                        path: "server.toml".into(),
+                        lines: [
+                            "[world]",
+                            "name = \"world\"",
+                            "",
+                            "[gpu]",
+                            "enabled = true",
+                            "lead_seconds = 10",
+                        ]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| (i, (*l).to_owned()))
+                        .collect(),
+                        cursor: Some((4, 14)),
+                        status: "server.toml is valid".into(),
+                        status_ok: true,
+                        dirty: true,
+                        line_count: 6,
+                    }),
+                }),
             },
             name: "Kleveroffi".into(),
             account_kind: "Microsoft".into(),
@@ -4498,6 +4836,8 @@ mod tests {
             ),
             ("servers", Page::Servers, Vec::new(), Vec::new()),
             ("server", Page::Server, Vec::new(), Vec::new()),
+            ("server-files", Page::ServerFiles, Vec::new(), Vec::new()),
+            ("server-file", Page::ServerFile, Vec::new(), Vec::new()),
             ("accounts", Page::Accounts, Vec::new(), Vec::new()),
             ("mod", Page::Mod, Vec::new(), Vec::new()),
             (
@@ -4534,7 +4874,10 @@ mod tests {
             ] {
                 if kind != "phone" {
                     screen.set_insets([0.0; 4]);
-                } else if matches!(page, Page::Servers | Page::Server) {
+                } else if matches!(
+                    page,
+                    Page::Servers | Page::Server | Page::ServerFiles | Page::ServerFile
+                ) {
                     // Servers are a PC page: phones never list them.
                     continue;
                 }
