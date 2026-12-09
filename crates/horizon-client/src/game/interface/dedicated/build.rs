@@ -20,9 +20,16 @@ use std::time::{Duration, Instant};
 /// The most chunks one build may wait for.
 const MAX_CHUNKS: i64 = 32 * 32;
 
-/// A build waiting for its chunks.
+/// What waits for its chunks.
+enum Job {
+    Build(BuildRequest),
+    /// Undoing the last builds: the chunks they changed may have gone since.
+    Undo(usize),
+}
+
+/// A build or an undo waiting for its chunks.
 struct Waiting {
-    request: BuildRequest,
+    job: Job,
     reply: Sender<String>,
     /// The chunks this build forced, to let go of after.
     forced: Vec<(i32, i32)>,
@@ -85,19 +92,33 @@ impl Game<'_> {
             Ok(a) => a,
             Err(e) => return answer(json!({ "error": e })),
         };
+        self.when_loaded(Job::Build(request), area, reply);
+    }
+
+    /// Runs `job` now when `area` is loaded, else forces its missing chunks and runs it once they came.
+    fn when_loaded(&mut self, job: Job, area: ((i32, i32), (i32, i32)), reply: Sender<String>) {
         let forced = self.as_console_in_overworld(|g| g.force_missing(area));
         if forced.is_empty() {
-            return answer(self.build_now(request));
+            let _ = reply.send(self.run_job(job).to_string());
+            return;
         }
         WAITING.with_borrow_mut(|w| {
             w.push(Waiting {
-                request,
+                job,
                 reply,
                 forced,
                 area,
                 until: Instant::now() + Duration::from_secs(60),
             })
         });
+    }
+
+    fn run_job(&mut self, job: Job) -> Value {
+        let done = match job {
+            Job::Build(request) => self.as_console_in_overworld(|g| g.build_on_server(request)),
+            Job::Undo(steps) => self.as_console_in_overworld(|g| g.undo_on_server(steps)),
+        };
+        done.unwrap_or_else(|e| json!({ "error": e }))
     }
 
     /// Forces the chunks of `area` that aren't loaded: the ones it forced.
@@ -119,13 +140,6 @@ impl Game<'_> {
             }
         }
         forced
-    }
-
-    fn build_now(&mut self, request: BuildRequest) -> Value {
-        match self.as_console_in_overworld(|g| g.build_on_server(request)) {
-            Ok(reply) => reply,
-            Err(e) => json!({ "error": e }),
-        }
     }
 
     /// Once a tick: the builds whose chunks came (or whose minute is up) run, answer, and let go of the
@@ -151,7 +165,7 @@ impl Game<'_> {
         }
         WAITING.with_borrow_mut(|w| w.extend(wait));
         for b in due {
-            let reply = self.build_now(b.request);
+            let reply = self.run_job(b.job);
             self.as_console_in_overworld(|g| {
                 for (x, z) in &b.forced {
                     g.streaming
@@ -162,15 +176,22 @@ impl Game<'_> {
         }
     }
 
-    /// `build-undo [STEPS]`: puts back what the last builds replaced.
-    pub(super) fn build_undo(&mut self, text: &str) -> Value {
+    /// `build-undo [STEPS]`: puts back what the last builds replaced, once the chunks they changed are
+    /// loaded again (a build lets go of the chunks it forced).
+    pub(super) fn build_undo(&mut self, text: &str, reply: Sender<String>) {
         let steps = match undo_steps(text) {
             Ok(n) => n,
-            Err(e) => return json!({ "error": e }),
+            Err(e) => {
+                let _ = reply.send(json!({ "error": e }).to_string());
+                return;
+            }
         };
-        match self.as_console_in_overworld(|g| g.undo_on_server(steps)) {
-            Ok(reply) => reply,
-            Err(e) => json!({ "error": e }),
+        match self.as_console_in_overworld(|g| g.undo_area(steps)) {
+            Some(area) => self.when_loaded(Job::Undo(steps), area, reply),
+            // Nothing to undo, or only blocks it didn't change: it says which.
+            None => {
+                let _ = reply.send(self.run_job(Job::Undo(steps)).to_string());
+            }
         }
     }
 }
