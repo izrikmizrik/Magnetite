@@ -322,6 +322,22 @@ pub fn par_chunks_mut<T: Send>(items: &mut [T], chunk: usize, f: impl Fn(&mut [T
     par_chunks_mut_on(items, chunk, lanes, f);
 }
 
+/// [`par_map`] for work whose results don't depend on the order it runs in (encoding packets):
+/// shared out like [`par_chunks_mut`], unless `HORIZON_SERIAL_TICK=all`, whether the parallel
+/// tick is on or not. The results come back in the order of `items`.
+pub fn par_map_pure<T: Sync, R: Send>(
+    items: &[T],
+    min: usize,
+    f: impl Fn(&[T], &mut Vec<R>) + Sync,
+) -> Vec<R> {
+    let lanes = if horizon_threads::serial_tick_all() {
+        1
+    } else {
+        horizon_threads::worker_count().clamp(1, 8)
+    };
+    par_map_on(items, min, lanes, f)
+}
+
 /// [`par_chunks_mut`] on `lanes` threads.
 fn par_chunks_mut_on<T: Send>(
     items: &mut [T],

@@ -104,9 +104,18 @@ impl Game<'_> {
                 host.waypoints.remove(&level);
             }
         }
-        for (conn, packet) in out {
-            if let Some(g) = host.hub.guest(conn) {
-                g.send(&packet);
+        // A crowd's moves make a packet for every pair of players (vanilla sends as many):
+        // they are encoded on the tick's helpers, and each guest's still go out in order.
+        let bodies = horizon_client::parallel::par_map_pure(&out, 256, |part, bodies| {
+            bodies.extend(part.iter().map(|(_, packet)| packet.try_encode()));
+        });
+        for ((conn, _), body) in out.iter().zip(bodies) {
+            let Some(g) = host.hub.guest(*conn) else {
+                continue;
+            };
+            match body {
+                Ok(body) => g.send_encoded(body),
+                Err(error) => eprintln!("[lan] send refused: {error}"),
             }
         }
     }
