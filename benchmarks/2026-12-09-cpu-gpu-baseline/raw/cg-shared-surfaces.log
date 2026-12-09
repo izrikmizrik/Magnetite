@@ -1,0 +1,29 @@
+=== t1 own r1
+
+generated 1024 proto chunks with 1 threads in 4.56s: 224.7 chunks/s (4.4 ms/chunk/thread)
+  per chunk: biomes 0.21 ms, noise 2.36 ms, surface 1.13 ms, carvers 0.47 ms
+=== t1 shared r1
+generated 1024 proto chunks with 1 threads in 4.39s: 233.0 chunks/s (4.3 ms/chunk/thread)
+  per chunk: biomes 0.21 ms, noise 2.23 ms, surface 1.12 ms, carvers 0.47 ms
+=== t1 own r2
+generated 1024 proto chunks with 1 threads in 4.38s: 233.7 chunks/s (4.3 ms/chunk/thread)
+  per chunk: biomes 0.20 ms, noise 2.28 ms, surface 1.09 ms, carvers 0.44 ms
+=== t1 shared r2
+generated 1024 proto chunks with 1 threads in 4.21s: 243.2 chunks/s (4.1 ms/chunk/thread)
+  per chunk: biomes 0.20 ms, noise 2.16 ms, surface 1.07 ms, carvers 0.42 ms
+=== t8 own r1
+generated 1024 proto chunks with 8 threads in 832.48ms: 1230.1 chunks/s (6.5 ms/chunk/thread)
+  per chunk: biomes 0.24 ms, noise 2.92 ms, surface 1.37 ms, carvers 0.56 ms
+=== t8 shared r1
+generated 1024 proto chunks with 8 threads in 808.12ms: 1267.1 chunks/s (6.3 ms/chunk/thread)
+  per chunk: biomes 0.24 ms, noise 2.75 ms, surface 1.35 ms, carvers 0.53 ms
+=== t8 own r2
+generated 1024 proto chunks with 8 threads in 940.24ms: 1089.1 chunks/s (7.3 ms/chunk/thread)
+  per chunk: biomes 0.27 ms, noise 3.31 ms, surface 1.57 ms, carvers 0.63 ms
+=== t8 shared r2
+generated 1024 proto chunks with 8 threads in 823.10ms: 1244.1 chunks/s (6.4 ms/chunk/thread)
+  per chunk: biomes 0.25 ms, noise 2.84 ms, surface 1.38 ms, carvers 0.54 ms
+
+
+
+[exited with code 0]

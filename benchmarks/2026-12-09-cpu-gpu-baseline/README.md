@@ -138,3 +138,23 @@ The worlds: the two CPU runs differ in 7,378 chunks, CPU against GPU in 7,423 an
 and fluid ticks, block entities and a few sections' block light, the noise of ticks running during the
 pregeneration. Five sections differ in `block_states` between CPU and GPU, one between the two CPU runs: decoded,
 every one holds the same blocks (only the palette's order differs). No block differs.
+
+## The aquifer's share of the fill, and shared surface levels
+
+Measured in `chunkgen_bench` (1,024 overworld chunks, one thread) with temporary counters, not committed: the noise
+fill without the density costs about 0.9 ms a chunk, of which the aquifer about 0.5 ms (11,000 calls a chunk,
+the timer's own cost taken off). Its noises are a small part (barrier 4 ms, cell statuses 165 ms over 1,105
+fills); the rest is the cell search and the pressure, block by block. The surface levels the aquifer reads cost
+about 0.2 ms a chunk: each chunk's aquifer computed about 120 columns, 16 of them its own.
+
+`SurfaceCache` (`crates/horizon-world/src/worldgen/aquifer/surfaces.rs`) shares them between the plain chunks of a
+world. Same build, `--own-surfaces` turning it off (`raw/cg-shared-surfaces.log`):
+
+| | own levels | shared levels |
+|---|---:|---:|
+| 1 thread, chunks/s | 225, 234 | 233, 243 |
+| noise and aquifer, ms a chunk | 2.36, 2.28 | 2.23, 2.16 |
+| 8 threads, chunks/s | 1,230, 1,089 | 1,267, 1,244 |
+
+About 0.12 ms of CPU a chunk less, the same blocks (`crates/horizon-world/tests/shared_surfaces.rs`: 100 chunks
+with and without sharing).

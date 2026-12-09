@@ -1,5 +1,5 @@
 //! Stateful 26.3 underground fluid and pressure selection.
-use super::{AquiferField, AquiferSamplers, FluidPicker, FluidStatus};
+use super::{AquiferField, AquiferSamplers, FluidPicker, FluidStatus, SurfaceCache};
 use crate::registry::{BlockRegistry, BlockStateId};
 use horizon_core::{
     density::{SampleError, SamplerContext},
@@ -7,7 +7,7 @@ use horizon_core::{
     position::{BlockPos, ChunkPos},
     random::{PositionalRandom, RandomSource},
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 const WAY_BELOW_MIN_Y: i32 = -32512;
 const FLOWING_UPDATE_SIMILARITY: f64 = 1.0 - 44.0 / 25.0;
@@ -148,6 +148,8 @@ pub struct NoiseBasedAquifer<P, F, B> {
     /// Each drawn location as `BlockPos.getX/Y/Z` read it back.
     points: Vec<[i32; 3]>,
     surfaces: HashMap<i64, i32>,
+    /// Levels other chunks' aquifers computed (plain chunks only).
+    shared: Option<Arc<SurfaceCache>>,
     /// The anchor `cells` holds, once all 12 of its cells are in the grid.
     anchor: Option<[i32; 3]>,
     /// The column `cells.horizontal` was computed for.
@@ -166,6 +168,19 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         blocks: B,
         volume: DensityVolume,
         context: &mut SamplerContext,
+    ) -> Result<Self, AquiferError> {
+        Self::with_shared_surfaces(samplers, picker, random, blocks, volume, context, None)
+    }
+    /// [`Self::new`], reading and adding surface levels to `shared`: only for a
+    /// chunk whose `surface_level` reads nothing but the seed (no blending).
+    pub fn with_shared_surfaces(
+        samplers: AquiferSamplers,
+        picker: P,
+        random: F,
+        blocks: B,
+        volume: DensityVolume,
+        context: &mut SamplerContext,
+        shared: Option<Arc<SurfaceCache>>,
     ) -> Result<Self, AquiferError> {
         let low = volume.minimum();
         let high = volume.maximum();
@@ -219,6 +234,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
             locations,
             points,
             surfaces: HashMap::new(),
+            shared,
             anchor: None,
             column: [0; 2],
             cells: Cells {
@@ -297,10 +313,17 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         if let Some(level) = self.surfaces.get(&key) {
             return Ok(*level);
         }
+        if let Some(level) = self.shared.as_ref().and_then(|shared| shared.get(x, z)) {
+            self.surfaces.insert(key, level);
+            return Ok(level);
+        }
         let level = self
             .sample(AquiferField::SurfaceLevel, context, [x, 0, z])?
             .floor() as i32;
         self.surfaces.insert(key, level);
+        if let Some(shared) = &self.shared {
+            shared.put(x, z, level);
+        }
         Ok(level)
     }
     fn max_surface_level(
@@ -319,6 +342,31 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         )?;
         if volume.size() > 2_097_152 {
             return Err(AquiferError::InvalidGrid);
+        }
+        // Most columns other chunks computed already: those missing one by one, unless most are.
+        if let Some(shared) = self.shared.clone() {
+            let columns = (0..sizes[1])
+                .flat_map(|z| (0..sizes[0]).map(move |x| (x, z)))
+                .map(|(x, z)| {
+                    (
+                        low[0].wrapping_add(x).wrapping_shl(2),
+                        low[1].wrapping_add(z).wrapping_shl(2),
+                    )
+                });
+            let missing = columns
+                .clone()
+                .filter(|&(x, z)| shared.get(x, z).is_none())
+                .count();
+            if missing * 2 <= volume.size() {
+                self.surfaces
+                    .try_reserve(volume.size())
+                    .map_err(|_| AquiferError::Allocation)?;
+                let mut maximum = i32::MIN;
+                for (x, z) in columns {
+                    maximum = maximum.max(self.surface_level(context, x, z)?);
+                }
+                return Ok(maximum);
+            }
         }
         let mut buffer = Vec::new();
         buffer
@@ -345,6 +393,13 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
                     .pack(),
                     value,
                 );
+                if let Some(shared) = &self.shared {
+                    shared.put(
+                        low[0].wrapping_add(x).wrapping_shl(2),
+                        low[1].wrapping_add(z).wrapping_shl(2),
+                        value,
+                    );
+                }
                 maximum = maximum.max(value);
             }
         }
