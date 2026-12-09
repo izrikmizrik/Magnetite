@@ -1961,6 +1961,10 @@ trait SeededPipeline: Send + Sync {
     fn debug_density_line(&self, feet: [i32; 3]) -> Option<String>;
     /// The compiled router's `final_density`.
     fn final_density(&self) -> Arc<dyn DensitySampler>;
+    /// The noise aquifer's six samplers in `AquiferField::ALL` order, if it has one.
+    fn aquifer_samplers(&self) -> Option<[Arc<dyn DensitySampler>; 6]> {
+        None
+    }
     fn find_closest_biome(
         &self,
         worker: &mut WorkerState,
@@ -2204,6 +2208,9 @@ where
     }
     fn final_density(&self) -> Arc<dyn DensitySampler> {
         self.router.get(RouterField::FinalDensity).clone()
+    }
+    fn aquifer_samplers(&self) -> Option<[Arc<dyn DensitySampler>; 6]> {
+        self.aquifer.clone()
     }
     /// `NoiseBasedChunkGenerator.addDebugScreenInfo`: the labelled values of
     /// the settings' `debug_functions` at `feet`, three decimals each.
@@ -3009,6 +3016,10 @@ impl OverworldGenerator {
     /// caller that evaluates it elsewhere, such as a GPU, against the CPU.
     pub fn final_density(&self) -> Arc<dyn DensitySampler> {
         self.pipeline.final_density()
+    }
+    /// The noise aquifer's six samplers (`AquiferField::ALL` order), for a GPU.
+    pub fn aquifer_samplers(&self) -> Option<[Arc<dyn DensitySampler>; 6]> {
+        self.pipeline.aquifer_samplers()
     }
     /// Create per-thread state. Workers are cheap; keep one per thread.
     pub fn worker(&self) -> GeneratorWorker {
