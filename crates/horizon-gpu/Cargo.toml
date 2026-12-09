@@ -11,5 +11,9 @@ build = "build.rs"
 horizon-core = { path = "../horizon-core" }
 libloading = "0.8.9"
 
+[dev-dependencies]
+# The overworld's compiled terrain density, for the bit-exact tests.
+horizon-world = { path = "../horizon-world" }
+
 [lints]
 workspace = true
