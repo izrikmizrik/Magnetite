@@ -806,7 +806,9 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   `setblock`). The game MCP's builder (the `horizon-ctl build` JSON: set, box, line, cylinder, sphere, cone, roof,
   arch, repeat, road, terraform, palettes) on a dedicated server: the game's own build, run in the overworld as an
   operator. Roads and terraforming read the ground, stairs and doors turn with a rotated build, a chunk that isn't
-  loaded is skipped and counted; `dry_run` counts the blocks first. The blocks a build replaced go on an undo stack
+  loaded is forced for the build (as `/forceload add`), waited for over the next ticks (a minute at most) and let go
+  after, while chunks someone else forced stay forced; a build spans 32x32 chunks at most for now. `dry_run`
+  counts the blocks first. The blocks a build replaced go on an undo stack
   of 30 builds until the server stops. Journaled as a world change.
 - **Photos** (`POST /api/v1/world/photo`, MCP `photo`). A dedicated server draws nothing, so the supervisor
   takes the picture with a second game: it saves the world, copies the regions around the shot into
@@ -814,7 +816,11 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   framed box from a view, or a camera at a point looking at another; time of day, size, and a render distance of
   2 to 64 chunks, by default what the shot reaches). The running server is
   only told `save-all`; the picture goes to `screenshots/`. The caller, an agent or the panel's assistant,
-  picks the shot. One at a time; a minute or so where the world is generated, several where it isn't (the camera
+  picks the shot. The camera sees in the dark (night vision in its own copy of the world), so night and caves come
+  out lit. A new camera warms its geometry up for 5 seconds before the first picture, then stays open with
+  its world in memory for 5 minutes after the last one: the next shots in its area come at once. A shot outside it,
+  another size, or a change to the world through the API (a build, an undo, a command, a restore) opens a new one.
+  One at a time; the first a minute or so where the world is generated, several where it isn't (the camera
   generates those chunks in its copy, which is deleted after: the server's world never changes). Without a GPU the
   software adapter draws it. The camera needs
   a build with Agent Control (the desktop one); the server-only build answers that it can't.
