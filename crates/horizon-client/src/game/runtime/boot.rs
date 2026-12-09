@@ -22,6 +22,7 @@ use horizon_account::{
 };
 use horizon_client::boot_screen::{AccountKind, BootAction, BootScreen, BootState, ElyField};
 use horizon_client::clipboard::SystemClipboard;
+use horizon_client::content_client::{self, ServerMods};
 use horizon_client::game_files::{
     InstallProgress, InstallSpec, install as install_game_files, spec_from_build,
 };
@@ -32,7 +33,6 @@ use horizon_client::mod_registry;
 use horizon_client::osk::Output;
 use horizon_client::phone::{self, PhoneSettings};
 use horizon_client::profiles::Profiles;
-use horizon_client::content_client::{self, ServerMods};
 use horizon_client::{launcher_data, launcher_updates};
 use std::cell::RefCell;
 use std::path::Path;
@@ -1760,13 +1760,18 @@ impl Boot {
             });
             let mut parts = vec![state];
             if s.state == State::Running {
-                let max = s.max_players.map_or_else(|| "?".to_owned(), |m| m.to_string());
+                let max = s
+                    .max_players
+                    .map_or_else(|| "?".to_owned(), |m| m.to_string());
                 parts.push(lang::tr(
                     "horizon.launcher.servers.players",
                     &[&s.players.len().to_string(), &max],
                 ));
             }
-            parts.push(lang::tr("horizon.launcher.servers.port", &[&s.port.to_string()]));
+            parts.push(lang::tr(
+                "horizon.launcher.servers.port",
+                &[&s.port.to_string()],
+            ));
             let running = matches!(s.state, State::Running | State::Starting);
             let toggle = lang::get(if running {
                 "horizon.launcher.server.stop"
@@ -1796,6 +1801,12 @@ impl Boot {
                 can_toggle,
                 players: s.players.clone(),
                 confirm_ban: self.confirm_ban,
+                load: s.load.as_ref().map(load_lines).unwrap_or_default(),
+                experiments: crate::launcher_servers::EXPERIMENTS
+                    .iter()
+                    .zip(s.experiments)
+                    .map(|((_, _, key), on)| (lang::get(key), on))
+                    .collect(),
             })
         });
         ServersView {
@@ -1854,6 +1865,7 @@ impl Boot {
                 lang::get("horizon.launcher.servers.done")
             }
             Note::Done(output) => output,
+            Note::Saved => lang::get("horizon.launcher.server.exp.saved"),
             Note::Failed(e) => {
                 log::warn!("Horizon: servers page: {e}");
                 lang::tr("horizon.launcher.servers.failed", &[&e])
@@ -1894,7 +1906,11 @@ impl Boot {
         let snapshot = servers.snapshot();
         let toggle = |dir: &std::path::Path| {
             use horizon_client::launcher_servers::State;
-            let state = snapshot.servers.iter().find(|s| s.dir == dir).map(|s| s.state);
+            let state = snapshot
+                .servers
+                .iter()
+                .find(|s| s.dir == dir)
+                .map(|s| s.state);
             if matches!(state, Some(State::Running | State::Starting)) {
                 Job::Stop(dir.to_owned())
             } else {
@@ -1932,6 +1948,18 @@ impl Boot {
                 None
             }
             Action::ToggleOpenServer => open.as_deref().map(toggle),
+            Action::ServerExperiment(index) => {
+                let on = snapshot
+                    .servers
+                    .iter()
+                    .find(|s| Some(&s.dir) == open.as_ref())
+                    .and_then(|s| s.experiments.get(*index).copied());
+                open.clone().zip(on).map(|(dir, on)| Job::SetExperiment {
+                    dir,
+                    index: *index,
+                    on: !on,
+                })
+            }
             Action::ServerPanel => open.clone().map(Job::PanelLink),
             Action::ServerFolder => {
                 if let Some(dir) = &open
@@ -2532,7 +2560,10 @@ impl Boot {
         match (&self.native.status, &self.native.blocked) {
             (Status::None, _) => view.line = lang::get("horizon.launcher.native.all_off"),
             (Status::Ready(_), _) => {
-                view.line = lang::tr("horizon.launcher.native.ready", &[&self.native.on.to_string()])
+                view.line = lang::tr(
+                    "horizon.launcher.native.ready",
+                    &[&self.native.on.to_string()],
+                )
             }
             (Status::Stale, Some((name, what))) => {
                 view.line = lang::tr("horizon.launcher.native.unsupported", &[name]);
@@ -2544,7 +2575,10 @@ impl Boot {
                 view.get_rust = true;
             }
             (Status::Stale, None) => {
-                view.line = lang::tr("horizon.launcher.native.stale", &[&self.native.on.to_string()]);
+                view.line = lang::tr(
+                    "horizon.launcher.native.stale",
+                    &[&self.native.on.to_string()],
+                );
                 view.note = Some(lang::get(if self.native_confirm {
                     "horizon.launcher.native.trust"
                 } else {
@@ -2572,7 +2606,10 @@ impl Boot {
                     Failure::Files(e) => lang::tr("horizon.launcher.native.files_failed", &[e]),
                 });
                 view.log = log.iter().rev().take(8).rev().cloned().collect();
-                view.button = self.native.rust.then(|| lang::get("horizon.launcher.native.again"));
+                view.button = self
+                    .native
+                    .rust
+                    .then(|| lang::get("horizon.launcher.native.again"));
                 view.get_rust = matches!(why, Failure::NoRust);
             }
             Some(Phase::Cancelled) if self.native.status == Status::Stale => {
@@ -2994,6 +3031,7 @@ impl Boot {
                 | Action::ToggleOpenServer
                 | Action::ServerPanel
                 | Action::ServerFolder
+                | Action::ServerExperiment(_)
                 | Action::Player(..)
                 | Action::World(_)
         ) {
@@ -3228,6 +3266,7 @@ impl Boot {
             | Action::ToggleOpenServer
             | Action::ServerPanel
             | Action::ServerFolder
+            | Action::ServerExperiment(_)
             | Action::Player(..)
             | Action::World(_) => {}
             Action::FlowBack => {
@@ -4347,4 +4386,50 @@ mod tests {
             BootState::Signed { note: None, .. }
         ));
     }
+}
+
+/// The Server page's load lines: what the running game reports, in a few words each.
+fn load_lines(load: &crate::launcher_servers::Load) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut tick = Vec::new();
+    if let Some(tps) = load.tps {
+        tick.push(format!("TPS {tps:.1}"));
+    }
+    if let Some(p95) = load.mspt_p95 {
+        tick.push(lang::tr(
+            "horizon.launcher.server.load.p95",
+            &[&format!("{p95:.0}")],
+        ));
+    }
+    if let Some(chunks) = load.chunks {
+        tick.push(lang::tr(
+            "horizon.launcher.server.load.chunks",
+            &[&chunks.to_string()],
+        ));
+    }
+    if !tick.is_empty() {
+        lines.push(tick.join(" · "));
+    }
+    let mut machine = Vec::new();
+    if let Some(rss) = load.rss_bytes {
+        machine.push(format!("RAM {:.1} GB", rss as f64 / 1e9));
+    }
+    if let Some(cpu) = load.cpu_percent {
+        machine.push(format!("CPU {cpu:.0} %"));
+    }
+    if !machine.is_empty() {
+        lines.push(machine.join(" · "));
+    }
+    if let Some((share, ready, budget)) = load.gpu {
+        let cap = if budget > 0 {
+            format!(" / {budget}")
+        } else {
+            String::new()
+        };
+        lines.push(lang::tr(
+            "horizon.launcher.server.load.gpu",
+            &[&share.to_string(), &format!("{ready}{cap}")],
+        ));
+    }
+    lines
 }

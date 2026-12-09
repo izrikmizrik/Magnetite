@@ -37,6 +37,29 @@ impl Request {
             .find(|(k, _)| *k == key)
             .map(|(_, v)| v)
     }
+    /// One `key=value` from the query string, percent-decoded as UTF-8 (`%20`, `%D1%84`...), for values
+    /// that are names: a file's path. `None` when absent or not valid UTF-8 once decoded.
+    pub fn param_decoded(&self, key: &str) -> Option<String> {
+        let raw = self.param(key)?.as_bytes();
+        let mut out = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            match raw[i] {
+                b'%' if i + 2 < raw.len() => match (hex(raw[i + 1]), hex(raw[i + 2])) {
+                    (Some(h), Some(l)) => {
+                        out.push((h * 16 + l) as u8);
+                        i += 3;
+                        continue;
+                    }
+                    _ => out.push(b'%'),
+                },
+                b => out.push(b),
+            }
+            i += 1;
+        }
+        String::from_utf8(out).ok()
+    }
     /// One cookie the browser sent.
     pub fn cookie(&self, name: &str) -> Option<&str> {
         self.headers

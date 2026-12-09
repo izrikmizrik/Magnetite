@@ -324,6 +324,8 @@ pub enum Action {
     ServerPanel,
     /// The open server's folder.
     ServerFolder,
+    /// Switch the open server's experiment at this index (`launcher_servers::EXPERIMENTS`).
+    ServerExperiment(usize),
     /// The native mods' build: start it (after a second tap the first time), or stop it.
     NativeBuild,
     /// The page to install Rust from, for native mods.
@@ -474,6 +476,10 @@ pub struct OpenServer {
     pub players: Vec<String>,
     /// The online player whose ban waits for a second tap.
     pub confirm_ban: Option<usize>,
+    /// What the running game reports, worded: "TPS 20.0 · 95 % of ticks under 41 ms", "RAM 2.6 GB · CPU 426 %"...
+    pub load: Vec<String>,
+    /// The experiments: label and whether server.toml turns it on.
+    pub experiments: Vec<(String, bool)>,
 }
 
 /// The native mods' build on the Mods page (a PC with native mods installed).
@@ -3309,6 +3315,58 @@ impl LauncherScreen {
             }
             y += ROW + GAP;
         }
+        if !server.load.is_empty() {
+            y += 12.0;
+            ui.text(
+                Face::Mono,
+                11.5,
+                col.x + 2.0,
+                y,
+                palette::MUTED,
+                &lang::get("horizon.launcher.server.load"),
+            );
+            y += 22.0;
+            for line in &server.load {
+                ui.text(
+                    Face::Mono,
+                    13.0,
+                    col.x + 2.0,
+                    y,
+                    palette::TEXT,
+                    &first_line(ui, Face::Mono, 13.0, line, col.w),
+                );
+                y += 20.0;
+            }
+        }
+        if !server.experiments.is_empty() {
+            y += 12.0;
+            ui.text(
+                Face::Mono,
+                11.5,
+                col.x + 2.0,
+                y,
+                palette::MUTED,
+                &lang::get("horizon.launcher.server.experiments"),
+            );
+            y += 22.0;
+            y = self.note_lines(ui, &lang::get("horizon.launcher.server.exp.note"), y) - 4.0;
+            for (i, (label, on)) in server.experiments.iter().enumerate() {
+                let rect = Rect::new(col.x, y, col.w, ROW);
+                let over = hovered_below(ui, rect, bar_bottom);
+                card(ui, rect, over);
+                ui.text(
+                    Face::Medium,
+                    14.5,
+                    rect.x + 16.0,
+                    rect.y + (ROW - 18.0) / 2.0,
+                    palette::TEXT,
+                    &first_line(ui, Face::Medium, 14.5, label, rect.w - 90.0),
+                );
+                switch(ui, rect.x + rect.w - 62.0, rect.y + (ROW - 28.0) / 2.0, *on);
+                targets.push((Action::ServerExperiment(i), rect));
+                y += ROW + GAP;
+            }
+        }
         if !server.running {
             return;
         }
@@ -4264,6 +4322,15 @@ mod tests {
                     can_toggle: true,
                     players: vec!["Kleveroffi".into(), "Lou_0".into()],
                     confirm_ban: Some(1),
+                    load: vec![
+                        "TPS 20.0 · 95 % тиков быстрее 41 мс · чанков: 1840".into(),
+                        "RAM 2.6 GB · CPU 426 %".into(),
+                    ],
+                    experiments: vec![
+                        (lang::get("horizon.launcher.server.exp.gpu"), true),
+                        (lang::get("horizon.launcher.server.exp.parallel_tick"), true),
+                        (lang::get("horizon.launcher.server.exp.dab"), false),
+                    ],
                 }),
             },
             name: "Kleveroffi".into(),

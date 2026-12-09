@@ -173,6 +173,9 @@ const PAGES = {
   reports: ["Crash reports", "The game writes one each time it stops unexpectedly."],
   world: ["World", "The time, the weather and the game rules of the running game."],
   journal: ["Journal", "Every change made through this panel or the API, newest first."],
+  settings: ["Settings", "server.toml as a form. Some settings apply at once, the rest after a restart."],
+  load: ["Load", "Where the server's time goes: ticks, CPU, memory, worlds and the GPU."],
+  files: ["Files", "The server folder. Settings and text files open here; each save keeps the old version."],
 };
 let page = "overview";
 
@@ -186,9 +189,12 @@ function route() {
   }
   $("page-title").textContent = PAGES[page][0];
   $("page-lead").textContent = PAGES[page][1];
-  document.title = `${PAGES[page][0]} · ${state.config ? state.config.server.motd : "Horizon server"}`;
+  document.title = `${PAGES[page][0]} · ${state.config ? state.config.server.motd : "Magnetite server"}`;
   if (page === "console") scrollLog(true);
   if (page === "journal") refreshJournal();
+  if (page === "files" && !files.loaded) openFolder("");
+  if (page === "load") refreshMinutes().then(renderLoad);
+  if (page === "settings" && !Object.keys(settings.changes).length) renderSettings();
   if (state.status) renderUpdate(state.status.update);
   renderCharts();
 }
@@ -238,7 +244,7 @@ function renderUpdate(update) {
   const offer = update && !update.busy && update.available;
   let text = "";
   if (update && update.busy) text = `Updating: ${update.busy}…`;
-  else if (offer) text = `Horizon ${update.available} is out. This server runs ${update.installed}.`;
+  else if (offer) text = `Magnetite ${update.available} is out. This server runs ${update.installed}.`;
   else if (update && update.last && !update.ok) text = update.last;
   $("update").hidden = !text || page !== "overview";
   $("update").classList.toggle("failed", Boolean(update && update.last && !update.ok && !update.busy && !offer));
@@ -258,7 +264,8 @@ function maxPlayers() {
 
 // --- Charts ---------------------------------------------------------------------------------------------
 
-function sparkline(id, values, { max, line } = {}) {
+function sparkline(id, values, opts = {}) {
+  const { max, line } = opts;
   const canvas = $(id);
   if (!canvas || !canvas.offsetParent) return;
   const ratio = window.devicePixelRatio || 1;
@@ -285,7 +292,7 @@ function sparkline(id, values, { max, line } = {}) {
     g.stroke();
     g.setLineDash([]);
   }
-  const span = 600;
+  const span = opts.span || 600;
   const x = (i) => width - ((values.length - 1 - i) / (span - 1)) * width;
   // Runs of known values, each drawn as a line over a soft fill.
   const runs = [];
@@ -346,7 +353,7 @@ function renderOnline() {
 function renderFacts() {
   const c = state.config, s = state.status;
   if (!c || !s) return;
-  $("server-name").textContent = c.server.motd || "Horizon server";
+  $("server-name").textContent = c.server.motd || "Magnetite server";
   $("server-address").textContent = c.server.bind ? `${c.server.bind}:${c.server.port}` : `port ${c.server.port}`;
   const last = state.backups.map((b) => backupParts(b.name).when).filter(Boolean).sort((a, b) => b - a)[0];
   const facts = [
@@ -593,6 +600,265 @@ async function readCrash(name) {
   }
 }
 
+// --- Load -----------------------------------------------------------------------------------------------
+
+const load = { window: 600, minutes: [], minutesSince: 0, fetched: 0 };
+
+async function refreshMinutes() {
+  // The minutes change once a minute: fetch what's new at most every 20 s.
+  if (Date.now() - load.fetched < 20000) return;
+  load.fetched = Date.now();
+  try {
+    const reply = await api("GET", `/api/v1/metrics/history?since=${load.minutesSince}`);
+    for (const m of reply.minutes) {
+      load.minutes.push(m);
+      load.minutesSince = m.t;
+    }
+    load.minutes.splice(0, Math.max(0, load.minutes.length - 1440));
+  } catch (e) {
+    if (e instanceof SignedOut) show("signed-out");
+  }
+}
+
+function percentile(values, q) {
+  const v = values.filter((x) => x != null).sort((a, b) => a - b);
+  return v.length ? v[Math.min(v.length - 1, Math.floor(v.length * q))] : null;
+}
+
+function ms(v) {
+  return v == null ? "–" : `${v.toFixed(1)} ms`;
+}
+
+function renderLoad() {
+  if (page !== "load") return;
+  for (const b of document.querySelectorAll("#load-window button")) {
+    b.setAttribute("aria-pressed", String(+b.dataset.seconds === load.window));
+  }
+  // 10 minutes from the samples (one a second); an hour or a day from the minutes.
+  const rows = load.window === 600 ? state.samples : load.minutes.slice(-(load.window / 60));
+  const span = load.window === 600 ? 600 : load.window / 60;
+  const p95 = rows.map((x) => x.mspt_p95);
+  const slow = load.window === 600
+    ? state.samples.filter((x) => x.mspt_p95 != null && x.mspt_p95 > 50).length
+    : rows.reduce((n, x) => n + (x.slow_seconds || 0), 0);
+  $("load-percentiles").textContent =
+    `average ${ms(percentile(rows.map((x) => x.mspt), 0.5))} · p95 ${ms(percentile(p95, 0.5))} · worst p95 ${ms(percentile(p95, 1))}`;
+  $("load-slow").textContent = String(slow);
+  $("load-slow-note").textContent = load.window === 600 ? "seconds over 50 ms, last 10 min" : `seconds over 50 ms, last ${load.window === 3600 ? "hour" : "24 hours"}`;
+  sparkline("load-mspt", p95, { max: 50, line: 50, span });
+  sparkline("load-cpu", rows.map((x) => x.cpu_percent), { span });
+  const last = state.samples[state.samples.length - 1] || {};
+  $("load-cpu-now").textContent = last.cpu_percent == null ? "–" : `${Math.round(last.cpu_percent)} %`;
+  $("load-ram-now").textContent = bytes(last.rss_bytes);
+  const game = state.status && state.status.sample && state.status.sample.game;
+  $("load-chunks-now").textContent = game && game.chunks != null ? String(game.chunks) : "–";
+  const levels = (game && game.levels) || [];
+  fill("load-levels", "load-no-levels", levels.map((l) => h(
+    "li", {}, h("span", { class: "row-main" }, h("b", {}, l.dimension), h("small", {}, `${l.chunks} chunks · ${l.entities} entities`)),
+  )));
+  const gpu = game && game.gpu;
+  $("load-gpu").hidden = !gpu;
+  if (gpu) {
+    const share = gpu.taken + gpu.generated_without ? Math.round((100 * gpu.taken) / (gpu.taken + gpu.generated_without)) : 0;
+    const facts = [
+      ["Backend", gpu.backend.toUpperCase()],
+      ["Chunks from the GPU", `${share} % (${gpu.taken} of ${gpu.taken + gpu.generated_without})`],
+      ["Answers waiting in RAM", `${gpu.ready_mb} MB${gpu.budget_mb ? ` of ${gpu.budget_mb} MB` : ""}`],
+      ["Queued", String(gpu.queued)],
+      ["Lead", `${gpu.lead_seconds} s`],
+      ["Batch", gpu.batches ? `${gpu.batch_ms.toFixed(1)} ms · ${gpu.batches} batches` : "none yet"],
+    ];
+    $("load-gpu-facts").replaceChildren(...facts.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+  }
+}
+
+// --- Settings -------------------------------------------------------------------------------------------
+
+/// Sections the panel can't change (who runs and who reaches the server): shown, not edited.
+const LOCKED = ["engine", "panel", "api", "discord"];
+/// Settings that change how the game behaves: shown apart, off by default.
+const EXPERIMENTS = ["gpu.", "engine.parallel_tick", "entities.dab"];
+const settings = { changes: {} };
+
+function isExperiment(key) {
+  return EXPERIMENTS.some((e) => (e.endsWith(".") ? key.startsWith(e) : key.startsWith(e)));
+}
+
+function settingInput(key, value, locked) {
+  const onChange = (v) => {
+    if (v === value) delete settings.changes[key];
+    else settings.changes[key] = v;
+    $("settings-save").disabled = !Object.keys(settings.changes).length;
+    $("settings-count").textContent = Object.keys(settings.changes).length ? `${Object.keys(settings.changes).length} changed` : "";
+  };
+  if (typeof value === "boolean") {
+    const input = h("input", { type: "checkbox", role: "switch", class: "switch", "aria-label": key, disabled: locked });
+    input.checked = value;
+    input.addEventListener("change", () => onChange(input.checked));
+    return input;
+  }
+  if (typeof value === "number") {
+    const input = h("input", { type: "number", class: "field mono", "aria-label": key, disabled: locked, step: Number.isInteger(value) ? "1" : "any" });
+    input.value = String(value);
+    input.addEventListener("input", () => input.value !== "" && onChange(Number(input.value)));
+    return input;
+  }
+  if (typeof value === "string") {
+    const input = h("input", { type: "text", class: "field", "aria-label": key, disabled: locked });
+    input.value = value;
+    input.addEventListener("input", () => onChange(input.value));
+    return input;
+  }
+  return h("span", { class: "faint" }, "edit server.toml as text");
+}
+
+function renderSettings() {
+  const config = state.config;
+  if (!config) return;
+  settings.changes = {};
+  $("settings-save").disabled = true;
+  $("settings-count").textContent = "";
+  const plain = [], experiments = [];
+  for (const [section, values] of Object.entries(config)) {
+    if (!values || typeof values !== "object" || Array.isArray(values)) continue;
+    const locked = LOCKED.includes(section);
+    for (const [name, value] of Object.entries(values)) {
+      if (value && typeof value === "object") continue;
+      const key = `${section}.${name}`;
+      const row = h(
+        "li", {}, h("span", { class: "row-main" }, h("b", { class: "mono" }, key), locked && h("small", {}, "edit server.toml on the server")),
+        settingInput(key, value, locked),
+      );
+      (isExperiment(key) ? experiments : plain).push([section, row]);
+    }
+  }
+  const cards = [];
+  if (experiments.length) {
+    cards.push(h("article", { class: "plate card experiments" },
+      h("header", { class: "card-head" }, h("h2", {}, "Experiments"), h("span", { class: "chip" }, "change how the game behaves · off by default")),
+      h("ul", { class: "rows" }, experiments.map(([, row]) => row))));
+  }
+  const bySection = new Map();
+  for (const [section, row] of plain) {
+    if (!bySection.has(section)) bySection.set(section, []);
+    bySection.get(section).push(row);
+  }
+  for (const [section, rows] of bySection) {
+    cards.push(h("article", { class: "plate card" }, h("header", { class: "card-head" }, h("h2", {}, cap(section))), h("ul", { class: "rows" }, rows)));
+  }
+  $("settings-cards").replaceChildren(...cards);
+}
+
+async function saveSettings() {
+  const changes = { ...settings.changes };
+  const reply = await act("PATCH", "/api/v1/config", { changes }, "Saved.");
+  if (!reply) return;
+  if (reply.restart && reply.restart.length) toast(`Saved. ${reply.restart.length} setting(s) apply after a restart.`);
+  await loadConfig();
+  renderSettings();
+}
+
+// --- Files --------------------------------------------------------------------------------------------
+
+const files = { loaded: false, folder: "", path: null, modified: 0, saved: "", editable: false };
+
+async function openFolder(folder) {
+  try {
+    const listing = await api("GET", `/api/v1/files?path=${encodeURIComponent(folder)}`);
+    files.loaded = true;
+    files.folder = listing.path;
+    $("files-path").textContent = "/" + listing.path;
+    $("files-up").hidden = !listing.path;
+    fill("files", "no-files", listing.entries.map((e) => {
+      const full = listing.path ? `${listing.path}/${e.name}` : e.name;
+      const open = e.dir ? () => openFolder(full) : () => openFile(full);
+      return h(
+        "li", { class: full === files.path ? "selected" : "" },
+        h("span", { class: "file-icon" }, icon(e.dir ? "folder-01" : "copy-01")),
+        h("span", { class: "row-main" }, h("b", {}, e.name), h("small", {}, e.dir ? "folder" : `${bytes(e.bytes)}${e.editable ? "" : " · download only"}`)),
+        h("span", { class: "row-actions" }, e.dir || e.editable
+          ? button(e.dir ? "Open" : "Edit", open, { kind: "ghost" })
+          : button("Download", () => download(full), { kind: "ghost" })),
+      );
+    }));
+  } catch (e) {
+    if (e instanceof SignedOut) show("signed-out");
+    toast(e.message, true);
+  }
+}
+
+function download(path) {
+  const a = h("a", { href: `/api/v1/files/download?path=${encodeURIComponent(path)}`, download: path.split("/").pop() });
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+function fileChanged() {
+  const dirty = files.editable && $("file-text").value !== files.saved;
+  $("file-dirty").hidden = !dirty;
+  $("file-save").disabled = !dirty;
+}
+
+function fileCheck(text, ok) {
+  $("file-check").textContent = text;
+  $("file-check").className = "file-check " + (ok ? "ok" : "bad");
+}
+
+async function openFile(path, version) {
+  if (files.path && !$("file-dirty").hidden && !(await ask({ title: "Discard the changes?", text: `${files.path} has changes that aren't saved.`, ok: "Discard", danger: true }))) return;
+  try {
+    const query = `path=${encodeURIComponent(path)}` + (version ? `&version=${encodeURIComponent(version)}` : "");
+    const file = await api("GET", `/api/v1/files/read?${query}`);
+    files.path = path;
+    files.modified = file.modified;
+    files.editable = file.editable && !version;
+    files.saved = version ? "" : file.text;
+    $("file-name").textContent = version ? `${path} · older version` : path;
+    $("file-restart").hidden = !file.restart;
+    $("file-text").value = file.text;
+    $("file-text").readOnly = !files.editable;
+    $("file-versions").hidden = true;
+    fileCheck(version ? "An older version: copy what you need, or open the file again." : (file.editable ? "" : "Read only here."), true);
+    $("file-viewer").hidden = false;
+    fileChanged();
+    openFolder(files.folder);
+  } catch (e) {
+    if (e instanceof SignedOut) show("signed-out");
+    toast(e.message, true);
+  }
+}
+
+async function saveFile() {
+  const text = $("file-text").value;
+  try {
+    const reply = await api("POST", "/api/v1/files/write", { path: files.path, text, modified: files.modified });
+    files.modified = reply.modified;
+    files.saved = text;
+    fileCheck(reply.check + (reply.restart ? " · applies after a restart" : ""), true);
+    toast(`Saved ${files.path}.`);
+    fileChanged();
+  } catch (e) {
+    if (e instanceof SignedOut) show("signed-out");
+    fileCheck(e.message, false);
+  }
+}
+
+async function showHistory() {
+  try {
+    const list = await api("GET", `/api/v1/files/history?path=${encodeURIComponent(files.path)}`);
+    const rows = list.versions.map((v) => h(
+      "li", {}, h("span", { class: "row-main" }, h("b", {}, dateFormat.format(new Date(v.time))), h("small", {}, bytes(v.bytes))),
+      h("span", { class: "row-actions" }, button("Open", () => openFile(files.path, v.version), { kind: "ghost" })),
+    ));
+    $("file-versions").replaceChildren(...rows);
+    $("file-versions").hidden = !rows.length;
+    if (!rows.length) toast("No older versions yet.");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
 // --- Journal --------------------------------------------------------------------------------------------
 
 function journalText(entry) {
@@ -678,6 +944,10 @@ async function poll() {
     state.samples.splice(0, Math.max(0, state.samples.length - 600));
     renderStatus(status);
     renderCharts();
+    if (page === "load") {
+      await refreshMinutes();
+      renderLoad();
+    }
     state.logNext = logs.next;
     appendLog(logs.lines);
     if (ticks++ % 5 === 0) await refreshLists();
@@ -804,6 +1074,22 @@ function setUp() {
   });
 
   // Crash reports.
+  for (const b of document.querySelectorAll("#load-window button")) {
+    b.addEventListener("click", () => {
+      load.window = +b.dataset.seconds;
+      renderLoad();
+    });
+  }
+  $("settings-save").addEventListener("click", saveSettings);
+  $("settings-text").addEventListener("click", () => {
+    location.hash = "#files";
+    openFile("server.toml");
+  });
+  $("files-up").addEventListener("click", () => openFolder(files.folder.split("/").slice(0, -1).join("/")));
+  $("file-text").addEventListener("input", fileChanged);
+  $("file-save").addEventListener("click", saveFile);
+  $("file-history").addEventListener("click", showHistory);
+  $("file-download").addEventListener("click", () => files.path && download(files.path));
   $("crash-copy").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText($("crash-text").textContent);

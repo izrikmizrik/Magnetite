@@ -35,6 +35,55 @@ pub enum State {
     Stopped,
 }
 
+/// The experiments the Server page switches in `server.toml`: section, key and the label's string. They
+/// change how the game behaves, so they are off by default and apply at the next start.
+pub const EXPERIMENTS: [(&str, &str, &str); 3] = [
+    ("gpu", "enabled", "horizon.launcher.server.exp.gpu"),
+    (
+        "engine",
+        "parallel_tick",
+        "horizon.launcher.server.exp.parallel_tick",
+    ),
+    ("entities", "dab", "horizon.launcher.server.exp.dab"),
+];
+
+/// What the running game reports, for the Server page's load lines.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Load {
+    pub tps: Option<f64>,
+    pub mspt_p95: Option<f64>,
+    pub rss_bytes: Option<u64>,
+    pub cpu_percent: Option<f64>,
+    pub chunks: Option<u64>,
+    /// The terrain on the GPU, when it runs: the share of chunks it gave (%), its answers waiting in RAM
+    /// and their cap (MB, 0 when unknown).
+    pub gpu: Option<(u64, u64, u64)>,
+}
+
+impl Load {
+    fn of(status: &Value) -> Self {
+        let sample = &status["sample"];
+        let game = &sample["game"];
+        let gpu = &game["gpu"];
+        Load {
+            tps: game["tps"].as_f64(),
+            mspt_p95: game["mspt"]["p95"].as_f64(),
+            rss_bytes: sample["rss_bytes"].as_u64(),
+            cpu_percent: sample["cpu_percent"].as_f64(),
+            chunks: game["chunks"].as_u64(),
+            gpu: gpu.is_object().then(|| {
+                let taken = gpu["taken"].as_u64().unwrap_or(0);
+                let all = taken + gpu["generated_without"].as_u64().unwrap_or(0);
+                (
+                    (taken * 100).checked_div(all).unwrap_or(0),
+                    gpu["ready_mb"].as_u64().unwrap_or(0),
+                    gpu["budget_mb"].as_u64().unwrap_or(0),
+                )
+            }),
+        }
+    }
+}
+
 /// One server of this computer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Server {
@@ -48,6 +97,10 @@ pub struct Server {
     /// Who is online (the running game's names).
     pub players: Vec<String>,
     pub max_players: Option<u64>,
+    /// What the running game reports.
+    pub load: Option<Load>,
+    /// [`EXPERIMENTS`] as `server.toml` has them.
+    pub experiments: [bool; EXPERIMENTS.len()],
 }
 
 /// What the page last heard from the thread.
@@ -60,6 +113,8 @@ pub enum Note {
     Stopping(String),
     /// What the server answered (its console lines).
     Done(String),
+    /// An experiment switched in `server.toml`: it applies at the next start.
+    Saved,
     Failed(String),
 }
 
@@ -97,6 +152,13 @@ pub enum Job {
     },
     /// A login link for the server's web panel.
     PanelLink(PathBuf),
+    /// Switches [`EXPERIMENTS`]`[index]` in the server's `server.toml` (this computer's owner may: the
+    /// launcher writes the file as `horizon-server config set` does, comments kept).
+    SetExperiment {
+        dir: PathBuf,
+        index: usize,
+        on: bool,
+    },
 }
 
 /// The thread and what it found.
@@ -176,6 +238,18 @@ fn work(game_dir: &Path, inbox: &Receiver<Job>, shared: &Mutex<Snapshot>) {
             Job::Act { dir, path, body } => Some(match call(&dir, "POST", &path, Some(&body)) {
                 Ok(reply) => Note::Done(output(&reply)),
                 Err(e) => Note::Failed(e),
+            }),
+            Job::SetExperiment { dir, index, on } => Some(match EXPERIMENTS.get(index) {
+                Some((section, key, _)) => match horizon_server_launch::config::update(
+                    &dir,
+                    section,
+                    key,
+                    toml::Value::Boolean(on),
+                ) {
+                    Ok(()) => Note::Saved,
+                    Err(e) => Note::Failed(e),
+                },
+                None => Note::Failed("no such experiment".into()),
             }),
             Job::PanelLink(dir) => match call(&dir, "POST", "/api/v1/panel/login", None) {
                 Ok(reply) => {
@@ -266,6 +340,14 @@ fn read(dir: &Path) -> Server {
         state: State::Off,
         players: Vec::new(),
         max_players: None,
+        load: None,
+        experiments: EXPERIMENTS.map(|(section, key, _)| {
+            config
+                .get(section)
+                .and_then(|s| s.get(key))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        }),
     };
     if let Ok(status) = call(dir, "GET", "/api/v1/status", None) {
         found.state = match status["phase"].as_str() {
@@ -281,6 +363,9 @@ fn read(dir: &Path) -> Server {
             .filter_map(|p| p["name"].as_str().map(str::to_owned))
             .collect();
         found.max_players = game["max_players"].as_u64();
+        if found.state == State::Running {
+            found.load = Some(Load::of(&status));
+        }
     }
     found
 }

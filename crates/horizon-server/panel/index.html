@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="dark light">
-<title>Horizon server</title>
+<title>Magnetite server</title>
 <link rel="icon" href="/mark.png">
 <link rel="stylesheet" href="/panel.css">
 <script src="/panel.js" defer></script>
@@ -48,7 +48,7 @@
   <aside class="side">
     <div class="brand">
       <img src="/mark.png" alt="" width="28" height="28">
-      <span>Horizon <b>server</b></span>
+      <span>Magnetite <b>server</b></span>
     </div>
 
     <div class="server-card plate">
@@ -62,6 +62,9 @@
       <a href="#players" data-page="players"><svg><use href="#i-user-multiple-02"/></svg>Players<span class="count" id="nav-players"></span></a>
       <a href="#world" data-page="world"><svg><use href="#i-globe-02"/></svg>World</a>
       <a href="#console" data-page="console"><svg><use href="#i-computer-terminal-01"/></svg>Console</a>
+      <a href="#settings" data-page="settings"><svg><use href="#i-sliders-horizontal"/></svg>Settings</a>
+      <a href="#load" data-page="load"><svg><use href="#i-sliders-horizontal"/></svg>Load</a>
+      <a href="#files" data-page="files"><svg><use href="#i-copy-01"/></svg>Files</a>
       <a href="#backups" data-page="backups"><svg><use href="#i-folder-01"/></svg>Backups</a>
       <a href="#reports" data-page="reports"><svg><use href="#i-information-circle"/></svg>Crash reports<span class="count warn" id="nav-reports"></span></a>
       <a href="#journal" data-page="journal"><svg><use href="#i-search-01"/></svg>Journal</a>
@@ -216,6 +219,70 @@
     </section>
 
     <!-- Crash reports -->
+    <section class="page" data-page="settings" hidden>
+      <div class="toolbar">
+        <span class="faint" id="settings-count"></span>
+        <span class="spacer"></span>
+        <button type="button" class="ghost small" id="settings-text">Open server.toml as text</button>
+        <button type="button" class="primary small" id="settings-save" disabled>Save</button>
+      </div>
+      <div id="settings-cards" class="settings-cards"></div>
+    </section>
+
+    <section class="page" data-page="load" hidden>
+      <div class="segmented" id="load-window" role="group" aria-label="Time span">
+        <button type="button" data-seconds="600" aria-pressed="true">10 min</button>
+        <button type="button" data-seconds="3600" aria-pressed="false">1 hour</button>
+        <button type="button" data-seconds="86400" aria-pressed="false">24 hours</button>
+      </div>
+      <article class="plate card">
+        <header class="card-head"><h2>Tick time, 95th percentile</h2><span class="faint mono" id="load-percentiles"></span></header>
+        <canvas id="load-mspt" class="tall"></canvas>
+      </article>
+      <div class="stats">
+        <article class="stat plate"><header><span>Slow seconds</span><b id="load-slow">–</b></header><footer id="load-slow-note" class="faint"></footer></article>
+        <article class="stat plate"><header><span>CPU</span><b id="load-cpu-now">–</b></header><canvas id="load-cpu"></canvas><footer class="faint">of one core</footer></article>
+        <article class="stat plate"><header><span>Memory</span><b id="load-ram-now">–</b></header><footer class="faint">the game process</footer></article>
+        <article class="stat plate"><header><span>Chunks loaded</span><b id="load-chunks-now">–</b></header><footer class="faint">in the level players are in</footer></article>
+      </div>
+      <div class="grid-2">
+        <article class="plate card">
+          <header class="card-head"><h2>Worlds</h2></header>
+          <ul class="rows" id="load-levels"></ul>
+          <p class="empty" id="load-no-levels">The game isn't running.</p>
+        </article>
+        <article class="plate card" id="load-gpu" hidden>
+          <header class="card-head"><h2>GPU</h2><span class="chip">experiment</span></header>
+          <dl class="facts" id="load-gpu-facts"></dl>
+        </article>
+      </div>
+    </section>
+
+    <section class="page" data-page="files" hidden>
+      <div class="split">
+        <article class="plate card">
+          <header class="card-head"><h2 id="files-path">/</h2><button type="button" class="ghost small" id="files-up" hidden>Up</button></header>
+          <ul class="rows" id="files"></ul>
+          <p class="empty" id="no-files">An empty folder.</p>
+          <p class="faint small-note">.horizon/ (the API's token) is never shown. Scripts, programs and worlds can be downloaded, not edited.</p>
+        </article>
+        <article class="plate card viewer" id="file-viewer" hidden>
+          <header class="card-head">
+            <h2 id="file-name"></h2>
+            <span class="chip" id="file-dirty" hidden>Changed</span>
+            <span class="chip" id="file-restart" hidden>Applies after a restart</span>
+            <span class="spacer"></span>
+            <button type="button" class="ghost small" id="file-history">History</button>
+            <button type="button" class="ghost small" id="file-download"><svg><use href="#i-download-04"/></svg>Download</button>
+            <button type="button" class="primary small" id="file-save" disabled>Save</button>
+          </header>
+          <p class="file-check" id="file-check" role="status"></p>
+          <ul class="rows" id="file-versions" hidden></ul>
+          <textarea class="log editor" id="file-text" spellcheck="false" aria-label="The file's text"></textarea>
+        </article>
+      </div>
+    </section>
+
     <section class="page" data-page="reports" hidden>
       <div class="split">
         <article class="plate card">

@@ -174,6 +174,11 @@ impl Game<'_> {
             "chunks": self.world.chunks.len(),
             "levels": self.status_levels(),
             "paused": state.paused,
+            // The experimental terrain on the GPU (`[gpu]`), when it runs.
+            "gpu": self
+                .end
+                .locator()
+                .and_then(|t| t.gpu_density().map(|g| g.snapshot())),
         })
     }
 }
