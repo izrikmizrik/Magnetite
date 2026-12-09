@@ -194,7 +194,22 @@ impl Game<'_> {
         }) {
             task.moved = Instant::now();
         }
-        streaming.set_band(task.pregen.band());
+        let band = task.pregen.band();
+        streaming.set_band(band);
+        // The GPU computes the terrain density of the band's chunks and the ring generation
+        // reaches past it, row by row, ahead of the workers.
+        if let Some(band) = band
+            && let Some(terrain) = self.end.locator()
+            && let Some(gpu) = terrain.gpu_density()
+        {
+            const REACH: i32 = 10;
+            let chunks = (band.z0 - REACH..=band.z1 + REACH).flat_map(|z| {
+                (band.x0 - REACH..=band.x1 + REACH)
+                    .filter(move |&x| band.within(x, z, REACH))
+                    .map(move |x| horizon_core::position::ChunkPos::new(x, z))
+            });
+            gpu.ask(chunks, Some(band.z0 - 2 * REACH));
+        }
         if task.moved.elapsed() >= STALL {
             // Nothing advanced for a while: say what the first row waits
             // for, and queue light again for chunks that lost their job.

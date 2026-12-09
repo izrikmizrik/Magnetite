@@ -89,6 +89,8 @@ pub struct VanillaTerrain {
     flat: bool,
     /// A mod's chunk generator with vanilla stages: its terrain is no noise to draw far away.
     mod_terrain: bool,
+    /// Terrain density computed on the GPU ahead of the workers (`HORIZON_GPU=1`).
+    gpu_density: std::sync::OnceLock<Option<Arc<crate::gpu_density::GpuDensity>>>,
 }
 /// The far ring of a mod's terrain: none, as for the mod's terrain alone.
 struct NoFarGround;
@@ -422,6 +424,7 @@ impl VanillaTerrain {
             seed,
             referenced: Default::default(),
             saved_checked: Default::default(),
+            gpu_density: std::sync::OnceLock::new(),
             reference_file: Default::default(),
             saved_references: Default::default(),
             preset: preset.to_owned(),
@@ -628,6 +631,19 @@ impl VanillaTerrain {
         radius: i32,
     ) -> Option<(String, [i32; 3])> {
         self.generator.worker().locate(names, from, radius)
+    }
+    /// Start computing terrain density on the GPU ahead of the workers, once, if the GPU can
+    /// (`HORIZON_GPU=1`); a superflat world or a mod's terrain has no noise density to compute.
+    pub fn start_gpu_density(&self) {
+        self.gpu_density.get_or_init(|| {
+            (!self.flat && !self.mod_terrain)
+                .then(|| crate::gpu_density::GpuDensity::start(&self.generator))
+                .flatten()
+        });
+    }
+    /// The GPU's densities, if they were started and the GPU took them.
+    pub fn gpu_density(&self) -> Option<&Arc<crate::gpu_density::GpuDensity>> {
+        self.gpu_density.get().and_then(Option::as_ref)
     }
     /// The chunks an older version saved, which new chunks blend with
     /// (`Blender.of`).

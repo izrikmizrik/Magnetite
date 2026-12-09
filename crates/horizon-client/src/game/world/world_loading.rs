@@ -1317,6 +1317,10 @@ pub(super) fn make_streaming(
             }));
             inner.set_old_world(old);
         }
+        // Terrain density on the GPU ahead of the workers: the same chunks, opt-in.
+        if horizon_client::gpu_density::wanted() {
+            inner.start_gpu_density();
+        }
         keep_structure_references(&inner, world_root, dim, &save);
         locator = Some(inner.clone());
         Streaming::new(

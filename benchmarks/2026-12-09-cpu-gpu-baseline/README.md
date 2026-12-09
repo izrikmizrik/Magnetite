@@ -115,3 +115,26 @@ Batching gives nothing (the queueing was not the cost), so it was reverted. The 
 either: the phases it shares out are not the heavy ones in this run (natural spawning stays serial unless the
 `upstream-parallel-mobs` feature is built). Three earlier runs were thrown away: a stray `grep` over the whole
 drive ran beside them.
+
+## `/pregen` with the terrain density on the GPU (stages 6 and 7, first step)
+
+`HORIZON_GPU=1` computes `final_density` for `/pregen`'s next rows on the GPU, 256 chunks a batch, and the noise
+fill takes it (`crates/horizon-client/src/gpu_density.rs`). Same build, same radius (1024 blocks, 16,641 chunks),
+`tools/pregen_bench.py --region-hash`:
+
+| Run | chunks/s |
+|---|---:|
+| CPU (`raw/pregen-cpu.json`) | 581 |
+| GPU (`raw/pregen-gpu.json`) | 624 |
+| CPU (`raw/pregen-cpu1.json`) | 649 |
+| CPU (`raw/pregen-cpu2.json`) | 657 |
+| GPU (`raw/pregen-gpu1.json`) | 612 |
+
+The runs of one build spread over 12 %, more than the density's share of a chunk (about 0.8 of 7.5 ms), so no
+speed-up shows yet; the gain is for when the fill, the aquifer and the surface move too. The point of the GPU here
+is CPU time left to the tick, which these runs don't measure; the next ones count CPU seconds a chunk.
+
+The worlds: the two CPU runs differ in 7,378 chunks, CPU against GPU in 7,423 and 7,554, all in scheduled block
+and fluid ticks, block entities and a few sections' block light, the noise of ticks running during the
+pregeneration. Five sections differ in `block_states` between CPU and GPU, one between the two CPU runs: decoded,
+every one holds the same blocks (only the palette's order differs). No block differs.

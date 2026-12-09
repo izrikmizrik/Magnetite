@@ -41,6 +41,8 @@ horizon-perf-format = { path = "../horizon-perf-format" }
 rayon = "1.10"
 horizon-hdr = { path = "../horizon-hdr" }
 horizon-world = { path = "../horizon-world" }
+# Terrain density on the GPU ahead of the chunk workers (gpu_density.rs), loaded at run time.
+horizon-gpu = { path = "../horizon-gpu" }
 horizon-protocol = { path = "../horizon-protocol" }
 # server.properties, eula.txt and the user lists, shared with horizon-server.
 horizon-server-files = { path = "../horizon-server-files" }
