@@ -176,6 +176,7 @@ const PAGES = {
   settings: ["Settings", "server.toml as a form. Some settings apply at once, the rest after a restart."],
   load: ["Load", "Where the server's time goes: ticks, CPU, memory, worlds and the GPU."],
   files: ["Files", "The server folder. Settings and text files open here; each save keeps the old version."],
+  assistant: ["Assistant", "An AI model that runs the server with the panel's own tools. It asks before anything it can't undo."],
 };
 let page = "overview";
 
@@ -194,6 +195,7 @@ function route() {
   if (page === "journal") refreshJournal();
   if (page === "files" && !files.loaded) openFolder("");
   if (page === "load") refreshMinutes().then(renderLoad);
+  if (page === "assistant") aboutAssistant();
   if (page === "settings" && !Object.keys(settings.changes).length) renderSettings();
   if (state.status) renderUpdate(state.status.update);
   renderCharts();
@@ -1105,3 +1107,86 @@ function setUp() {
 }
 
 document.addEventListener("DOMContentLoaded", setUp);
+
+// --- Assistant -----------------------------------------------------------------------------------------
+// POST /api/v1/ai/chat: the server keeps no conversation; the page sends back the messages it was given.
+
+const assistant = { messages: [], pending: [], busy: false };
+
+async function aboutAssistant() {
+  try {
+    const about = await api("GET", "/api/v1/ai");
+    $("ai-state").textContent = about.on
+      ? `${about.model} · ${about.local ? "on this computer" : about.provider}${about.key || about.local ? "" : " · no key: put it in .horizon/ai-key"}`
+      : about.why;
+    $("ai-send").disabled = !about.on;
+  } catch (e) {
+    $("ai-state").textContent = e.message;
+  }
+}
+
+function chatLine(who, text, cls) {
+  const chat = $("ai-chat");
+  chat.append(h("div", { class: `bubble ${cls || who}` }, h("span", { class: "who" }, who === "you" ? "You" : who === "ai" ? "Assistant" : ""), text));
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function showAnswer(answer) {
+  assistant.messages = answer.messages || [];
+  for (const a of answer.actions || []) {
+    chatLine("tool", `${a.declined ? "Declined" : a.failed ? "Failed" : "Ran"}: ${a.tool} ${JSON.stringify(a.input)}`, "tool");
+  }
+  if (answer.reply) chatLine("ai", answer.reply);
+  assistant.pending = answer.pending || [];
+  if (!assistant.pending.length) return;
+  const asks = assistant.pending.filter((p) => p.asks);
+  const approved = new Set(asks.map((p) => p.id));
+  const card = h("div", { class: "bubble confirm" },
+    h("strong", null, "Confirm before it runs:"),
+    asks.map((p) => h("label", { class: "check" },
+      h("input", { type: "checkbox", checked: true, onchange: (e) => (e.target.checked ? approved.add(p.id) : approved.delete(p.id)) }),
+      ` ${p.tool} `, h("code", null, JSON.stringify(p.input)))),
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "primary", onclick: () => { card.remove(); decide([...approved]); } }, "Run the checked ones"),
+      h("button", { type: "button", onclick: () => { card.remove(); decide([]); } }, "Decline all")));
+  $("ai-chat").append(card);
+  $("ai-chat").scrollTop = $("ai-chat").scrollHeight;
+}
+
+async function talk(body) {
+  if (assistant.busy) return;
+  assistant.busy = true;
+  $("ai-send").disabled = true;
+  const thinking = h("div", { class: "bubble ai muted" }, "Thinking…");
+  $("ai-chat").append(thinking);
+  try {
+    showAnswer(await api("POST", "/api/v1/ai/chat", { messages: assistant.messages, ...body }));
+  } catch (e) {
+    if (e instanceof SignedOut) show("signed-out");
+    chatLine("tool", e.message, "error");
+  } finally {
+    thinking.remove();
+    assistant.busy = false;
+    $("ai-send").disabled = false;
+  }
+}
+
+function decide(approve) {
+  const pending = assistant.pending;
+  assistant.pending = [];
+  talk({ pending, approve });
+}
+
+$("ai-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("ai-text").value.trim();
+  if (!text || assistant.pending.length) return;
+  $("ai-text").value = "";
+  chatLine("you", text);
+  talk({ text });
+});
+$("ai-new").addEventListener("click", () => {
+  assistant.messages = [];
+  assistant.pending = [];
+  $("ai-chat").replaceChildren();
+});

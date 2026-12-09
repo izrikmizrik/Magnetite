@@ -802,6 +802,19 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   Since the panel's Files and Load pages it also has `list_files`, `read_file`, `write_file`, `file_history`,
   `load_history`, `journal`, `player_action` (heal, feed, kill, mute, gamemode, teleport, effect, tempban...) and
   `world` (time, weather, game rules).
+- **Building** (`POST /api/v1/world/build`, MCP `build`, `fill`, `setblock`). The game MCP's builder (the
+  `horizon-ctl build` JSON: set, box, line, cylinder, sphere, cone, roof, arch, repeat, palettes) on a dedicated
+  server: the game plans the shapes and runs them as vanilla `fill` and `setblock` from the console, in the
+  overworld, a box per command; `dry_run` counts them first. Roads and terraforming read the ground and stay the
+  game's own `build` (a player's world), as do undo and a rotated build of stairs or doors. Journaled as a world
+  change.
+- **Photos** (`POST /api/v1/world/photo`, MCP `photo`). A dedicated server draws nothing, so the supervisor
+  takes the picture with a second game: it saves the world, copies the regions around the shot into
+  `.horizon/camera/`, opens that copy `--offscreen` as single player and asks for the game MCP's `photo` (a
+  framed box from a view, or a camera at a point looking at another; time of day, size). The running server is
+  only told `save-all`; the picture goes to `screenshots/`. The caller, an agent or the panel's assistant,
+  picks the shot. One at a time, about a minute; without a GPU the software adapter draws it. The camera needs
+  a build with Agent Control (the desktop one); the server-only build answers that it can't.
 - **MCP over HTTP** (`POST /api/v1/mcp`). The same tools for an agent on another computer: give it the API's
   address and token (`.horizon/api.json`, or `[api] bind` and `token` for a fixed one) as an HTTP MCP server
   with the header `Authorization: Bearer <token>`. Claude Code: `claude mcp add --transport http magnetite

@@ -52,7 +52,7 @@ pub struct Route {
 }
 
 /// Every endpoint `start` and [`route`] answer; a test checks the two agree.
-pub const ROUTES: [Route; 53] = [
+pub const ROUTES: [Route; 60] = [
     Route {
         method: "GET",
         path: "/api/v1/status",
@@ -374,6 +374,55 @@ pub const ROUTES: [Route; 53] = [
         takes: "`?limit=N` (default 100, at most 1000)",
         answers: "`{\"actions\": [...]}`, newest first: `time` (ms), `actor` (`api` or `panel`), `action`, `body`, `status`",
         what: "The journal of changes to players, the lists and the world, and of console commands",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/world/build",
+        takes: "a build plan: `origin`, `rotation`, `mirror`, `seed`, `dry_run`, `ops` (the game MCP's `build` JSON)",
+        answers: "`commands`, `failed`, `output`; with `dry_run`, the commands it would run",
+        what: "Builds in the overworld as vanilla fill and setblock commands from the console; journaled",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/ai/ask",
+        takes: "`mod`, `question`, `context` (16 KB together at most)",
+        answers: "`text`, the model's words; 403 without `[ai] mods = true`, 429 over the mod's questions a minute",
+        what: "Experiment: a mod's question to the AI model (`ask_ai`, an NPC that answers players), with no tools",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/world/photo",
+        takes: "a shot: `box` [x1,y1,z1,x2,y2,z2] with `view` and `distance`, or `from` [x,y,z] with `target`; `fov`, `time`, `width`, `height`",
+        answers: "`path` (under screenshots/), `bytes`, and the camera's reply; 409 while another photo is taken",
+        what: "A picture of the world, drawn by the game without a window from a copy of the area around the shot",
+    },
+    Route {
+        method: "GET",
+        path: "/api/v1/ai",
+        takes: "nothing",
+        answers: "`on`, and `provider`, `model`, `local`, `key` (whether one is set), or `why` it is off",
+        what: "Whether the panel's assistant is on ([ai] in server.toml) and which model it uses",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/ai/chat",
+        takes: "`messages` (the last answer's), and `text`, or `pending` with `approve` (the ids the owner allows)",
+        answers: "`messages`, `reply`, `actions` taken, `pending` calls waiting for the owner",
+        what: "One exchange with the assistant: it runs the MCP tools as `agent` (journaled); destructive ones wait for the owner",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/web/fetch",
+        takes: "`url`: a public http or https address",
+        answers: "`text` (an HTML page's text), `type`, `cut`",
+        what: "Reads a page; only with `[ai] web = true`",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/web/download",
+        takes: "`url`, and `name` for the file",
+        answers: "`path` in downloads/, `bytes`, `sha256`",
+        what: "Downloads a file into downloads/ (256 MB at most), nothing run; only with `[ai] web = true`; journaled",
     },
     Route {
         method: "POST",
@@ -875,10 +924,12 @@ pub fn start(shared: Arc<Shared>) -> Result<Endpoint, String> {
 pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
     let response = answer(shared, request);
     if crate::audit::records(&request.method, &request.path) && response.status != 404 {
-        let actor = if request.header("authorization").is_some() {
-            "api"
-        } else {
-            "panel"
+        // A tool the supervisor ran itself names who asked: "mcp" (MCP over HTTP) or "agent" (the assistant).
+        let actor = match request.header("x-horizon-actor") {
+            Some("agent") => "agent",
+            Some("mcp") => "mcp",
+            _ if request.header("authorization").is_some() => "api",
+            _ => "panel",
         };
         let time_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -893,6 +944,26 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
         );
     }
     response
+}
+
+/// The internet's routes, only with `[ai] web = true`.
+fn web(
+    shared: &Arc<Shared>,
+    request: &Request,
+    run: impl FnOnce(&Path, &Value) -> Result<Value, (u16, String)>,
+) -> Response {
+    let on = horizon_server_launch::config::Config::load(&shared.dir).is_ok_and(|c| c.ai.web);
+    if !on {
+        return Response::error(
+            403,
+            "the internet is off: set [ai] web = true in server.toml",
+        );
+    }
+    let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+    match run(&shared.dir, &body) {
+        Ok(v) => Response::json(200, &v),
+        Err((status, e)) => Response::error(status, &e),
+    }
 }
 
 fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
@@ -937,6 +1008,30 @@ fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
             Response::json(200, &json!({ "next": next, "lines": lines }))
         }
         ("GET", "/api/v1/events") => crate::events::route(shared, request),
+        ("POST", "/api/v1/world/photo") => {
+            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            match crate::photo::take(shared, &body) {
+                Ok(v) => Response::json(200, &v),
+                Err((status, e)) => Response::error(status, &e),
+            }
+        }
+        ("POST", "/api/v1/world/build") => {
+            let Ok(plan) = serde_json::from_slice::<Value>(&request.body) else {
+                return Response::error(400, "the body is a build plan (JSON)");
+            };
+            if shared.state.lock().unwrap().phase != Phase::Running {
+                return Response::error(409, "the game isn't running right now");
+            }
+            match engine::Control::connect(&shared.dir).and_then(|mut c| {
+                // A big plan takes the game a while: it runs between ticks.
+                c.set_reply_timeout(std::time::Duration::from_secs(120))?;
+                c.ask(&format!("build {plan}"))
+            }) {
+                Ok(reply) if reply.get("error").is_some() => Response::json(422, &reply),
+                Ok(reply) => Response::json(200, &reply),
+                Err(e) => Response::error(409, &format!("the game didn't answer: {e}")),
+            }
+        }
         ("POST", "/api/v1/command") => {
             let line = serde_json::from_slice::<Value>(&request.body)
                 .ok()
@@ -1140,6 +1235,11 @@ fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
             Err(e) => Response::error(409, &e),
         },
         ("PATCH", "/api/v1/config") => patch_config(shared, &request.body),
+        ("POST", "/api/v1/web/fetch") => web(shared, request, |_, body| crate::web::fetch(body)),
+        ("POST", "/api/v1/web/download") => web(shared, request, crate::web::download),
+        ("GET", "/api/v1/ai") => crate::ai::about(shared),
+        ("POST", "/api/v1/ai/chat") => crate::ai::chat(shared, request),
+        ("POST", "/api/v1/ai/ask") => crate::ai::ask(shared, request),
         ("POST", "/api/v1/mcp") => crate::mcp::over_http(shared, request),
         ("GET", "/api/v1/files") => crate::files::list(&shared.dir, request),
         ("GET", "/api/v1/files/read") => crate::files::read(&shared.dir, request),

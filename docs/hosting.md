@@ -487,7 +487,10 @@ save checks the file first (`server.toml` as the server reads it, JSON and TOML 
 changed on disk since it was opened, and keeps the old text (the last 10 versions, under History). Scripts,
 programs, worlds and jars can be downloaded, not edited, and `.horizon/` (the API's token) is never shown.
 
-The launcher's Servers page shows the same load in a few lines and switches the experiments in `server.toml`.
+The launcher's Servers page shows the same load in a few lines and switches the experiments in `server.toml`. Its
+Files page lists the server's folder and edits its text files in place (no browser, no API: the same rules as
+the web panel's Files, the old version kept in `.horizon/file-history/`): arrows, Home/End, Page Up/Down,
+Ctrl+V pastes, Ctrl+S saves; a file changed on disk since it was opened isn't overwritten.
 
 ```sh
 horizon-server panel
@@ -880,6 +883,46 @@ switches as the environment variables `HORIZON_GPU=1`, `HORIZON_GPU_RAM_MB` and 
 
 Measured on a Ryzen 7 5700 with an RX 7600 ([benchmarks/2026-12-09-cpu-gpu-baseline](../benchmarks/2026-12-09-cpu-gpu-baseline/README.md)):
 `/pregen` takes about 15 % less CPU time a chunk, and 20 players flying over new land about 10 % less CPU.
+
+### The panel's assistant: `[ai]`
+
+Off by default. The web panel's **Assistant** page talks to an AI model that runs the server with the same tools as
+`horizon-server mcp` (status, players, moderation, the world, building, settings and files, backups, load, the
+journal). Cloud or local:
+
+```toml
+[ai]
+provider = "anthropic"   # the Claude API; or "openai": any OpenAI-compatible address, a cloud or this computer
+model = ""               # empty: claude-opus-5-5 for anthropic; for openai, the model your server offers (llama3.1...)
+url = ""                 # empty: the Claude API, or Ollama on this computer (http://127.0.0.1:11434/v1/chat/completions)
+max_steps = 0            # tool calls in one request; 0: 12
+web = false              # true: it may read web pages and download files into downloads/
+mods = false             # experiment, true: mods may ask it (ask_ai: an NPC that answers players)
+mod_questions_per_minute = 0   # a mod's questions a minute; 0: 20
+```
+
+The key is never in `server.toml`: put it in `.horizon/ai-key` (the folder the API's token is in) or the
+`HORIZON_AI_KEY` environment variable; for the Claude API `ANTHROPIC_API_KEY` works too. A model on this
+computer (Ollama, LM Studio, llama.cpp's server) needs none: `provider = "openai"`, `model = "qwen3"`, and the
+address of its `/v1/chat/completions`. With the Claude API, a request its safety checks decline is answered by
+another Claude model (`fallbacks: "default"`).
+
+It reads freely, but a tool that changes something it can't take back (a ban, a kick, a file written, a build,
+a stop, a restore) waits: the page lists the calls with a box each, and only the ones you tick run. Every action
+it takes is in the Journal as `agent`. What tools return (chat, logs, files) is handed to the model as data, not
+instructions. `[ai]` can't be changed through the panel or the API, since its address receives the conversation.
+
+`web = true` gives it, and the API (`POST /api/v1/web/fetch`, `/api/v1/web/download`, MCP `web_fetch` and
+`download`), the internet: a page as text, a file into `downloads/` (256 MB at most, with its SHA-256; nothing
+there is run or loaded, and putting a mod into `mods/` stays your step). Only public addresses: this computer,
+the local network and a cloud's metadata address are refused, at the moment of connecting too, and so are
+redirects. With the Claude API it also gets Claude's own web search.
+
+`mods = true` (an experiment, off by default) lets a mod ask the model through `ask_ai`: a villager or an NPC
+that answers a player in its own words. The model gets no tools there, only the mod's context and the player's
+words, and its answer goes back to that mod alone (the `ai_answer` hook), which shows it as it likes. Each mod
+may ask `mod_questions_per_minute` a minute; a cloud model's tokens are paid by you. Only on a server
+`horizon-server` runs, not in single player.
 
 ### Mob AI far from players: `[entities] dab`
 

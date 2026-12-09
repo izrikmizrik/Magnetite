@@ -65,6 +65,7 @@
       <a href="#settings" data-page="settings"><svg><use href="#i-sliders-horizontal"/></svg>Settings</a>
       <a href="#load" data-page="load"><svg><use href="#i-sliders-horizontal"/></svg>Load</a>
       <a href="#files" data-page="files"><svg><use href="#i-copy-01"/></svg>Files</a>
+      <a href="#assistant" data-page="assistant"><svg><use href="#i-computer-terminal-01"/></svg>Assistant</a>
       <a href="#backups" data-page="backups"><svg><use href="#i-folder-01"/></svg>Backups</a>
       <a href="#reports" data-page="reports"><svg><use href="#i-information-circle"/></svg>Crash reports<span class="count warn" id="nav-reports"></span></a>
       <a href="#journal" data-page="journal"><svg><use href="#i-search-01"/></svg>Journal</a>
@@ -201,6 +202,19 @@
           <span class="prompt" aria-hidden="true">/</span>
           <input id="command" placeholder="A command, like list or say Hello" autocomplete="off" spellcheck="false" aria-label="Console command">
           <button type="submit" class="primary">Run</button>
+        </form>
+      </article>
+    </section>
+
+    <!-- Assistant -->
+    <section class="page console-page" data-page="assistant" hidden>
+      <article class="plate console assistant">
+        <p class="hint" id="ai-state"></p>
+        <div class="chat" id="ai-chat" aria-live="polite"></div>
+        <form class="command" id="ai-form">
+          <input id="ai-text" placeholder="Why is it lagging? Ban the griefer near spawn. Build a tower at 0 64 0." autocomplete="off" aria-label="Ask the assistant">
+          <button type="submit" class="primary" id="ai-send">Ask</button>
+          <button type="button" class="small" id="ai-new">New chat</button>
         </form>
       </article>
     </section>

@@ -233,6 +233,9 @@ pub struct Config {
     /// `[gpu]` (docs/hosting.md): the experimental terrain on the GPU; written only when it isn't the default.
     #[serde(default, skip_serializing_if = "Gpu::is_default")]
     pub gpu: Gpu,
+    /// `[ai]` (docs/server.md): the panel's assistant; written only when it isn't the default.
+    #[serde(default, skip_serializing_if = "Ai::is_default")]
+    pub ai: Ai,
 }
 
 /// `[gpu]`: `enabled = true` computes the terrain's density and aquifer on an AMD GPU (HIP) ahead of the players
@@ -248,6 +251,31 @@ pub struct Gpu {
     pub lead_seconds: u32,
 }
 impl Gpu {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `[ai]`: the panel's assistant, an AI model that runs the server through the same tools as `horizon-server mcp`.
+/// `provider` is `"anthropic"` (the Claude API) or `"openai"` (any OpenAI-compatible address: a cloud, or a local
+/// Ollama, LM Studio or llama.cpp); empty, the default, turns it off. `url` overrides the provider's address,
+/// `model` its model. The key is never in this file: `.horizon/ai-key` or `HORIZON_AI_KEY` (a local model needs
+/// none). `max_steps` caps the tool calls of one request. `web = true` lets the assistant and the API read pages
+/// and download files into `downloads/` (public addresses only), and gives the Claude API its web search.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ai {
+    pub provider: String,
+    pub model: String,
+    pub url: String,
+    pub max_steps: u32,
+    pub web: bool,
+    /// Experiment: mods may ask the model (`ask_ai`, an NPC's words; no tools), at most
+    /// `mod_questions_per_minute` a mod (0: 20).
+    pub mods: bool,
+    pub mod_questions_per_minute: u32,
+}
+impl Ai {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -740,6 +768,18 @@ impl Config {
     }
 
     pub(crate) fn check(&self) -> Result<(), String> {
+        if !["", "anthropic", "openai"].contains(&self.ai.provider.as_str()) {
+            return Err(format!(
+                "ai.provider is \"{}\": use \"anthropic\", \"openai\" or leave it empty",
+                self.ai.provider
+            ));
+        }
+        if self.ai.max_steps > 100 {
+            return Err("ai.max_steps is at most 100".into());
+        }
+        if self.ai.mod_questions_per_minute > 600 {
+            return Err("ai.mod_questions_per_minute is at most 600".into());
+        }
         let w = &self.world;
         if !GAME_MODES.contains(&w.game_mode.as_str()) {
             return Err(format!(
