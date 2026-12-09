@@ -317,7 +317,7 @@ const TOOLS: &[Tool] = &[
         args: &[(
             "shot",
             "object",
-            "{\"box\": [x1,y1,z1,x2,y2,z2], \"view\": \"iso_ne|iso_nw|iso_se|iso_sw|top|north|south|east|west|street\", \"distance\": 1.0} or {\"from\": [x,y,z], \"target\": [x,y,z]}; also \"fov\" (70), \"time\" (0 sunrise, 6000 noon, 13000 night), \"width\", \"height\" (1280x720)",
+            "{\"box\": [x1,y1,z1,x2,y2,z2], \"view\": \"iso_ne|iso_nw|iso_se|iso_sw|top|north|south|east|west|street\", \"distance\": 1.0} or {\"from\": [x,y,z], \"target\": [x,y,z]}; also \"fov\" (70), \"time\" (0 sunrise, 6000 noon, 13000 night), \"width\", \"height\" (1280x720), \"render_distance\" (2-64 chunks; default: what the shot needs, a far view takes longer)",
             true,
         )],
         destructive: false,

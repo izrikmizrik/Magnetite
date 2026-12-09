@@ -5,7 +5,8 @@
 //! detached camera; no interface). The running server is never touched beyond `save-all`.
 //!
 //! The caller picks the shot: a box to frame (`box`, `view` iso_ne... top, street, `distance`) or a camera
-//! (`from`, `target`), `fov`, `time` of day, `width` and `height`. One photo at a time; the picture goes to
+//! (`from`, `target`), `fov`, `time` of day, `width` and `height`, and `render_distance` (2 to 64 chunks; by
+//! default what the shot reaches, 12 at least). One photo at a time; the picture goes to
 //! `screenshots/` and the answer names it. Without a GPU the game's software adapter draws it, slower.
 
 use crate::api::Shared;
@@ -16,8 +17,9 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Chunks drawn around the shot.
-const RADIUS: i32 = 8;
+/// Chunks drawn around the shot unless the caller says (`render_distance`, 2 to 64): enough for what it frames.
+const MIN_RADIUS: i32 = 12;
+const MAX_RADIUS: i32 = 64;
 const MAX_SIDE: u32 = 3840;
 static BUSY: Mutex<()> = Mutex::new(());
 
@@ -29,6 +31,8 @@ pub struct Shot {
     /// Where the camera player waits: the chunks around it load.
     pub center: [i32; 3],
     pub time: Option<i64>,
+    /// The camera's render distance in chunks, and the copy's radius.
+    pub radius: i32,
     pub width: u32,
     pub height: u32,
 }
@@ -57,6 +61,8 @@ const VIEWS: [&str; 10] = [
 pub fn shot(body: &Value) -> Result<Shot, String> {
     let fov = body["fov"].as_f64().unwrap_or(70.0).clamp(20.0, 120.0);
     let mut args = Vec::new();
+    // How far the shot reaches, in blocks from where the camera waits: what it must draw.
+    let mut reach = 0i64;
     let center = if let Some(b) = ints::<6>(&body["box"], "box")? {
         let view = body["view"].as_str().unwrap_or("iso_ne");
         if !VIEWS.contains(&view) {
@@ -71,6 +77,12 @@ pub fn shot(body: &Value) -> Result<Shot, String> {
             "--distance".into(),
             format!("{distance}"),
         ]);
+        // The iso and side views stand back about the box's size times the distance.
+        let size = (b[3] - b[0])
+            .abs()
+            .max((b[5] - b[2]).abs())
+            .max((b[4] - b[1]).abs());
+        reach = (size as f64 * (1.0 + 2.0 * distance)) as i64;
         [
             ((b[0] + b[3]) / 2) as i32,
             b[1].max(b[4]) as i32 + 2,
@@ -80,6 +92,7 @@ pub fn shot(body: &Value) -> Result<Shot, String> {
         args.extend(["--from".into(), from.map(|n| n.to_string()).join(",")]);
         if let Some(target) = ints::<3>(&body["target"], "target")? {
             args.extend(["--target".into(), target.map(|n| n.to_string()).join(",")]);
+            reach = (target[0] - from[0]).abs().max((target[2] - from[2]).abs()) * 2;
         }
         from.map(|n| n as i32)
     } else {
@@ -91,9 +104,14 @@ pub fn shot(body: &Value) -> Result<Shot, String> {
             .as_u64()
             .map_or(default, |v| v.clamp(64, u64::from(MAX_SIDE)) as u32)
     };
+    let radius = match body["render_distance"].as_i64() {
+        Some(r) => r.clamp(2, i64::from(MAX_RADIUS)) as i32,
+        None => ((reach / 16 + 2) as i32).clamp(MIN_RADIUS, MAX_RADIUS),
+    };
     Ok(Shot {
         args,
         center,
+        radius,
         time: body["time"].as_i64().map(|t| t.rem_euclid(24000)),
         width: side("width", 1280),
         height: side("height", 720),
@@ -113,14 +131,14 @@ pub fn regions(center: [i32; 3], radius: i32) -> Vec<String> {
 }
 
 /// The world's copy the camera opens: level.dat and the regions around the shot (terrain, entities, poi).
-fn copy_world(world: &Path, to: &Path, center: [i32; 3]) -> Result<(), String> {
+fn copy_world(world: &Path, to: &Path, center: [i32; 3], radius: i32) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(to);
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     std::fs::copy(world.join("level.dat"), to.join("level.dat"))
         .map_err(|e| format!("the world's level.dat: {e}"))?;
     for kind in ["region", "entities", "poi"] {
         std::fs::create_dir_all(to.join(kind)).map_err(|e| e.to_string())?;
-        for name in regions(center, RADIUS + 2) {
+        for name in regions(center, radius + 2) {
             let from = world.join(kind).join(&name);
             if from.is_file() {
                 std::fs::copy(&from, to.join(kind).join(&name)).map_err(|e| e.to_string())?;
@@ -130,14 +148,24 @@ fn copy_world(world: &Path, to: &Path, center: [i32; 3]) -> Result<(), String> {
     Ok(())
 }
 
-/// Polls the camera's status until its player stands in a loaded world.
+/// Polls the camera's status until its player stands in a loaded world and the world is drawn: no chunk
+/// pending, no light to spread, and no new section meshed for two seconds.
 fn wait_ready(control: &mut Control, limit: Duration) -> Result<(), String> {
     let until = Instant::now() + limit;
+    let mut meshed = -1i64;
+    let mut still_since = Instant::now();
     loop {
         let status = control.ask("status").map_err(|e| e.to_string())?;
+        let now_meshed = status["meshed_sections"].as_i64().unwrap_or(0);
+        if now_meshed != meshed {
+            meshed = now_meshed;
+            still_since = Instant::now();
+        }
         if !status["player"].is_null()
             && status["pending_chunks"] == 0
+            && status["dirty_light"].as_u64().unwrap_or(0) == 0
             && status["server"]["loaded"] != false
+            && still_since.elapsed() >= Duration::from_secs(2)
         {
             return Ok(());
         }
@@ -183,7 +211,13 @@ pub fn take(shared: &Arc<Shared>, body: &Value) -> Result<Value, (u16, String)> 
     let camera_dir =
         std::path::absolute(dir.join(".horizon/camera")).map_err(|e| (500, e.to_string()))?;
     let save = camera_dir.join("saves/photo");
-    copy_world(&dir.join(&config.world.name), &save, shot.center).map_err(|e| (500, e))?;
+    copy_world(
+        &dir.join(&config.world.name),
+        &save,
+        shot.center,
+        shot.radius,
+    )
+    .map_err(|e| (500, e))?;
     let endpoint = camera_dir.join("control.json");
     let _ = std::fs::remove_file(&endpoint);
     let mut command = Command::new(&program);
@@ -207,7 +241,7 @@ pub fn take(shared: &Arc<Shared>, body: &Value) -> Result<Value, (u16, String)> 
             "--height",
             &shot.height.to_string(),
         ])
-        .args(["--render-distance", &RADIUS.to_string()])
+        .args(["--render-distance", &shot.radius.to_string()])
         .current_dir(&camera_dir)
         .env("HORIZON_NO_AUDIO", "1")
         .stdin(Stdio::null())
@@ -225,6 +259,8 @@ pub fn take(shared: &Arc<Shared>, body: &Value) -> Result<Value, (u16, String)> 
     );
     let result = (|| -> Result<Value, String> {
         let until = Instant::now() + Duration::from_secs(60);
+        // A far shot loads many more chunks: 64 is 16 641 of them.
+        let load_time = Duration::from_secs(120 + 8 * shot.radius as u64);
         let mut control = loop {
             if let Ok(Some(code)) = camera.0.try_wait() {
                 return Err(format!("the camera stopped at once ({code})"));
@@ -240,12 +276,12 @@ pub fn take(shared: &Arc<Shared>, body: &Value) -> Result<Value, (u16, String)> 
         control
             .set_reply_timeout(Duration::from_secs(120))
             .map_err(|e| e.to_string())?;
-        wait_ready(&mut control, Duration::from_secs(180))?;
+        wait_ready(&mut control, load_time)?;
         let [x, y, z] = shot.center;
         control
             .ask(&format!("tp {x} {y} {z}"))
             .map_err(|e| e.to_string())?;
-        wait_ready(&mut control, Duration::from_secs(180))?;
+        wait_ready(&mut control, load_time)?;
         if let Some(time) = shot.time {
             let _ = control.ask(&format!("time {time}"));
         }
@@ -299,6 +335,11 @@ mod tests {
         assert_eq!(s.args[..4], ["--box", "0,60,0,31,80,15", "--view", "top"]);
         assert_eq!(s.center, [15, 82, 7]);
         assert_eq!((s.time, s.width), (Some(6000), 3840));
+        assert_eq!(s.radius, 12, "a small box needs no more than the least");
+        let far = shot(&json!({ "box": [0, 60, 0, 600, 80, 600], "distance": 2.0 })).unwrap();
+        assert_eq!(far.radius, 64, "a big one as much as it takes, 64 at most");
+        let set = shot(&json!({ "from": [0, 90, 0], "render_distance": 40 })).unwrap();
+        assert_eq!(set.radius, 40);
         let s = shot(&json!({ "from": [10, 90, -5], "target": [0, 64, 0], "fov": 300 })).unwrap();
         assert_eq!(
             s.args,
