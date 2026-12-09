@@ -52,7 +52,7 @@ pub struct Route {
 }
 
 /// Every endpoint `start` and [`route`] answer; a test checks the two agree.
-pub const ROUTES: [Route; 52] = [
+pub const ROUTES: [Route; 53] = [
     Route {
         method: "GET",
         path: "/api/v1/status",
@@ -374,6 +374,13 @@ pub const ROUTES: [Route; 52] = [
         takes: "`?limit=N` (default 100, at most 1000)",
         answers: "`{\"actions\": [...]}`, newest first: `time` (ms), `actor` (`api` or `panel`), `action`, `body`, `status`",
         what: "The journal of changes to players, the lists and the world, and of console commands",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/mcp",
+        takes: "one JSON-RPC message of the Model Context Protocol (`initialize`, `tools/list`, `tools/call`...)",
+        answers: "its JSON-RPC reply; 202 for a notification",
+        what: "The `horizon-server mcp` tools over HTTP, for an agent on another computer (bearer token as for every route)",
     },
     Route {
         method: "GET",
@@ -1133,6 +1140,7 @@ fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
             Err(e) => Response::error(409, &e),
         },
         ("PATCH", "/api/v1/config") => patch_config(shared, &request.body),
+        ("POST", "/api/v1/mcp") => crate::mcp::over_http(shared, request),
         ("GET", "/api/v1/files") => crate::files::list(&shared.dir, request),
         ("GET", "/api/v1/files/read") => crate::files::read(&shared.dir, request),
         ("POST", "/api/v1/files/write") => crate::files::write(&shared.dir, request),

@@ -612,6 +612,16 @@ fn call(dir: &Path, name: &str, args: &Value) -> (Value, bool) {
 /// The two tool methods; `horizon_mcp` answers the protocol's own (`initialize`,
 /// `server/discover`) and frames these results for the revision the request speaks.
 fn handle(dir: &Path, method: &str, params: &Value) -> Result<Value, (i64, String)> {
+    handle_with(method, params, &mut |name, args| call(dir, name, args))
+}
+
+/// [`handle`] with the tools called by `call`: over the API from a separate process (stdio), or within
+/// the supervisor (`POST /api/v1/mcp`).
+fn handle_with(
+    method: &str,
+    params: &Value,
+    call: &mut dyn FnMut(&str, &Value) -> (Value, bool),
+) -> Result<Value, (i64, String)> {
     match method {
         "tools/list" => Ok(json!({ "tools": tools() })),
         "tools/call" => {
@@ -623,11 +633,58 @@ fn handle(dir: &Path, method: &str, params: &Value) -> Result<Value, (i64, Strin
                 return Err((-32602, format!("Unknown tool {name}")));
             }
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let (result, error) = call(dir, name, &args);
+            let (result, error) = call(name, &args);
             let text = serde_json::to_string_pretty(&result).unwrap_or_default();
             Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": error }))
         }
         _ => Err((-32601, format!("Method not found: {method}"))),
+    }
+}
+
+/// `POST /api/v1/mcp`: the same tools over HTTP (MCP's Streamable HTTP, one JSON reply a request, no
+/// stream), for an agent on another computer: Claude Code, Codex or Antigravity given this address and the
+/// API's token as a bearer header. Tools run within the supervisor, through the API's own routes, so they
+/// answer and are journaled as API calls.
+pub fn over_http(
+    shared: &std::sync::Arc<crate::api::Shared>,
+    request: &crate::http::Request,
+) -> crate::http::Response {
+    use crate::http::Response;
+    let Ok(line) = std::str::from_utf8(&request.body) else {
+        return Response::error(400, "the body is one JSON-RPC message");
+    };
+    let mut app = |method: &str, params: &Value| {
+        handle_with(method, params, &mut |name, args| {
+            let target = if name == "start" {
+                Ok(("POST", "/api/v1/start".to_owned(), None))
+            } else {
+                self::request(name, args)
+            };
+            match target {
+                Ok((method, path, body)) => {
+                    let (path, query) = path.split_once('?').unwrap_or((&path, ""));
+                    let reply = crate::api::route(
+                        shared,
+                        &crate::http::Request {
+                            method: method.into(),
+                            path: path.into(),
+                            query: query.into(),
+                            // Journaled as the API: the caller holds its token.
+                            headers: vec![("authorization".into(), "Bearer mcp".into())],
+                            body: body.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
+                        },
+                    );
+                    let value = serde_json::from_str(&reply.body)
+                        .unwrap_or_else(|_| json!({ "text": reply.body }));
+                    (value, reply.status >= 400)
+                }
+                Err(e) => (json!({ "error": e }), true),
+            }
+        })
+    };
+    match server().handle_line(line, &mut app) {
+        Some(reply) => Response::json(200, &reply),
+        None => Response::text(202, "text/plain; charset=utf-8", ""),
     }
 }
 
@@ -755,6 +812,56 @@ mod tests {
             return;
         }
         assert_eq!(actual, golden);
+    }
+
+    #[test]
+    fn the_tools_answer_over_http_within_the_supervisor() {
+        let dir = std::env::temp_dir().join(format!("horizon-mcp-http-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "hello").unwrap();
+        let shared = crate::api::Shared::with_install(&dir, None);
+        let post = |body: Value| {
+            let r = crate::api::route(
+                &shared,
+                &crate::http::Request {
+                    method: "POST".into(),
+                    path: "/api/v1/mcp".into(),
+                    query: String::new(),
+                    headers: Vec::new(),
+                    body: body.to_string().into_bytes(),
+                },
+            );
+            (
+                r.status,
+                serde_json::from_str::<Value>(&r.body).unwrap_or(Value::Null),
+            )
+        };
+        let (status, list) =
+            post(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }));
+        assert_eq!(status, 200);
+        assert_eq!(
+            list["result"]["tools"].as_array().unwrap().len(),
+            TOOLS.len()
+        );
+        let (_, read) = post(json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "read_file", "arguments": { "path": "notes.txt" } },
+        }));
+        assert_eq!(read["result"]["isError"], false, "{read}");
+        assert!(
+            read["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("hello")
+        );
+        let (_, hidden) = post(json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "read_file", "arguments": { "path": ".horizon/api.json" } },
+        }));
+        assert_eq!(hidden["result"]["isError"], true);
+        let (status, _) = post(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        assert_eq!(status, 202);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

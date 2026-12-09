@@ -799,6 +799,16 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   `set_config`, `start`, `restart` and `stop` (needs `confirm: true`). Tools that send someone away or can't be
   undone carry MCP's `destructiveHint`. It's the same idea as the game's `horizon-ctl`
   (docs/agent-control.md): an AI can run and diagnose a server, and every action it takes shows in the log.
+  Since the panel's Files and Load pages it also has `list_files`, `read_file`, `write_file`, `file_history`,
+  `load_history`, `journal`, `player_action` (heal, feed, kill, mute, gamemode, teleport, effect, tempban...) and
+  `world` (time, weather, game rules).
+- **MCP over HTTP** (`POST /api/v1/mcp`). The same tools for an agent on another computer: give it the API's
+  address and token (`.horizon/api.json`, or `[api] bind` and `token` for a fixed one) as an HTTP MCP server
+  with the header `Authorization: Bearer <token>`. Claude Code: `claude mcp add --transport http magnetite
+  http://<address>/api/v1/mcp --header "Authorization: Bearer <token>"`; Codex and Antigravity take the same URL
+  and header. One JSON reply a request, no stream; the tools run inside the supervisor through the API's routes,
+  so they answer and are journaled as API calls. The API's address rules hold: loopback or a tailnet unless
+  `allow_public = true`.
 - **RCON.** `enable-rcon`, `rcon.port` and `rcon.password` turn on vanilla's remote console, for the hosting panels,
   Discord bridges and scripts written for it. The supervisor serves it (`rcon.rs`, std only like `http.rs`), so it
   answers while the game restarts (a command then says the game isn't running), and it reads its settings as
