@@ -3463,6 +3463,46 @@ impl Game<'_> {
         }
     }
 
+    /// Hand the players' positions to the GPU's terrain, which predicts where they go and
+    /// computes those chunks ahead (docs/design/server-content-delivery.md §8.3). Copies a few
+    /// numbers a player; the prediction runs on the GPU's thread. Not while `/pregen` runs: it
+    /// asks for its own chunks.
+    pub(in crate::game) fn observe_for_gpu(&self) {
+        use horizon_client::{gpu_prefetch::Sighting, streaming::BAND_REACH};
+        if self.cmds.pregen.is_some() {
+            return;
+        }
+        let Some(gpu) = self.end.locator().and_then(|t| t.gpu_density().cloned()) else {
+            return;
+        };
+        let mut players = Vec::new();
+        if let Some(p) = &self.player {
+            players.push(Sighting {
+                id: u32::MAX,
+                x: p.position.x,
+                z: p.position.z,
+                reach: self.streaming.radius + 1 + BAND_REACH,
+            });
+        }
+        if let Some(host) = self.lan.as_ref() {
+            // An extra area finishes out to its radius + 1, and generation reaches past that.
+            let reach = host.hub.config.view_distance + 2 + BAND_REACH;
+            players.extend(
+                host.hub
+                    .guests
+                    .simulation_iter()
+                    .filter(|g| host.hub.watches(g))
+                    .map(|g| Sighting {
+                        id: g.conn,
+                        x: g.position[0],
+                        z: g.position[2],
+                        reach,
+                    }),
+            );
+        }
+        gpu.observe(players);
+    }
+
     /// Keep the chunks around every guest loaded.
     pub(super) fn lan_update_streaming(&mut self) {
         let Some(host) = self.lan.as_ref() else {
@@ -5260,10 +5300,16 @@ pub(crate) mod world_spawn_sync_tests {
             // RespawnData.of(level.dimension(), ..): the same block set from the
             // End is a changed RespawnData, sent with the End as its dimension.
             game.as_console(|game| {
-                assert!(game.run_command("execute in minecraft:the_end run setworldspawn 100 140 -20"))
+                assert!(
+                    game.run_command("execute in minecraft:the_end run setworldspawn 100 140 -20")
+                )
             });
             let sent = spawns(&rx);
-            assert_eq!(sent.len(), 1, "a spawn that only changes dimension is broadcast");
+            assert_eq!(
+                sent.len(),
+                1,
+                "a spawn that only changes dimension is broadcast"
+            );
             assert_eq!(sent[0].pos.dimension, "minecraft:the_end");
             assert_eq!(sent[0].pos.pos, [100, 140, -20]);
             game.as_console(|game| {
@@ -5866,7 +5912,9 @@ mod merchant_restock_tests {
         game.set_allow_commands(true);
         let rx = super::world_spawn_sync_tests::host_for(&mut game);
         let mut host = game.lan.take().unwrap();
-        host.hub.guests.update(0, |guest| guest.dimension = "minecraft:overworld".into());
+        host.hub
+            .guests
+            .update(0, |guest| guest.dimension = "minecraft:overworld".into());
         game.lan = Some(host);
         assert!(game.run_command(concat!(
             "summon villager 0.5 80 2.5 {NoAI:1b,Silent:1b,Xp:20,",
@@ -5920,9 +5968,13 @@ mod merchant_restock_tests {
         live.offers[0].uses = 0;
         live.offers[0].demand = 12;
         game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
-            guest.effects.add(horizon_client::effects::EffectInstance::new(
-                "hero_of_the_village", 1000, 0,
-            ));
+            guest
+                .effects
+                .add(horizon_client::effects::EffectInstance::new(
+                    "hero_of_the_village",
+                    1000,
+                    0,
+                ));
         });
         game.merchant_restocked(id);
         let restocked = offers();

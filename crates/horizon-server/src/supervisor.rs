@@ -276,6 +276,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
             config.engine.low_memory,
             config.engine.parallel_tick,
             &config.entities,
+            &config.gpu,
             transfers.as_deref(),
         );
         let (mut child, _leases) = match spawned {
@@ -711,6 +712,9 @@ fn sample(shared: Arc<Shared>) {
                     "tps": game.as_ref().and_then(|g| g["tps"].as_f64()),
                     "mspt": game.as_ref().and_then(|g| g["mspt"]["average"].as_f64()),
                     "mspt_p95": game.as_ref().and_then(|g| g["mspt"]["p95"].as_f64()),
+                    "mspt_p50": game.as_ref().and_then(|g| g["mspt"]["p50"].as_f64()),
+                    "mspt_p99": game.as_ref().and_then(|g| g["mspt"]["p99"].as_f64()),
+                    "chunks": game.as_ref().and_then(|g| g["chunks"].as_u64()),
                     "rss_bytes": rss,
                     "cpu_percent": cpu_percent,
                     "players": game.as_ref().and_then(|g| g["players"].as_array().map(Vec::len)),

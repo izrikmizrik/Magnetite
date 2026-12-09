@@ -11,6 +11,7 @@
 //! Off by default: `HORIZON_GPU=1` turns it on. Without a HIP device, a kernel built for its
 //! architecture, or a density graph the compiler takes, it logs why and everything stays on
 //! the CPU. The program is uploaded once, when the level opens, and stays until it closes.
+use crate::gpu_prefetch::{Predictor, Sighting};
 use horizon_core::{noise::DensityVolume, position::ChunkPos};
 use horizon_gpu::{
     aquifer::{AquiferParams, AquiferPrograms, DeviceAquifer, HipAquifer},
@@ -65,6 +66,11 @@ struct State {
     unasked_rows: std::collections::BTreeMap<i32, u64>,
     /// Every chunk queued and not yet dropped behind the work: asked once.
     asked: HashSet<ChunkPos>,
+    /// The players' latest positions (seconds since `GpuDensity::epoch`), for the thread to
+    /// predict from; a newer snapshot replaces one not taken yet.
+    sightings: Option<(f64, Vec<Sighting>)>,
+    /// When the last snapshot came.
+    observed: f64,
     closed: bool,
 }
 
@@ -83,9 +89,50 @@ pub struct GpuDensity {
     /// generation passed without taking.
     unasked: AtomicU64,
     unused: AtomicU64,
+    epoch: std::time::Instant,
+    /// The bytes of one chunk's answers, and how many bytes they may take in RAM all told
+    /// (queued ones counted as if computed); `u64::MAX` until the thread has read the machine.
+    chunk_bytes: u64,
+    budget: AtomicU64,
+}
+
+/// How much RAM the answers computed ahead may take: `HORIZON_GPU_RAM_MB` (`server.toml`'s
+/// `[gpu] ram_mb`) when set above 0, else 5 % of the memory the process may use (the container's
+/// limit where there is one, else the machine's), between 128 MB and 2 GB.
+fn ram_budget() -> (u64, &'static str) {
+    const MB: u64 = 1 << 20;
+    if let Some(mb) = std::env::var("HORIZON_GPU_RAM_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&mb| mb > 0)
+    {
+        return (mb * MB, "set");
+    }
+    let limit = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
+        .ok()
+        .and_then(|t| t.trim().parse::<u64>().ok());
+    match limit.into_iter().chain(horizon_system::ram_bytes()).min() {
+        Some(bytes) => ((bytes / 20).clamp(128 * MB, 2048 * MB), "auto"),
+        None => (512 * MB, "auto, memory unknown"),
+    }
 }
 
 impl GpuDensity {
+    /// Where the players are now: the GPU's thread predicts where they go and computes the
+    /// chunks they'd reach. Only stores them; the tick never waits for the GPU.
+    pub fn observe(&self, players: Vec<Sighting>) {
+        let now = self.epoch.elapsed().as_secs_f64();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // A tick's worth apart at most: a client's frames come faster than the ticks.
+        if now - state.observed < 0.05 {
+            return;
+        }
+        state.observed = now;
+        state.sightings = Some((now, players));
+        drop(state);
+        self.wake.notify_one();
+    }
+
     /// The GPU's densities for `generator`'s chunks, installed into it, if the GPU can take its
     /// density graph; None (with the reason logged) when it can't.
     pub fn start(generator: &OverworldGenerator) -> Option<Arc<Self>> {
@@ -127,11 +174,25 @@ impl GpuDensity {
             batch_nanos: AtomicU64::new(0),
             unasked: AtomicU64::new(0),
             unused: AtomicU64::new(0),
+            epoch: std::time::Instant::now(),
+            chunk_bytes: (16 * height as u64 * 16) * if with_aquifer { 1 } else { 4 },
+            budget: AtomicU64::new(u64::MAX),
         });
         let worker = Arc::downgrade(&this);
         let spawned = std::thread::Builder::new()
             .name("gpu-density".into())
-            .spawn(move || run(&worker, &gpu, &device, aquifer.as_ref()));
+            .spawn(move || {
+                // Off the caller's thread: reading the machine's memory can take a moment.
+                let (budget, how) = ram_budget();
+                if let Some(owner) = worker.upgrade() {
+                    owner.budget.store(budget, Ordering::Relaxed);
+                }
+                log::info!(
+                    "Horizon: the GPU's terrain may hold {} MB of answers in RAM ({how})",
+                    budget >> 20
+                );
+                run(&worker, &gpu, &device, aquifer.as_ref())
+            });
         if let Err(why) = spawned {
             return fail(why.to_string());
         }
@@ -166,7 +227,8 @@ impl GpuDensity {
             }
             // The queue alone: computed chunks are taken or passed, and counting them
             // would leave the far end of the chunks asked for unasked.
-            if state.queue.len() >= AHEAD {
+            let held = (state.queue.len() + state.ready.len()) as u64 * self.chunk_bytes;
+            if state.queue.len() >= AHEAD || held >= self.budget.load(Ordering::Relaxed) {
                 break;
             }
             if state.asked.insert(chunk) {
@@ -181,8 +243,8 @@ impl GpuDensity {
     }
 
     /// Logs how much the GPU's terrain was used so far.
-    pub fn report(&self) {
-        {
+    pub fn report(&self, misses: bool) {
+        if misses {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if !state.unasked_rows.is_empty() {
                 log::info!(
@@ -195,14 +257,45 @@ impl GpuDensity {
         }
         let (taken, missed) = self.counts();
         let batches = self.batches.load(Ordering::Relaxed);
+        let (queued, ready, asked) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (state.queue.len(), state.ready.len(), state.asked.len())
+        };
+        log::info!(
+            "Horizon: the GPU's terrain now: {queued} queued, {ready} computed and waiting ({} MB), {asked} asked for",
+            ready * 16 * self.height * 16 / (1 << 20)
+        );
         if batches > 0 {
             log::info!(
-                "Horizon: the GPU's terrain: {taken} chunks taken, {missed} generated without                  ({} never asked for), {} computed and not taken, {batches} batches, {:.1} ms each",
+                "Horizon: the GPU's terrain: {taken} chunks taken, {missed} generated without ({} never asked for), {} computed and not taken, {batches} batches, {:.1} ms each",
                 self.unasked.load(Ordering::Relaxed),
                 self.unused.load(Ordering::Relaxed),
                 self.batch_nanos.load(Ordering::Relaxed) as f64 / batches as f64 / 1e6
             );
         }
+    }
+
+    /// What the panel's Load page and `GET /api/v1/status` show: the counts of [`Self::report`] as JSON.
+    pub fn snapshot(&self) -> serde_json::Value {
+        let (taken, missed) = self.counts();
+        let batches = self.batches.load(Ordering::Relaxed);
+        let (queued, ready) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (state.queue.len() as u64, state.ready.len() as u64)
+        };
+        let budget = self.budget.load(Ordering::Relaxed);
+        serde_json::json!({
+            "backend": "hip",
+            "taken": taken,
+            "generated_without": missed,
+            "queued": queued,
+            "ready": ready,
+            "ready_mb": ready * self.chunk_bytes / (1 << 20),
+            "budget_mb": if budget == u64::MAX { 0 } else { budget / (1 << 20) },
+            "lead_seconds": crate::gpu_prefetch::lead_seconds(),
+            "batches": batches,
+            "batch_ms": if batches == 0 { 0.0 } else { self.batch_nanos.load(Ordering::Relaxed) as f64 / batches as f64 / 1e6 },
+        })
     }
 
     /// Chunks filled from the GPU's densities, and chunks of a plain volume that found none.
@@ -216,7 +309,7 @@ impl GpuDensity {
 
 impl Drop for GpuDensity {
     fn drop(&mut self) {
-        self.report();
+        self.report(false);
         self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
         self.wake.notify_all();
     }
@@ -299,10 +392,27 @@ fn run(
     device: &DeviceProgram,
     aquifer: Option<&((HipAquifer, DeviceAquifer), AquiferSurfaces)>,
 ) {
+    let mut predictor = Predictor::with_lead(crate::gpu_prefetch::lead_seconds());
+    let mut reported = std::time::Instant::now();
     loop {
         // The thread holds the densities only while it works on them: an idle wait lets go,
         // so the level closing drops them, and the program on the device with them.
         let Some(owner) = this.upgrade() else { return };
+        let sightings = owner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sightings
+            .take();
+        if let Some((now, players)) = sightings {
+            let chunks = predictor.predict(now, &players);
+            owner.ask(chunks, |c| predictor.passed(c));
+            // In play, nothing ends the way `/pregen` does: say how it goes now and then.
+            if reported.elapsed() >= std::time::Duration::from_secs(30) {
+                reported = std::time::Instant::now();
+                owner.report(false);
+            }
+        }
         let batch: Vec<ChunkPos> = {
             let mut state = owner.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.closed {

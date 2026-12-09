@@ -212,3 +212,21 @@ generated before anything was asked. The GPU costs about 280 MB more at the peak
 computed ahead in RAM, the batches' buffers): the next step keeps the answers in VRAM. `pregen_bench` now records
 the memory at the start and end of the pregeneration and its peak. Region files differ in 3 of 36 between CPU and
 GPU, as between two CPU runs.
+
+## Players flying over new land: the GPU asked from where they head
+
+20 bots exploring at 15 blocks a second (`server_bench.py --bots 20 --behaviour explore --explore-speed 15
+--warmup 20 --seconds 90`), two rounds each, the GPU asked for the chunks ahead of each player (`gpu_prefetch`:
+a cone from its last movement, as far as the lead takes it). The lead decides how much is caught and how much RAM
+waits; the server's default is now 10 s (`[gpu] lead_seconds`), its RAM capped by `[gpu] ram_mb` (5 % of memory).
+
+| lead | | MSPT p50 | p95 | CPU % | RSS, MB | from the GPU | answers waiting |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 3 s | CPU | 79.7–80.1 | 98.4–98.6 | 480–489 | 1,295 | | |
+| 3 s | GPU | 76.6–78.9 | 93.1–98.4 | 446–458 | 1,648 | 64 % | 206 MB |
+| 10 s | CPU | 75.6–78.2 | 93.2–99.9 | 484–491 | 1,290 | | |
+| 10 s | GPU | 71.4–75.8 | 86.2–93.4 | 437–443 | 1,945 | 86 % | 517 MB |
+
+With 10 s the GPU gives 86 % of the chunks (15,119 of 17,514), and the server takes about 10 % less CPU with
+shorter ticks; it holds about 650 MB more (the answers waiting, HIP's runtime). With 6 s (an earlier round) it
+was 80 % and about 340 MB waiting.

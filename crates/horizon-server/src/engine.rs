@@ -7,7 +7,7 @@ use horizon_platform::mod_package::{
     runtime_leases::{self, Claim},
     selection::LaunchArguments,
 };
-use horizon_server_launch::config::Entities;
+use horizon_server_launch::config::{Entities, Gpu};
 use std::process::Command;
 use std::{
     io::{BufRead, BufReader, Write},
@@ -153,6 +153,7 @@ pub fn spawn(
     low_memory: bool,
     parallel_tick: bool,
     entities: &Entities,
+    gpu: &Gpu,
     transfers: Option<&str>,
 ) -> Result<(Child, Vec<Claim>), String> {
     let mut command = command(
@@ -162,6 +163,7 @@ pub fn spawn(
         low_memory,
         parallel_tick,
         entities,
+        gpu,
         transfers,
     )
     .map_err(|e| format!("{}: {e}", program.display()))?;
@@ -225,6 +227,7 @@ fn command(
     low_memory: bool,
     parallel_tick: bool,
     entities: &Entities,
+    gpu: &Gpu,
     transfers: Option<&str>,
 ) -> std::io::Result<Command> {
     let mut command = horizon_server_launch::command_with_transfers(
@@ -234,6 +237,16 @@ fn command(
     // the variable alone, so one the operator set still works.
     if parallel_tick {
         command.env("HORIZON_PARALLEL_TICK", "1");
+    }
+    // `[gpu]`: the experimental terrain on the GPU and its RAM cap. Off leaves the variables alone.
+    if gpu.enabled {
+        command.env("HORIZON_GPU", "1");
+    }
+    if gpu.ram_mb > 0 {
+        command.env("HORIZON_GPU_RAM_MB", gpu.ram_mb.to_string());
+    }
+    if gpu.lead_seconds > 0 {
+        command.env("HORIZON_GPU_LEAD_SECONDS", gpu.lead_seconds.to_string());
     }
     // `[entities] dab`: the game's switch and its three numbers (mobs/dab.rs). Off leaves the variables alone.
     if entities.dab {
@@ -381,6 +394,7 @@ mod tests {
                 low_memory,
                 false,
                 &Entities::default(),
+                &Gpu::default(),
                 None,
             )
             .unwrap();
@@ -404,6 +418,7 @@ mod tests {
                 false,
                 parallel_tick,
                 &Entities::default(),
+                &Gpu::default(),
                 None,
             )
             .unwrap();
@@ -417,6 +432,55 @@ mod tests {
     }
 
     #[test]
+    fn gpu_reaches_the_game_only_when_it_is_set() {
+        let env = |gpu: Gpu, name: &str| {
+            let dir = std::env::temp_dir();
+            command(
+                Path::new("horizon-client"),
+                &dir,
+                &dir,
+                false,
+                false,
+                &Entities::default(),
+                &gpu,
+                None,
+            )
+            .unwrap()
+            .get_envs()
+            .find(|(k, _)| *k == name)
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(env(Gpu::default(), "HORIZON_GPU"), None);
+        assert_eq!(env(Gpu::default(), "HORIZON_GPU_RAM_MB"), None);
+        let on = Gpu {
+            enabled: true,
+            ram_mb: 1024,
+            lead_seconds: 4,
+        };
+        assert_eq!(env(on.clone(), "HORIZON_GPU").as_deref(), Some("1"));
+        assert_eq!(
+            env(on.clone(), "HORIZON_GPU_RAM_MB").as_deref(),
+            Some("1024")
+        );
+        assert_eq!(env(on, "HORIZON_GPU_LEAD_SECONDS").as_deref(), Some("4"));
+        let parsed: horizon_server_launch::config::Config = toml::from_str(
+            "[gpu]
+enabled = true
+ram_mb = 512
+",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.gpu,
+            Gpu {
+                enabled: true,
+                ram_mb: 512,
+                lead_seconds: 0
+            }
+        );
+    }
+
+    #[test]
     fn dab_reaches_the_game_only_when_it_is_on() {
         let env = |entities: Entities, name: &str| {
             let dir = std::env::temp_dir();
@@ -427,6 +491,7 @@ mod tests {
                 false,
                 false,
                 &entities,
+                &Gpu::default(),
                 None,
             )
             .unwrap();
@@ -481,6 +546,7 @@ mod tests {
                 false,
                 false,
                 &Entities::default(),
+                &Gpu::default(),
                 transfers,
             )
             .unwrap();
@@ -636,6 +702,7 @@ mod tests {
                 false,
                 false,
                 &Entities::default(),
+                &Gpu::default(),
                 None,
             ) {
                 Err(e) if e.contains("Text file busy") && tries < 50 => {

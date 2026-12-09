@@ -230,6 +230,27 @@ pub struct Config {
     /// `[entities]` (docs/server.md): mob settings passed to the game; written only when it isn't the default.
     #[serde(default, skip_serializing_if = "Entities::is_default")]
     pub entities: Entities,
+    /// `[gpu]` (docs/hosting.md): the experimental terrain on the GPU; written only when it isn't the default.
+    #[serde(default, skip_serializing_if = "Gpu::is_default")]
+    pub gpu: Gpu,
+}
+
+/// `[gpu]`: `enabled = true` computes the terrain's density and aquifer on an AMD GPU (HIP) ahead of the players
+/// (`HORIZON_GPU=1`); an experiment, off by default, the same world block for block. `ram_mb` caps the RAM its
+/// answers computed ahead take (`HORIZON_GPU_RAM_MB`); 0, the default, is 5 % of the memory the server may use.
+/// `lead_seconds` is how far ahead of a moving player it computes (`HORIZON_GPU_LEAD_SECONDS`, 1 to 60); 0, the
+/// default, is the game's 10 s. Less holds less RAM and catches fewer chunks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Gpu {
+    pub enabled: bool,
+    pub ram_mb: u32,
+    pub lead_seconds: u32,
+}
+impl Gpu {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// `[entities]`: `villager_lobotomize = true` skips the brain of villagers that cannot move (stuck in a cell,
