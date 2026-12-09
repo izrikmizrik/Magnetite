@@ -399,7 +399,7 @@ pub const ROUTES: [Route; 61] = [
     Route {
         method: "POST",
         path: "/api/v1/world/photo",
-        takes: "a shot: `box` [x1,y1,z1,x2,y2,z2] with `view` and `distance`, or `from` [x,y,z] with `target`; `fov`, `time`, `width`, `height`",
+        takes: "a shot: `box` [x1,y1,z1,x2,y2,z2] with `view` and `distance`, or `from` [x,y,z] with `target`; `fov`, `time`, `width`, `height`, `render_distance` (2 to 64 chunks)",
         answers: "`path` (under screenshots/), `bytes`, and the camera's reply; 409 while another photo is taken",
         what: "A picture of the world, drawn by the game without a window from a copy of the area around the shot",
     },

@@ -811,9 +811,12 @@ runtime or new dependency. Server-sent events can replace the polling later if a
 - **Photos** (`POST /api/v1/world/photo`, MCP `photo`). A dedicated server draws nothing, so the supervisor
   takes the picture with a second game: it saves the world, copies the regions around the shot into
   `.horizon/camera/`, opens that copy `--offscreen` as single player and asks for the game MCP's `photo` (a
-  framed box from a view, or a camera at a point looking at another; time of day, size). The running server is
+  framed box from a view, or a camera at a point looking at another; time of day, size, and a render distance of
+  2 to 64 chunks, by default what the shot reaches). The running server is
   only told `save-all`; the picture goes to `screenshots/`. The caller, an agent or the panel's assistant,
-  picks the shot. One at a time, about a minute; without a GPU the software adapter draws it. The camera needs
+  picks the shot. One at a time; a minute or so where the world is generated, several where it isn't (the camera
+  generates those chunks in its copy, which is deleted after: the server's world never changes). Without a GPU the
+  software adapter draws it. The camera needs
   a build with Agent Control (the desktop one); the server-only build answers that it can't.
 - **MCP over HTTP** (`POST /api/v1/mcp`). The same tools for an agent on another computer: give it the API's
   address and token (`.horizon/api.json`, or `[api] bind` and `token` for a fixed one) as an HTTP MCP server
