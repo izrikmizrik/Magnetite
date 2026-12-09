@@ -309,6 +309,22 @@ fn microphone_input(host: &mut impl ClientHost, mod_id: &str, samples: &[f32], r
 Only the mod that started recording hears its sound. A mod that does not take it keeps at most
 two seconds; older samples are dropped. Native and WebAssembly mods; not Lua yet.
 
+### AI for NPCs (experiment)
+
+A server mod can ask the server's AI model (`[ai]` in `server.toml`, a local or a cloud one): a villager or
+an NPC that answers a player in its own words. The server's owner turns it on with `[ai] mods = true` (off by
+default) and sets `mod_questions_per_minute` (20 a mod by default). The model gets no tools: it only writes
+text, which the mod shows as a line of speech.
+
+| What | How |
+| --- | --- |
+| Ask | `host.ask_ai(question, context)` gives an `AiRequestId` or an `AiError` (`NotInMod`, `Off`, `TooMany`, `TooLong`) |
+| Get the answer | the `ai_answer(mod_id, request, text, failed)` hook at the start of a server tick, to this mod alone |
+
+With `failed`, `text` says why (the quota, the model unreachable). A mod waits for 8 answers at most, and a
+question with its context is 16 KB at most. Only on a server `horizon-server` runs; in single player it's `Off`
+for now.
+
 ### Server models on entities
 
 A server can show its own 3D models in glTF 2.0 (`.glb`) on entities. The files go in the

@@ -310,6 +310,37 @@ fn microphone_input(host: &mut impl ClientHost, mod_id: &str, samples: &[f32], r
 не больше двух секунд, старое отбрасывается. Работает в нативных и WebAssembly-модах, в Lua
 пока нет.
 
+### ИИ для NPC (эксперимент)
+
+Серверный мод может спросить ИИ-модель сервера (`[ai]` в `server.toml`, локальную или облачную):
+например, житель или NPC отвечает игроку своими словами. Включает владелец сервера: `[ai] mods = true`
+(по умолчанию выключено) и квота `mod_questions_per_minute` (по умолчанию 20 вопросов в минуту на мод).
+Модель не получает инструментов: она только пишет текст, а мод показывает его как реплику.
+
+| Что | Как |
+| --- | --- |
+| Спросить | `host.ask_ai(question, context)` возвращает `AiRequestId` или `AiError` (`NotInMod`, `Off`, `TooMany`, `TooLong`) |
+| Получить ответ | хук `ai_answer(mod_id, request, text, failed)` в начале серверного тика, только этому моду |
+
+```rust
+#[listener]
+fn server_chat(host: &mut impl ServerHost, call: &mut ServerChatCall) {
+    if call.raw_text.starts_with("@старейшина ") {
+        let _ = host.ask_ai(&call.raw_text[20..], "Ты старейшина деревни, ворчливый, но добрый.");
+    }
+}
+
+#[listener]
+fn ai_answer(host: &mut impl ServerHost, mod_id: &str, request: AiRequestId, text: &str, failed: bool) {
+    if !failed {
+        // показать text игрокам: чат, табличка, всплывающий текст над NPC
+    }
+}
+```
+
+При `failed` в `text` причина (квота, модель недоступна). Мод ждёт не больше 8 ответов сразу, вопрос с
+контекстом — до 16 КБ. Только на сервере под `horizon-server`, в одиночной игре пока `Off`.
+
 ### Модели сервера на сущностях
 
 Сервер может показывать на сущностях свои 3D-модели в формате glTF 2.0 (`.glb`). Файлы лежат в

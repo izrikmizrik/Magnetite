@@ -6,7 +6,7 @@ it does. The full documentation with parameters is the rustdoc of `horizon-mod-a
 (`cargo doc -p horizon-mod-api --no-deps --open`). How it all fits together: the
 [modding guide](modding.en.md). По-русски: [modding-reference.md](modding-reference.md).
 
-Hooks: **763**, Host methods: **371**.
+Hooks: **764**, Host methods: **372**.
 
 **A hook's contract:** *listen*: told of the event; *cancel*: may stop the game's
 action; *collect*: every mod's answers are gathered; *replace*: the first mod to answer
@@ -687,6 +687,7 @@ replaces vanilla's answer.
 
 | Hook | Side | Contract | What it does |
 | --- | --- | --- | --- |
+| `ai_answer` | server | listen | The answer to the question mod `mod_id` asked with `ask_ai`: `request` is the id `ask_ai` returned and `text` the model's words. |
 | `client_mining_predict` | client | cancel | Veto a predicted client dig after the interaction mapping and vanilla eligibility checks. |
 
 ### Block parts (`BlockPart`)
@@ -879,6 +880,12 @@ server only, `ClientHost` methods on the client only, `Host` methods on both sid
 | Method | On | What it does |
 | --- | --- | --- |
 | `advancement` | `ServerHost` | `ServerAdvancementManager.get(id)`: the loaded advancement `id`, from the set the last data-pack load or `/reload` built (loaded on first use). |
+
+### `ai`
+
+| Method | On | What it does |
+| --- | --- | --- |
+| `ask_ai` | `ServerHost` | Asks the server's AI model `question`, with `context` (who asks, where, what the character is), and answers later through the `ai_answer` hook: a villager or an NPC that answers a player in its own words. |
 
 ### `block_entities`
 
