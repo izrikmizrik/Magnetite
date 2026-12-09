@@ -226,7 +226,11 @@ with vanilla. Two modes:
      without any recompute. **Removes:** the AI and movement share (12–19 %), minus the serial commit.
   2. *Hub work after the tick.* Entity tracking, chunk sending and packet encoding read the level once it has
      ticked, so they run in parallel per player while the next tick's serial phases start (section 5).
-     **Removes:** the hub's 15–22 %.
+     **Removes:** the hub's 15–22 %. First step done (2026-12-09): the locator bar's moves and two of entity
+     tracking's phases started fresh OS threads on every call; they use the tick's helper pool now, and the
+     locator bar's packets are encoded there. 200 bots, Ryzen 7 5700: the locator bar 12.7 → 5.1 ms a tick,
+     MSPT 43–48 → 36, ticks over 50 ms 128 → 12
+     ([benchmarks/2026-12-09-cpu-gpu-baseline](../benchmarks/2026-12-09-cpu-gpu-baseline/README.md)).
   3. *Random ticks: block reads batched per chunk.* The draws stay serial and in order, but each chunk's
      sections are pinned once instead of a map lookup per read. **Removes:** part of the 7–10 %.
   4. *Natural spawning: a per-tick grid of "players near this chunk" answers*, built in parallel. The draws
