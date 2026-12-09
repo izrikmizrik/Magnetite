@@ -141,6 +141,36 @@ def cpu_seconds(pid):
         return None
 
 
+def memory_mb(pid):
+    """The process and its children's resident memory now and at its peak, in MB (peak where the OS
+    keeps one: Windows' peak working set, Linux's VmHWM), or None without psutil."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        process = psutil.Process(pid)
+        now = peak = 0
+        for p in [process, *process.children(recursive=True)]:
+            info = p.memory_info()
+            now += info.rss
+            peak += getattr(info, 'peak_wset', 0) or vm_hwm(p.pid) or info.rss
+        return now / 2**20, peak / 2**20
+    except psutil.Error:
+        return None
+
+
+def vm_hwm(pid):
+    try:
+        with open(f'/proc/{pid}/status') as f:
+            for line in f:
+                if line.startswith('VmHWM:'):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return None
+
+
 def run_once(args, index, out):
     directory = out / f'pregen-{index}'
     shutil.rmtree(directory, ignore_errors=True)
@@ -161,16 +191,25 @@ def run_once(args, index, out):
         server.wait_for(sb.DONE, 600)
         mark = server.count()
         cpu_before = cpu_seconds(server.process.pid)
+        memory_before = memory_mb(server.process.pid)
         started = time.time()
         server.console(f'pregen start {args.radius} square 0 0')
         wait_after(server, mark, args.timeout)
         seconds = time.time() - started
         cpu_after = cpu_seconds(server.process.pid)
+        memory_after = memory_mb(server.process.pid)
         result.update({'seconds': round(seconds, 2), 'chunks_per_second': round(side * side / seconds, 1)})
         # The CPU time the server spent on the pregeneration (all threads): what a GPU takes off it.
         if cpu_before is not None and cpu_after is not None:
             cpu = cpu_after - cpu_before
             result.update({'cpu_seconds': round(cpu, 2), 'cpu_ms_per_chunk': round(cpu * 1000 / (side * side), 3)})
+        # Memory: at the start of the pregeneration, at its end, and the peak over the run.
+        if memory_before is not None and memory_after is not None:
+            result.update({
+                'memory_start_mb': round(memory_before[0]),
+                'memory_end_mb': round(memory_after[0]),
+                'memory_peak_mb': round(memory_after[1]),
+            })
     except Exception as e:  # reported; the next run still goes
         result['error'] = str(e)
     finally:

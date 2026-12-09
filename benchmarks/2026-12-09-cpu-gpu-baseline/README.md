@@ -188,3 +188,27 @@ A third of the chunks still miss the GPU (the workers outrun it at the start of 
 region files differ in 3 of 36 between CPU and GPU and in 4 of 36 between the two CPU runs (ticks and palette
 order, as above); `crates/horizon-gpu/tests/hip_aquifer.rs` checks 105 chunks block for block, every answer
 against the CPU's and the fill from the signs alone.
+
+## Where the CPU time of `/pregen` goes, and the GPU asked for the right chunks
+
+The server now logs the chunk workers' time by job kind when `/pregen` ends (`streaming::job_stats`), and the
+GPU's misses: chunks never asked for, by row. A CPU-only run of radius 1,024 spends, a chunk: generation 9.0 ms
+(noise, aquifer, surface, carvers), decoration 4.4, light 1.6, finishing 0.4; the rest of its 18.7 ms is the server
+thread, saving and compression.
+
+The misses were all chunks never asked for, 6 to 9 rows before the first one asked: the workers generate 4 chunks
+past the band (`streaming::BAND_REACH`), and the GPU was asked from 9 on, so the rows between were never asked.
+Asking from the reach on, and counting only the queue against the limit (`raw/pregen-reach-*.json`):
+
+| | CPU ms a chunk | chunks/s | peak memory, MB | from the GPU |
+|---|---:|---:|---:|---:|
+| CPU, round 1 | 19.2 | 565 | 709 | |
+| GPU, round 1 | 16.5 | 727 | 993 | 13,941 of 15,790 |
+| CPU, round 2 | 19.1 | 642 | 702 | |
+| GPU, round 2 | 16.1 | 749 | 981 | 13,941 of 15,790 |
+
+About 3 ms (15 %) of CPU a chunk less; generation 8.3 → 6.0 ms a job. The 1,849 misses left are the first band,
+generated before anything was asked. The GPU costs about 280 MB more at the peak (HIP's runtime, the answers
+computed ahead in RAM, the batches' buffers): the next step keeps the answers in VRAM. `pregen_bench` now records
+the memory at the start and end of the pregeneration and its peak. Region files differ in 3 of 36 between CPU and
+GPU, as between two CPU runs.

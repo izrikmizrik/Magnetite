@@ -849,7 +849,7 @@ Off by default. `HORIZON_GPU=1` in the server's environment computes the terrain
 water and lava go underground) of the chunks `/pregen` reaches next on an AMD GPU through HIP; the CPU fills those
 chunks from the answers and does everything else (surface, caves, structures, features, light). The world is the
 same block for block. It needs AMD's HIP runtime (`amdhip64`, part of the AMD driver on Windows or ROCm on Linux);
-without it, or with no GPU, the server says so in its log and generates on the CPU as usual. It saves about 10 % of
+without it, or with no GPU, the server says so in its log and generates on the CPU as usual. It saves about 15 % of
 the CPU time a chunk takes during `/pregen` (Ryzen 7 5700 and RX 7600:
 [benchmarks/2026-12-09-cpu-gpu-baseline](../benchmarks/2026-12-09-cpu-gpu-baseline/README.md)); chunks the
 players load while playing are not computed ahead yet.
