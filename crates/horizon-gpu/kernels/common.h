@@ -13,6 +13,8 @@
 #define __device__ __attribute__((device))
 #define __global__ __attribute__((global))
 #define __constant__ __attribute__((constant))
+#define __shared__ __attribute__((shared))
+#define LOCAL_INDEX() ((int)__builtin_amdgcn_workitem_id_x())
 #define THREAD_INDEX()                                                                     \
     ((long long)__builtin_amdgcn_workgroup_id_x() * __builtin_amdgcn_workgroup_size_x() + \
      __builtin_amdgcn_workitem_id_x())
@@ -20,6 +22,7 @@
 #define sqrt_f64(x) __builtin_sqrt(x)
 #else
 #define THREAD_INDEX() ((long long)blockIdx.x * blockDim.x + threadIdx.x)
+#define LOCAL_INDEX() ((int)threadIdx.x)
 #define sqrt_f64(x) sqrt(x)
 #endif
 

@@ -29,6 +29,8 @@ struct Api {
     module_get_function: unsafe extern "C" fn(*mut Raw, Raw, *const c_char) -> Status,
     malloc: unsafe extern "C" fn(*mut Raw, usize) -> Status,
     free: unsafe extern "C" fn(Raw) -> Status,
+    host_malloc: unsafe extern "C" fn(*mut Raw, usize, c_uint) -> Status,
+    host_free: unsafe extern "C" fn(Raw) -> Status,
     memcpy_htod: unsafe extern "C" fn(Raw, *const c_void, usize) -> Status,
     memcpy_dtoh: unsafe extern "C" fn(*mut c_void, Raw, usize) -> Status,
     mem_get_info: unsafe extern "C" fn(*mut usize, *mut usize) -> Status,
@@ -90,6 +92,8 @@ impl Hip {
                 module_get_function: load!("hipModuleGetFunction"),
                 malloc: load!("hipMalloc"),
                 free: load!("hipFree"),
+                host_malloc: load!("hipHostMalloc"),
+                host_free: load!("hipHostFree"),
                 memcpy_htod: load!("hipMemcpyHtoD"),
                 memcpy_dtoh: load!("hipMemcpyDtoH"),
                 mem_get_info: load!("hipMemGetInfo"),
@@ -197,6 +201,24 @@ impl Hip {
         let buffer = self.alloc(std::mem::size_of_val(data))?;
         buffer.write(data)?;
         Ok(buffer)
+    }
+
+    /// Allocates `len` bytes of page-locked host memory, which the device
+    /// copies to and from at full bus speed (pageable memory goes through a
+    /// staging copy).
+    pub fn alloc_host(self: &Arc<Self>, len: usize) -> Result<HostBuffer, GpuError> {
+        self.select()?;
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: valid out pointer; flags 0 is hipHostMallocDefault.
+        self.check(
+            unsafe { (self.api.host_malloc)(&mut raw, len.max(1), 0) },
+            "hipHostMalloc",
+        )?;
+        Ok(HostBuffer {
+            hip: self.clone(),
+            raw,
+            len,
+        })
     }
 
     /// Waits for every launched kernel to finish.
@@ -338,5 +360,44 @@ impl Drop for Buffer {
     fn drop(&mut self) {
         // SAFETY: allocated by hipMalloc and not yet freed.
         unsafe { (self.hip.api.free)(self.raw) };
+    }
+}
+
+/// Page-locked host memory, freed on drop.
+pub struct HostBuffer {
+    hip: Arc<Hip>,
+    raw: Raw,
+    len: usize,
+}
+
+// SAFETY: plain host memory, owned by this value.
+unsafe impl Send for HostBuffer {}
+unsafe impl Sync for HostBuffer {}
+
+impl HostBuffer {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    /// The first `count` `f32`s.
+    pub fn f32s(&self, count: usize) -> &[f32] {
+        assert!(count * 4 <= self.len, "past the end of a host buffer");
+        // SAFETY: inside the allocation, which hipHostMalloc aligns for any type;
+        // every bit pattern is an f32.
+        unsafe { std::slice::from_raw_parts(self.raw.cast::<f32>(), count) }
+    }
+    pub fn f32s_mut(&mut self, count: usize) -> &mut [f32] {
+        assert!(count * 4 <= self.len, "past the end of a host buffer");
+        // SAFETY: as `f32s`, borrowed mutably.
+        unsafe { std::slice::from_raw_parts_mut(self.raw.cast::<f32>(), count) }
+    }
+}
+
+impl Drop for HostBuffer {
+    fn drop(&mut self) {
+        // SAFETY: allocated by hipHostMalloc and not yet freed.
+        unsafe { (self.hip.api.host_free)(self.raw) };
     }
 }

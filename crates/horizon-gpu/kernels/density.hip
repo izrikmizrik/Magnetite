@@ -3,8 +3,6 @@
 // which compiles the graph into the instruction streams run here.
 #include "common.h"
 
-#define MAX_REGS 128
-#define MAX_POSITIONS 8
 
 // Instruction kinds; src/density.rs has the same numbers.
 #define OP_CONST 0
@@ -38,6 +36,9 @@
 #define U_RANGE_CHOICE 14
 #define U_CLAMP 15
 
+#define MAX_SPLINE_COORDINATES 8
+#define EVAL_BLOCK 64
+
 struct Instr {
     int op;
     int pos;
@@ -50,6 +51,42 @@ struct Instr {
     float f[4];
     double g[2];
 };
+
+// An interpolated sampler: its input on its cell lattice, per volume
+// cx * cy * cz values (index (x + z * cx) * cy + y) from `lattice`.
+struct Slot {
+    long long lattice;
+    int cx;
+    int cy;
+    int cz;
+    int cell[3];
+    float inverse[3];
+    int pad;
+};
+
+// InterpolatedSampler's whole-cell value (fill_whole_cells) at block x, y, z of
+// volume `volume`: the Z then X lerps at the cell's bottom and top levels of
+// corners, then the bottom plus the increment added once per Y above it.
+__device__ static float interpolate(const Slot* s, const float* lattice, int volume, int x, int y, int z) {
+    const float* l = lattice + s->lattice + (long long)volume * s->cx * s->cy * s->cz;
+    int cell_x = x / s->cell[0], cell_z = z / s->cell[2];
+    int row = y / s->cell[1], steps = y - row * s->cell[1];
+    float alpha_x = (float)(x - cell_x * s->cell[0]) * s->inverse[0];
+    float alpha_z = (float)(z - cell_z * s->cell[2]) * s->inverse[2];
+    const float* near0 = l + (cell_x + cell_z * s->cx) * s->cy;
+    const float* near1 = l + (cell_x + (cell_z + 1) * s->cx) * s->cy;
+    const float* far0 = l + ((cell_x + 1) + cell_z * s->cx) * s->cy;
+    const float* far1 = l + ((cell_x + 1) + (cell_z + 1) * s->cx) * s->cy;
+    float bottom = lerp1(alpha_x, lerp1(alpha_z, near0[row], near1[row]), lerp1(alpha_z, far0[row], far1[row]));
+    float top = lerp1(alpha_x, lerp1(alpha_z, near0[row + 1], near1[row + 1]),
+                      lerp1(alpha_z, far0[row + 1], far1[row + 1]));
+    float increment = (top - bottom) * s->inverse[1];
+    float value = bottom + increment * 0.0f;
+    for (int i = 0; i < steps; i++) {
+        value += increment;
+    }
+    return value;
+}
 
 struct Position {
     int mask;  // bit 0 X, bit 1 Y, bit 2 Z fixed
@@ -229,9 +266,17 @@ __device__ static float spline(const u32* data, int node, const float* coordinat
 
 // Runs one instruction stream per point. The points are `per_volume` per
 // volume, volume v at origins[v], index order (x + z * sx) * sy + y with
-// position origin + [x, y, z] * steps. `interp` holds the interpolated
-// samplers' per-point values, slot-major. Writes register `root`.
-extern "C" __global__ void density_eval(
+// position origin + [x, y, z] * steps. Interpolated samplers read their
+// lattices (`slots`, `lattice`; main streams only, steps 1). Writes register
+// `root`.
+//
+// The register file is REGS values per thread in LDS, register-major (a
+// register's values for the block's threads side by side): one kernel per
+// size (density_eval_16 ... _128), the smallest that fits the program. A
+// private array indexed by the instructions' registers would live in scratch
+// memory. Launch in blocks of EVAL_BLOCK threads.
+template <int REGS>
+__device__ static void density_eval(
     const Instr* code,
     int code_len,
     const Position* positions,
@@ -247,7 +292,8 @@ extern "C" __global__ void density_eval(
     int step_y,
     int step_z,
     long long total,
-    const float* interp,
+    const Slot* slots,
+    const float* lattice,
     int root,
     float* out) {
     long long index = THREAD_INDEX();
@@ -266,18 +312,18 @@ extern "C" __global__ void density_eval(
         wadd(origins[volume * 3 + 1], wmul(y, step_y)),
         wadd(origins[volume * 3 + 2], wmul(z, step_z)),
     };
-    int pos[MAX_POSITIONS][3];
-    for (int p = 0; p < position_count; p++) {
-        const Position* q = positions + p;
-        pos[p][0] = (q->mask & 1) ? q->x : base[0];
-        pos[p][1] = (q->mask & 2) ? q->y : base[1];
-        pos[p][2] = (q->mask & 4) ? q->z : base[2];
-    }
-    float regs[MAX_REGS];
-    float coordinates[32];
+    __shared__ float file[REGS * EVAL_BLOCK];
+    float* regs_base = file + LOCAL_INDEX();
+#define regs(r) regs_base[(r) * EVAL_BLOCK]
     for (int pc = 0; pc < code_len; pc++) {
         const Instr* in = code + pc;
-        const int* p = pos[in->pos];
+        // The instruction's position: the point, with a slice's coordinates fixed.
+        const Position* q = positions + in->pos;
+        int p[3] = {
+            (q->mask & 1) ? q->x : base[0],
+            (q->mask & 2) ? q->y : base[1],
+            (q->mask & 4) ? q->z : base[2],
+        };
         float value;
         switch (in->op) {
             case OP_CONST:
@@ -287,25 +333,25 @@ extern "C" __global__ void density_eval(
                 value = gradient(in, p[in->a]);
                 break;
             case OP_UNARY:
-                value = unary(in->b, regs[in->a], in->f);
+                value = unary(in->b, regs(in->a), in->f);
                 break;
             case OP_BINARY:
-                value = binary(in->c, regs[in->a], regs[in->b]);
+                value = binary(in->c, regs(in->a), regs(in->b));
                 break;
             case OP_LERP: {
-                float alpha = regs[in->a];
-                float first = in->b >= 0 ? regs[in->b] : in->f[0];
-                float second = in->c >= 0 ? regs[in->c] : in->f[1];
+                float alpha = regs(in->a);
+                float first = in->b >= 0 ? regs(in->b) : in->f[0];
+                float second = in->c >= 0 ? regs(in->c) : in->f[1];
                 value = alpha == 0.0f ? first : (alpha == 1.0f ? second : first + alpha * (second - first));
                 break;
             }
             case OP_RANGE: {
-                float input = regs[in->a];
-                value = (input >= in->f[0] && input < in->f[1]) ? regs[in->b] : regs[in->c];
+                float input = regs(in->a);
+                value = (input >= in->f[0] && input < in->f[1]) ? regs(in->b) : regs(in->c);
                 break;
             }
             case OP_ISELECT: {
-                float input = regs[in->a];
+                float input = regs(in->a);
                 int count = in->b;
                 const u32* thresholds = data + in->c;
                 const u32* branches = thresholds + (count - 1);
@@ -316,7 +362,7 @@ extern "C" __global__ void density_eval(
                         break;
                     }
                 }
-                value = regs[branches[chosen]];
+                value = regs(branches[chosen]);
                 break;
             }
             case OP_NOISE:
@@ -329,82 +375,45 @@ extern "C" __global__ void density_eval(
                                    (double)p[2], (double)p[0], 0.0);
                 break;
             case OP_SHIFTED: {
-                double sx_ = (double)p[0] * in->g[0] + (double)regs[in->c];
+                double sx_ = (double)p[0] * in->g[0] + (double)regs(in->c);
                 double sy_ = (double)p[1] * in->g[1];
-                if (in->e >= 0) sy_ += (double)regs[in->e];
-                double sz_ = (double)p[2] * in->g[0] + (double)regs[in->d];
+                if (in->e >= 0) sy_ += (double)regs(in->e);
+                double sz_ = (double)p[2] * in->g[0] + (double)regs(in->d);
                 value = stack_get3(layers + in->a, perms, in->b, (in->f[0] != 0.0f), sx_, sy_, sz_);
                 break;
             }
             case OP_SPLINE: {
+                // The coordinates copied out: a pointer into `regs` would keep the
+                // register file in memory.
+                float coordinates[MAX_SPLINE_COORDINATES];
                 const u32* list = data + in->b;
                 int count = (int)list[0];
-                for (int i = 0; i < count && i < 32; i++) coordinates[i] = regs[list[1 + i]];
+                for (int i = 0; i < count; i++) coordinates[i] = regs(list[1 + i]);
                 value = spline(data, in->a, coordinates);
                 break;
             }
             case OP_INTERP:
-                value = interp[(long long)in->a * total + index];
+                value = interpolate(slots + in->a, lattice, volume, x, y, z);
                 break;
             default:
                 value = F32_NAN;
         }
-        regs[in->out] = value;
+        regs(in->out) = value;
     }
-    out[index] = regs[root];
+    out[index] = regs(root);
+#undef regs
 }
 
-// InterpolatedSampler's whole-cell fill (fill_whole_cells): one thread per
-// volume, column and cell row. `lattice` holds the input on the cell lattice,
-// per volume (cx * cy * cz values, index (x + z * cx) * cy + y). Writes the
-// block volume (sx * sy * sz per volume) into `out`.
-extern "C" __global__ void density_interpolate(
-    const float* lattice,
-    int volumes,
-    int sx,
-    int sy,
-    int sz,
-    int cell_x,
-    int cell_y,
-    int cell_z,
-    float inverse_x,
-    float inverse_y,
-    float inverse_z,
-    float* out) {
-    long long index = THREAD_INDEX();
-    int cells_y = (sy + cell_y - 1) / cell_y;
-    long long per_volume = (long long)sx * sz * cells_y;
-    if (index >= per_volume * volumes) {
-        return;
+#define DENSITY_EVAL(REGS)                                                                                \
+    extern "C" __global__ void density_eval_##REGS(                                                       \
+        const Instr* code, int code_len, const Position* positions, int position_count, const u32* data,   \
+        const Layer* layers, const u8* perms, const int* origins, int sx, int sy, int sz, int step_x,     \
+        int step_y, int step_z, long long total, const Slot* slots, const float* lattice, int root,      \
+        float* out) {                                                                                     \
+        density_eval<REGS>(code, code_len, positions, position_count, data, layers, perms, origins, sx,    \
+                           sy, sz, step_x, step_y, step_z, total, slots, lattice, root, out);             \
     }
-    int volume = (int)(index / per_volume);
-    int local = (int)(index - (long long)volume * per_volume);
-    int row = local % cells_y;
-    int column = local / cells_y;
-    int x = column % sx;
-    int z = column / sx;
-    int cx = sx / cell_x + 1, cy = cells_y + 1, cz = sz / cell_z + 1;
-    const float* l = lattice + (long long)volume * cx * cy * cz;
-    int cell_xi = x / cell_x, cell_zi = z / cell_z;
-    float alpha_z = (float)(z % cell_z) * inverse_z;
-    // `(x % cell + lane) as f32 * inverse`, lane = x % cell from a cell-aligned x.
-    float alpha_x = (float)(x % cell_x) * inverse_x;
-    const float* near0 = l + (cell_xi + cell_zi * cx) * cy;
-    const float* near1 = l + (cell_xi + (cell_zi + 1) * cx) * cy;
-    const float* far0 = l + ((cell_xi + 1) + cell_zi * cx) * cy;
-    const float* far1 = l + ((cell_xi + 1) + (cell_zi + 1) * cx) * cy;
-#define LEVEL(yy) \
-    lerp1(alpha_x, lerp1(alpha_z, near0[yy], near1[yy]), lerp1(alpha_z, far0[yy], far1[yy]))
-    float bottom = LEVEL(row);
-    float top = LEVEL(row + 1);
-#undef LEVEL
-    float increment = (top - bottom) * inverse_y;
-    float value = bottom + increment * 0.0f;
-    float* o = out + (long long)volume * sx * sy * sz + (long long)(x + z * sx) * sy;
-    int start = row * cell_y;
-    int end = start + cell_y < sy ? start + cell_y : sy;
-    for (int y = start; y < end; y++) {
-        o[y] = value;
-        value += increment;
-    }
-}
+DENSITY_EVAL(16)
+DENSITY_EVAL(32)
+DENSITY_EVAL(64)
+DENSITY_EVAL(128)

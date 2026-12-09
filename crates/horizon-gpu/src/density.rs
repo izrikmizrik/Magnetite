@@ -5,9 +5,8 @@
 //!
 //! The main stream gives the graph's value at each block of the volumes.
 //! Each interpolated sampler becomes a slot: its input compiled as its own
-//! stream over the cell lattice, then interpolated to the blocks by a second
-//! kernel the same way the CPU's whole-cell path does; the main stream reads
-//! the slot. A graph with a sampler the kernels do not have (or a context
+//! stream over the cell lattice; the main stream interpolates it at each block
+//! the way the CPU's whole-cell path does. A graph with a sampler the kernels do not have (or a context
 //! binding world fields or blending) is not compiled: it stays on the CPU.
 use crate::{
     GpuError,
@@ -28,7 +27,11 @@ static HIP_DENSITY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/density.hi
 /// Limits of the kernel (density.hip's MAX_REGS, MAX_POSITIONS, the spline's coordinates).
 const MAX_REGS: usize = 128;
 const MAX_POSITIONS: usize = 8;
-const MAX_SPLINE_COORDINATES: usize = 32;
+const MAX_SPLINE_COORDINATES: usize = 8;
+/// density.hip's EVAL_BLOCK: the register file is in LDS, per block.
+const EVAL_BLOCK: u32 = 64;
+/// The register file sizes density.hip has a kernel for.
+const REGISTER_FILES: [usize; 4] = [16, 32, 64, 128];
 
 // Instruction kinds, as density.hip numbers them.
 const OP_CONST: i32 = 0;
@@ -68,6 +71,19 @@ struct Position {
     x: i32,
     y: i32,
     z: i32,
+}
+
+/// An interpolated sampler's lattice, as density.hip's `Slot`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct SlotInfo {
+    lattice: i64,
+    cx: i32,
+    cy: i32,
+    cz: i32,
+    cell: [i32; 3],
+    inverse: [f32; 3],
+    pad: i32,
 }
 
 /// One Perlin layer, as density.hip's `Layer`.
@@ -133,6 +149,8 @@ struct Stream {
 struct Code {
     instrs: Vec<Instr>,
     root: i32,
+    /// Registers the stream uses.
+    regs: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -195,6 +213,19 @@ impl DensityProgram {
                 .iter()
                 .map(|slot| slot.code.instrs.len())
                 .sum::<usize>()
+    }
+    /// Registers of the stream that uses the most.
+    pub fn register_count(&self) -> usize {
+        self.slots
+            .iter()
+            .map(|slot| slot.code.regs)
+            .chain([self.main.regs])
+            .max()
+            .unwrap_or(0)
+    }
+    /// Instructions of the main stream (evaluated per block, not per lattice point).
+    pub fn main_instruction_count(&self) -> usize {
+        self.main.instrs.len()
     }
     /// Interpolated samplers (lattice streams).
     pub fn slot_count(&self) -> usize {
@@ -834,6 +865,7 @@ fn render(stream: Stream, root: usize, data: &mut Vec<u32>) -> Result<Code, Unsu
     Ok(Code {
         instrs,
         root: register[root] as i32,
+        regs: used,
     })
 }
 
@@ -841,12 +873,14 @@ fn render(stream: Stream, root: usize, data: &mut Vec<u32>) -> Result<Code, Unsu
 pub struct HipDensity {
     hip: Arc<Hip>,
     module: Module,
+    /// Page-locked memory the values are read into, grown as needed.
+    host: std::sync::Mutex<Option<crate::hip::HostBuffer>>,
 }
 
 /// A program's tables in device memory, uploaded once.
 pub struct DeviceProgram {
-    main: (Buffer, i32, i32),
-    slots: Vec<(Buffer, i32, i32, [i32; 3], [f32; 3])>,
+    main: DeviceCode,
+    slots: Vec<(DeviceCode, [i32; 3], [f32; 3])>,
     positions: Buffer,
     position_count: i32,
     data: Buffer,
@@ -861,7 +895,36 @@ impl DeviceProgram {
     }
 }
 
-const BLOCK: u32 = 256;
+/// A stream in device memory.
+struct DeviceCode {
+    instrs: Buffer,
+    len: i32,
+    root: i32,
+    /// The density_eval kernel with the smallest register file that fits.
+    kernel: &'static str,
+}
+
+fn eval_kernel(regs: usize) -> &'static str {
+    match REGISTER_FILES.iter().find(|&&size| size >= regs) {
+        Some(16) => "density_eval_16",
+        Some(32) => "density_eval_32",
+        Some(64) => "density_eval_64",
+        _ => "density_eval_128",
+    }
+}
+
+/// Where a [`HipDensity::sample_volumes_profiled`] call spent its time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DensityProfile {
+    /// The lattice streams and their interpolation.
+    pub lattices: std::time::Duration,
+    /// The main stream.
+    pub main: std::time::Duration,
+    /// Copying the values back.
+    pub read: std::time::Duration,
+    /// Copying them out of the page-locked buffer.
+    pub copy: std::time::Duration,
+}
 
 /// At least one element: a device buffer of nothing is still a valid pointer.
 fn padded<T: Copy + Default>(values: &[T]) -> Vec<T> {
@@ -876,9 +939,14 @@ impl HipDensity {
     pub fn new(hip: Arc<Hip>) -> Result<Self, GpuError> {
         let module = hip.load_module(HIP_DENSITY)?;
         // Fail now, not at the first volume, when the device's architecture is missing.
-        module.function("density_eval")?;
-        module.function("density_interpolate")?;
-        Ok(Self { hip, module })
+        for size in REGISTER_FILES {
+            module.function(eval_kernel(size))?;
+        }
+        Ok(Self {
+            hip,
+            module,
+            host: std::sync::Mutex::new(None),
+        })
     }
 
     pub fn hip(&self) -> &Arc<Hip> {
@@ -886,17 +954,17 @@ impl HipDensity {
     }
 
     pub fn upload(&self, program: &DensityProgram) -> Result<DeviceProgram, GpuError> {
-        let code = |code: &Code| -> Result<(Buffer, i32, i32), GpuError> {
-            Ok((
-                self.hip.upload(&padded(&code.instrs))?,
-                code.instrs.len() as i32,
-                code.root,
-            ))
+        let code = |code: &Code| -> Result<DeviceCode, GpuError> {
+            Ok(DeviceCode {
+                instrs: self.hip.upload(&padded(&code.instrs))?,
+                len: code.instrs.len() as i32,
+                root: code.root,
+                kernel: eval_kernel(code.regs),
+            })
         };
         let mut slots = Vec::new();
         for slot in &program.slots {
-            let (buffer, len, root) = code(&slot.code)?;
-            slots.push((buffer, len, root, slot.cell, slot.inverse));
+            slots.push((code(&slot.code)?, slot.cell, slot.inverse));
         }
         Ok(DeviceProgram {
             main: code(&program.main)?,
@@ -919,6 +987,24 @@ impl HipDensity {
         origins: &[[i32; 3]],
         sizes: [usize; 3],
     ) -> Result<Vec<f32>, GpuError> {
+        self.sample_volumes_profiled(program, origins, sizes, &mut DensityProfile::default())
+    }
+
+    /// [`Self::sample_volumes`], adding where the time went to `profile`.
+    pub fn sample_volumes_profiled(
+        &self,
+        program: &DeviceProgram,
+        origins: &[[i32; 3]],
+        sizes: [usize; 3],
+        profile: &mut DensityProfile,
+    ) -> Result<Vec<f32>, GpuError> {
+        let mut clock = std::time::Instant::now();
+        let mut lap = || {
+            let now = std::time::Instant::now();
+            let elapsed = now - clock;
+            clock = now;
+            elapsed
+        };
         if let Some(origin) = origins
             .iter()
             .find(|o| !program.program.accepts(**o, sizes))
@@ -935,89 +1021,90 @@ impl HipDensity {
         }
         let flat: Vec<i32> = origins.iter().flatten().copied().collect();
         let origins_buffer = self.hip.upload(&flat)?;
-        let interp = self.hip.alloc(4 * total * program.slots.len().max(1))?;
-        let eval = self.module.function("density_eval")?;
-        let interpolate = self.module.function("density_interpolate")?;
-        for (index, (code, len, root, cell, inverse)) in program.slots.iter().enumerate() {
-            let cells_y = sy.div_ceil(cell[1] as usize);
-            let lattice_sizes = [
+        // Each lattice stream over its cell lattice, the lattices side by side.
+        let mut infos = Vec::with_capacity(program.slots.len());
+        let mut lattice_len = 0_usize;
+        for (_, cell, inverse) in &program.slots {
+            let sizes = [
                 sx / cell[0] as usize + 1,
-                cells_y + 1,
+                sy.div_ceil(cell[1] as usize) + 1,
                 sz / cell[2] as usize + 1,
             ];
-            let lattice_total = lattice_sizes.iter().product::<usize>() * origins.len();
-            let lattice = self.hip.alloc(4 * lattice_total)?;
+            infos.push(SlotInfo {
+                lattice: lattice_len as i64,
+                cx: sizes[0] as i32,
+                cy: sizes[1] as i32,
+                cz: sizes[2] as i32,
+                cell: *cell,
+                inverse: *inverse,
+                pad: 0,
+            });
+            lattice_len += sizes.iter().product::<usize>() * origins.len();
+        }
+        let lattice = self.hip.alloc(4 * lattice_len.max(1))?;
+        let slots = self.hip.upload(&padded(&infos))?;
+        for ((code, cell, _), info) in program.slots.iter().zip(&infos) {
+            let sizes = [info.cx as usize, info.cy as usize, info.cz as usize];
+            let count = sizes.iter().product::<usize>() * origins.len();
+            // SAFETY: inside `lattice`, which holds every slot's lattices.
+            let out = unsafe {
+                lattice
+                    .device_ptr()
+                    .cast::<f32>()
+                    .add(info.lattice as usize)
+            };
             self.eval(
-                &eval,
                 program,
-                (code, *len, *root),
+                code,
                 &origins_buffer,
-                lattice_sizes,
+                sizes,
                 *cell,
-                lattice_total,
+                count,
                 None,
-                lattice.device_ptr(),
+                out.cast(),
             )?;
-            let mut lattice_ptr = lattice.device_ptr();
-            let mut volumes = origins.len() as i32;
-            let [mut a, mut b, mut c] = sizes.map(|s| s as i32);
-            let [mut cx, mut cy, mut cz] = *cell;
-            let [mut ix, mut iy, mut iz] = *inverse;
-            // SAFETY: inside `interp`, which holds a block volume per slot.
-            let mut out =
-                unsafe { interp.device_ptr().cast::<f32>().add(index * total) }.cast::<c_void>();
-            let mut args: [*mut c_void; 12] = [
-                (&raw mut lattice_ptr).cast(),
-                (&raw mut volumes).cast(),
-                (&raw mut a).cast(),
-                (&raw mut b).cast(),
-                (&raw mut c).cast(),
-                (&raw mut cx).cast(),
-                (&raw mut cy).cast(),
-                (&raw mut cz).cast(),
-                (&raw mut ix).cast(),
-                (&raw mut iy).cast(),
-                (&raw mut iz).cast(),
-                (&raw mut out).cast(),
-            ];
-            let threads = sx * sz * cells_y * origins.len();
-            // SAFETY: the arguments match density_interpolate's parameters and
-            // every buffer outlives the launch, which waits for the kernel.
-            unsafe { interpolate.launch(threads, BLOCK, &mut args)? };
         }
         let out = self.hip.alloc(4 * total)?;
-        let (code, len, root) = &program.main;
+        profile.lattices += lap();
         self.eval(
-            &eval,
             program,
-            (code, *len, *root),
+            &program.main,
             &origins_buffer,
             sizes,
             [1, 1, 1],
             total,
-            Some(&interp),
+            Some((&slots, &lattice)),
             out.device_ptr(),
         )?;
-        let mut values = vec![0.0_f32; total];
-        out.read(&mut values)?;
+        profile.main += lap();
+        let mut host = self.host.lock().unwrap_or_else(|e| e.into_inner());
+        if host.as_ref().is_none_or(|h| h.len() < 4 * total) {
+            *host = None;
+            *host = Some(self.hip.alloc_host(4 * total)?);
+        }
+        let host = host.as_mut().expect("allocated above");
+        out.read(host.f32s_mut(total))?;
+        profile.read += lap();
+        let values = host.f32s(total).to_vec();
+        profile.copy += lap();
         Ok(values)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn eval(
         &self,
-        function: &crate::hip::Function<'_>,
         program: &DeviceProgram,
-        (code, len, root): (&Buffer, i32, i32),
+        code: &DeviceCode,
         origins: &Buffer,
         sizes: [usize; 3],
         steps: [i32; 3],
         total: usize,
-        interp: Option<&Buffer>,
+        lattices: Option<(&Buffer, &Buffer)>,
         out: *mut c_void,
     ) -> Result<(), GpuError> {
-        let mut code_ptr = code.device_ptr();
-        let mut code_len = len;
+        let function = self.module.function(code.kernel)?;
+        let mut code_ptr = code.instrs.device_ptr();
+        let mut code_len = code.len;
         let mut positions = program.positions.device_ptr();
         let mut position_count = program.position_count;
         let mut data = program.data.device_ptr();
@@ -1027,10 +1114,13 @@ impl HipDensity {
         let [mut sx, mut sy, mut sz] = sizes.map(|s| s as i32);
         let [mut step_x, mut step_y, mut step_z] = steps;
         let mut total_arg = total as i64;
-        let mut interp_ptr = interp.map_or(std::ptr::null_mut(), Buffer::device_ptr);
-        let mut root_arg = root;
+        let (mut slots_ptr, mut lattice_ptr) = lattices.map_or(
+            (std::ptr::null_mut(), std::ptr::null_mut()),
+            |(slots, lattice)| (slots.device_ptr(), lattice.device_ptr()),
+        );
+        let mut root_arg = code.root;
         let mut out_ptr = out;
-        let mut args: [*mut c_void; 18] = [
+        let mut args: [*mut c_void; 19] = [
             (&raw mut code_ptr).cast(),
             (&raw mut code_len).cast(),
             (&raw mut positions).cast(),
@@ -1046,12 +1136,13 @@ impl HipDensity {
             (&raw mut step_y).cast(),
             (&raw mut step_z).cast(),
             (&raw mut total_arg).cast(),
-            (&raw mut interp_ptr).cast(),
+            (&raw mut slots_ptr).cast(),
+            (&raw mut lattice_ptr).cast(),
             (&raw mut root_arg).cast(),
             (&raw mut out_ptr).cast(),
         ];
         // SAFETY: the arguments match density_eval's parameters and every
         // buffer outlives the launch, which waits for the kernel.
-        unsafe { function.launch(total, BLOCK, &mut args) }
+        unsafe { function.launch(total, EVAL_BLOCK, &mut args) }
     }
 }
