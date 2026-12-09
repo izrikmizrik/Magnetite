@@ -264,7 +264,7 @@ impl Game<'_> {
                 }
                 self.cmds.pregen = None;
                 if let Some(gpu) = self.end.locator().and_then(|t| t.gpu_density().cloned()) {
-                    gpu.report();
+                    gpu.report(true);
                 }
             }
             self.pregen_report(owner, message);

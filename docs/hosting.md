@@ -478,6 +478,17 @@ players and addresses with Pardon. The World page sets the time, the weather and
 every change made through the panel or the API, who made it and how it went. When a newer release is out it says
 so, with an Update button that runs `horizon-server update` (section 5), and shows how it went.
 
+**Settings** shows `server.toml` as a form, the experiments (`[gpu]`, `parallel_tick`, `dab`) apart; `[engine]`,
+`[panel]`, `[api]` and `[discord]` are shown but changed only in the file on the server. **Load** has the tick time
+(95th percentile) over 10 minutes, an hour or a day, the seconds whose ticks passed 50 ms, CPU, memory, each
+world's chunks and entities, and the GPU's share of the chunks when `[gpu]` is on. **Files** lists the server
+folder and edits its settings and text files (`toml`, `json`, `properties`, `yml`, `txt`, `mcfunction`...): a
+save checks the file first (`server.toml` as the server reads it, JSON and TOML for syntax), refuses a file that
+changed on disk since it was opened, and keeps the old text (the last 10 versions, under History). Scripts,
+programs, worlds and jars can be downloaded, not edited, and `.horizon/` (the API's token) is never shown.
+
+The launcher's Servers page shows the same load in a few lines and switches the experiments in `server.toml`.
+
 ```sh
 horizon-server panel
 ```
@@ -843,16 +854,32 @@ leaving its school, a parrot imitating, a brain's durations) come from a random 
 on different threads do not wait for each other. The odds are vanilla's; the values are not the ones the level's
 random would have given ([mob-islands.md](mob-islands.md#every-turn-draws-its-own-random)).
 
-### Terrain on the GPU: `HORIZON_GPU` (experiment)
+### Terrain on the GPU: `[gpu]` (experiment)
 
-Off by default. `HORIZON_GPU=1` in the server's environment computes the terrain density and the aquifer (where
-water and lava go underground) of the chunks `/pregen` reaches next on an AMD GPU through HIP; the CPU fills those
-chunks from the answers and does everything else (surface, caves, structures, features, light). The world is the
-same block for block. It needs AMD's HIP runtime (`amdhip64`, part of the AMD driver on Windows or ROCm on Linux);
-without it, or with no GPU, the server says so in its log and generates on the CPU as usual. It saves about 15 % of
-the CPU time a chunk takes during `/pregen` (Ryzen 7 5700 and RX 7600:
-[benchmarks/2026-12-09-cpu-gpu-baseline](../benchmarks/2026-12-09-cpu-gpu-baseline/README.md)); chunks the
-players load while playing are not computed ahead yet.
+Off by default. Add the section to `server.toml`:
+
+```toml
+[gpu]
+enabled = true   # false (the default): every chunk is generated on the CPU, as before
+ram_mb = 0       # the RAM the GPU's answers computed ahead may take; 0 (the default): 5 % of the server's memory
+lead_seconds = 0 # how far ahead of a moving player, 1 to 60; 0 (the default): 10 s. Less: less RAM, fewer chunks caught
+```
+
+With it on, an AMD GPU (through HIP) computes the terrain density and the aquifer (where water and lava go
+underground) of the chunks the players are about to reach, and of the chunks `/pregen` reaches next; the CPU fills
+those chunks from the answers and does everything else (surface, caves, structures, features, light). The world is
+the same block for block. In play the server guesses where each player goes from its last second of movement (a cone
+ahead, wider after a turn, longer the faster it moves) and asks only for the chunks past those it is loading; a wrong
+guess costs the GPU's time, never the CPU's. The tick never waits for the GPU.
+
+`ram_mb = 0` takes 5 % of the memory the server may use: the container's limit where it runs in one, else the
+machine's, between 128 MB and 2 GB (800 MB on a 16 GB machine); the log says what it chose. It needs AMD's HIP
+runtime (`amdhip64`, part of the AMD driver on Windows or ROCm on Linux); without it, or with no GPU, the server
+says so in its log and generates on the CPU as usual. The settings apply at the next start and are the same
+switches as the environment variables `HORIZON_GPU=1`, `HORIZON_GPU_RAM_MB` and `HORIZON_GPU_LEAD_SECONDS`.
+
+Measured on a Ryzen 7 5700 with an RX 7600 ([benchmarks/2026-12-09-cpu-gpu-baseline](../benchmarks/2026-12-09-cpu-gpu-baseline/README.md)):
+`/pregen` takes about 15 % less CPU time a chunk, and 20 players flying over new land about 10 % less CPU.
 
 ### Mob AI far from players: `[entities] dab`
 

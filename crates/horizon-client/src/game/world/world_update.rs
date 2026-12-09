@@ -196,6 +196,7 @@ impl Game<'_> {
             );
         }
         horizon_client::spans::time("tick_pregen", || self.tick_pregen());
+        horizon_client::spans::time("observe_for_gpu", || self.observe_for_gpu());
         // A headless game has nothing to draw sections with: like a server's, they aren't
         // meshed while it has no renderer.
         if self.options.headless {
