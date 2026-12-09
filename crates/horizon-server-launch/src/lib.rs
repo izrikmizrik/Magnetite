@@ -2,6 +2,7 @@
 //! Shared by the supervisor and launcher without starting either or loading supervisor services.
 
 pub mod config;
+pub mod files;
 mod install;
 pub mod prune;
 

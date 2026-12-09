@@ -2959,6 +2959,7 @@ dependencies = [
  "horizon-platform",
  "horizon-server-files",
  "serde",
+ "serde_json",
  "toml",
  "toml_edit",
  "windows-sys 0.61.2",
