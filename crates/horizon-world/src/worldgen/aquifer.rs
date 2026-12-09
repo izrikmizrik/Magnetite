@@ -7,7 +7,7 @@ pub use config::{AquiferConfig, AquiferField, AquiferSamplers};
 pub use noise_based::{
     AquiferBlockStates, AquiferError, NoiseBasedAquifer, RegistryAquiferBlockStates,
 };
-pub use surfaces::SurfaceCache;
+pub use surfaces::{AquiferSurfaces, SurfaceCache};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FluidStatus {
@@ -52,6 +52,32 @@ impl GlobalFluidPicker {
             disabled: false,
         }
     }
+}
+impl GlobalFluidPicker {
+    /// Sea level, default fluid, lava, air, and whether it is disabled.
+    pub const fn parts(&self) -> (i32, BlockStateId, BlockStateId, BlockStateId, bool) {
+        (
+            self.sea_level,
+            self.default_fluid,
+            self.lava,
+            self.air,
+            self.disabled,
+        )
+    }
+}
+/// What a GPU needs to repeat a world's noise aquifer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AquiferGpuParams {
+    /// The aquifer's Xoroshiro positional random (`fromHashOf("minecraft:aquifer").forkPositional()`).
+    pub random: (u64, u64),
+    pub sea_level: i32,
+    pub default_fluid: BlockStateId,
+    pub lava: BlockStateId,
+    pub air: BlockStateId,
+    pub disabled: bool,
+    /// Whether each of `default_fluid`, `lava` and `air` is air, water, lava (the
+    /// aquifer's block classification; those are the only states it hands out).
+    pub classes: [[bool; 3]; 3],
 }
 impl FluidPicker for GlobalFluidPicker {
     fn compute(&self, position: [i32; 3]) -> FluidStatus {

@@ -998,6 +998,40 @@ impl HipDensity {
         sizes: [usize; 3],
         profile: &mut DensityProfile,
     ) -> Result<Vec<f32>, GpuError> {
+        let total = sizes.iter().product::<usize>() * origins.len();
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+        let out = self.volumes_on_device(program, origins, sizes, profile)?;
+        let mut clock = std::time::Instant::now();
+        let mut lap = || {
+            let now = std::time::Instant::now();
+            let elapsed = now - clock;
+            clock = now;
+            elapsed
+        };
+        let mut host = self.host.lock().unwrap_or_else(|e| e.into_inner());
+        if host.as_ref().is_none_or(|h| h.len() < 4 * total) {
+            *host = None;
+            *host = Some(self.hip.alloc_host(4 * total)?);
+        }
+        let host = host.as_mut().expect("allocated above");
+        out.read(host.f32s_mut(total))?;
+        profile.read += lap();
+        let values = host.f32s(total).to_vec();
+        profile.copy += lap();
+        Ok(values)
+    }
+
+    /// [`Self::sample_volumes`] left in device memory, for a next kernel; the
+    /// volumes must be whole cells (see [`DensityProgram::accepts`]).
+    pub(crate) fn volumes_on_device(
+        &self,
+        program: &DeviceProgram,
+        origins: &[[i32; 3]],
+        sizes: [usize; 3],
+        profile: &mut DensityProfile,
+    ) -> Result<Buffer, GpuError> {
         let mut clock = std::time::Instant::now();
         let mut lap = || {
             let now = std::time::Instant::now();
@@ -1014,13 +1048,9 @@ impl HipDensity {
             )));
         }
         let [sx, sy, sz] = sizes;
-        let per_volume = sx * sy * sz;
-        let total = per_volume * origins.len();
-        if total == 0 {
-            return Ok(Vec::new());
-        }
+        let total = sx * sy * sz * origins.len();
         let flat: Vec<i32> = origins.iter().flatten().copied().collect();
-        let origins_buffer = self.hip.upload(&flat)?;
+        let origins_buffer = self.hip.upload(&padded(&flat))?;
         // Each lattice stream over its cell lattice, the lattices side by side.
         let mut infos = Vec::with_capacity(program.slots.len());
         let mut lattice_len = 0_usize;
@@ -1077,17 +1107,37 @@ impl HipDensity {
             out.device_ptr(),
         )?;
         profile.main += lap();
-        let mut host = self.host.lock().unwrap_or_else(|e| e.into_inner());
-        if host.as_ref().is_none_or(|h| h.len() < 4 * total) {
-            *host = None;
-            *host = Some(self.hip.alloc_host(4 * total)?);
+        Ok(out)
+    }
+
+    /// A program without interpolated samplers at `count` points (x, y, z
+    /// triples in `points`, in device memory), one value each, left in device
+    /// memory. The values are the CPU's `sample_volume` of one point.
+    pub(crate) fn points_on_device(
+        &self,
+        program: &DeviceProgram,
+        points: &Buffer,
+        count: usize,
+    ) -> Result<Buffer, GpuError> {
+        if !program.slots.is_empty() {
+            return Err(GpuError::new(
+                "a program with interpolated samplers at points",
+            ));
         }
-        let host = host.as_mut().expect("allocated above");
-        out.read(host.f32s_mut(total))?;
-        profile.read += lap();
-        let values = host.f32s(total).to_vec();
-        profile.copy += lap();
-        Ok(values)
+        let out = self.hip.alloc(4 * count.max(1))?;
+        if count > 0 {
+            self.eval(
+                program,
+                &program.main,
+                points,
+                [1, 1, 1],
+                [1, 1, 1],
+                count,
+                None,
+                out.device_ptr(),
+            )?;
+        }
+        Ok(out)
     }
 
     #[allow(clippy::too_many_arguments)]

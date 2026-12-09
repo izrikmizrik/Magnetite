@@ -48,7 +48,12 @@ struct Api {
         *mut *mut c_void,
     ) -> Status,
     device_synchronize: unsafe extern "C" fn() -> Status,
+    set_device_flags: unsafe extern "C" fn(c_uint) -> Status,
 }
+
+/// `hipDeviceScheduleBlockingSync`: a thread waiting for the device sleeps
+/// instead of spinning, leaving its core to the game.
+const SCHEDULE_BLOCKING_SYNC: c_uint = 0x4;
 
 /// One AMD GPU through HIP.
 pub struct Hip {
@@ -99,6 +104,7 @@ impl Hip {
                 mem_get_info: load!("hipMemGetInfo"),
                 module_launch_kernel: load!("hipModuleLaunchKernel"),
                 device_synchronize: load!("hipDeviceSynchronize"),
+                set_device_flags: load!("hipSetDeviceFlags"),
             }
         };
         let mut hip = Self {
@@ -115,6 +121,9 @@ impl Hip {
             if count < 1 {
                 return Err(GpuError::new("HIP sees no device"));
             }
+            // Before the device's context starts; a failure (one already started
+            // in this process) leaves the default, which only costs CPU time.
+            let _ = (hip.api.set_device_flags)(SCHEDULE_BLOCKING_SYNC);
             let mut name = [0 as c_char; 256];
             hip.check(
                 (hip.api.device_get_name)(name.as_mut_ptr(), name.len() as c_int, hip.device),
@@ -326,6 +335,10 @@ impl Buffer {
         self.len == 0
     }
     /// The device address, for a kernel argument.
+    /// A pointer to the device pointer, as a kernel's argument array takes it.
+    pub fn arg(&self) -> *mut c_void {
+        (&raw const self.raw).cast_mut().cast()
+    }
     pub fn device_ptr(&self) -> *mut c_void {
         self.raw
     }

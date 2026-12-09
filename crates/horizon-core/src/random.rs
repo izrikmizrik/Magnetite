@@ -83,6 +83,11 @@ pub trait RandomSource: Sized {
     fn fork(&mut self) -> Self
     where
         Self: Sized;
+    /// The two state words of a Xoroshiro128++ source, for code that repeats
+    /// it elsewhere (a GPU); `None` for other sources.
+    fn xoroshiro_state(&self) -> Option<(u64, u64)> {
+        None
+    }
 
     fn consume_count(&mut self, count: i32) {
         for _ in 0..count {
@@ -302,6 +307,9 @@ impl XoroshiroRandom {
 
 impl RandomSource for XoroshiroRandom {
     type Positional = XoroshiroPositionalRandom;
+    fn xoroshiro_state(&self) -> Option<(u64, u64)> {
+        Some(self.state_words())
+    }
     fn fork_positional(&mut self) -> Self::Positional {
         let lo = self.next_long() as u64;
         let hi = self.next_long() as u64;

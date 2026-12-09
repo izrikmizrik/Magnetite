@@ -124,6 +124,23 @@ def region_hashes(directory):
     return out
 
 
+def cpu_seconds(pid):
+    """CPU seconds the process and its children have used so far, or None without psutil."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        process = psutil.Process(pid)
+        total = 0.0
+        for p in [process, *process.children(recursive=True)]:
+            times = p.cpu_times()
+            total += times.user + times.system
+        return total
+    except psutil.Error:
+        return None
+
+
 def run_once(args, index, out):
     directory = out / f'pregen-{index}'
     shutil.rmtree(directory, ignore_errors=True)
@@ -143,11 +160,17 @@ def run_once(args, index, out):
     try:
         server.wait_for(sb.DONE, 600)
         mark = server.count()
+        cpu_before = cpu_seconds(server.process.pid)
         started = time.time()
         server.console(f'pregen start {args.radius} square 0 0')
         wait_after(server, mark, args.timeout)
         seconds = time.time() - started
+        cpu_after = cpu_seconds(server.process.pid)
         result.update({'seconds': round(seconds, 2), 'chunks_per_second': round(side * side / seconds, 1)})
+        # The CPU time the server spent on the pregeneration (all threads): what a GPU takes off it.
+        if cpu_before is not None and cpu_after is not None:
+            cpu = cpu_after - cpu_before
+            result.update({'cpu_seconds': round(cpu, 2), 'cpu_ms_per_chunk': round(cpu * 1000 / (side * side), 3)})
     except Exception as e:  # reported; the next run still goes
         result['error'] = str(e)
     finally:

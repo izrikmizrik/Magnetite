@@ -158,3 +158,33 @@ world. Same build, `--own-surfaces` turning it off (`raw/cg-shared-surfaces.log`
 
 About 0.12 ms of CPU a chunk less, the same blocks (`crates/horizon-world/tests/shared_surfaces.rs`: 100 chunks
 with and without sharing).
+
+## The aquifer on the GPU: CPU time a chunk
+
+`/pregen` of radius 1,024 (16,641 overworld chunks), seed 12345, same build, `tools/pregen_bench.py`, which now
+counts the server's CPU seconds (`cpu_ms_per_chunk`: every thread's time over the chunks). With `HORIZON_GPU=1`
+the GPU computes the terrain density and every block's aquifer answer, a byte each, for the rows the workers reach
+next (`raw/pregen-aquifer-*.json`):
+
+| | CPU ms a chunk | chunks/s | chunks taken from the GPU |
+|---|---:|---:|---:|
+| CPU, round 1 | 19.7 | 588 | |
+| GPU, round 1 | 17.4 | 667 | 10,238 of 15,790 |
+| CPU, round 2 | 19.6 | 604 | |
+| GPU, round 2 | 17.8 | 631 | 9,682 of 15,790 |
+
+About 2 ms (10 %) of CPU a chunk less. Getting there took three fixes, each measured the same way:
+
+- The GPU first got the band the workers were generating, which they had already started on: it ran all the time
+  and 0 chunks took its answers (20.1 and 20.7 ms a chunk, more than the CPU alone). It now gets the rows past the
+  workers' reach, about 1,024 chunks ahead, and drops a chunk the workers generated without it.
+- A thread waiting for the GPU spun on its core; HIP now blocks it (`hipDeviceScheduleBlockingSync`).
+- A batch of 256 chunks took 87 ms, 31 of them copying back the density and a 32-bit answer a block (8 bytes a
+  block). The fill needs only the density's sign, so each block's answer is one byte that carries it: the copy
+  takes 4.5 ms and the batch 57 ms (`crates/horizon-gpu/tests/aquifer_profile.rs`, run on demand). What is left:
+  the density 25 ms, the barrier noise 13, the surface levels the CPU gives 7.5, the cells 1.6, the blocks 5.
+
+A third of the chunks still miss the GPU (the workers outrun it at the start of each strip). The worlds: the
+region files differ in 3 of 36 between CPU and GPU and in 4 of 36 between the two CPU runs (ticks and palette
+order, as above); `crates/horizon-gpu/tests/hip_aquifer.rs` checks 105 chunks block for block, every answer
+against the CPU's and the fill from the signs alone.

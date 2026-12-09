@@ -5,15 +5,29 @@
 //! density itself. The values are the CPU's bit for bit (`horizon-gpu/tests/hip_fill.rs`), so a
 //! world generates the same chunks with it on or off.
 //!
+//! With the density the GPU computes the noise aquifer's answer for every block too
+//! (`horizon-gpu/tests/hip_aquifer.rs`), when the world's aquifer is one it repeats.
+//!
 //! Off by default: `HORIZON_GPU=1` turns it on. Without a HIP device, a kernel built for its
 //! architecture, or a density graph the compiler takes, it logs why and everything stays on
 //! the CPU. The program is uploaded once, when the level opens, and stays until it closes.
 use horizon_core::{noise::DensityVolume, position::ChunkPos};
 use horizon_gpu::{
+    aquifer::{AquiferParams, AquiferPrograms, DeviceAquifer, HipAquifer},
     density::{DensityProgram, DeviceProgram, HipDensity},
     hip::Hip,
 };
-use horizon_world::worldgen::generator::{OverworldGenerator, PrecomputedDensity};
+use horizon_world::worldgen::{
+    aquifer::AquiferSurfaces,
+    generator::{OverworldGenerator, PrecomputedDensity},
+    terrain::density_signs,
+};
+
+/// A batch's values: the density alone, or the aquifer's answers.
+enum Sampled {
+    Density(Vec<f32>),
+    Answers(Vec<u8>),
+}
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
@@ -25,7 +39,8 @@ use std::{
 /// Chunks a batch samples at most: the transfer back is ~0.07 ms a chunk whatever the size, the
 /// launches cost less per chunk the more there are.
 const BATCH: usize = 256;
-/// Chunks computed or queued at most: an overworld chunk's density is 384 KB.
+/// Chunks computed or queued at most: an overworld chunk's density is 384 KB, its aquifer
+/// answers as much again.
 const AHEAD: usize = 1024;
 
 /// Whether `HORIZON_GPU` asks for the GPU.
@@ -33,10 +48,17 @@ pub fn wanted() -> bool {
     std::env::var("HORIZON_GPU").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+/// A chunk's density, or its aquifer answers (which carry the density's sign) when the GPU
+/// computed those instead.
+enum Ready {
+    Density(Vec<f32>),
+    Answers(Vec<u8>),
+}
+
 #[derive(Default)]
 struct State {
     queue: VecDeque<ChunkPos>,
-    ready: HashMap<ChunkPos, Vec<f32>>,
+    ready: HashMap<ChunkPos, Ready>,
     /// Every chunk queued and not yet dropped behind the work: asked once.
     asked: HashSet<ChunkPos>,
     closed: bool,
@@ -50,6 +72,9 @@ pub struct GpuDensity {
     height: usize,
     taken: AtomicU64,
     missed: AtomicU64,
+    /// Batches run, and the time spent running them (nanoseconds).
+    batches: AtomicU64,
+    batch_nanos: AtomicU64,
 }
 
 impl GpuDensity {
@@ -72,6 +97,16 @@ impl GpuDensity {
             Ok(device) => device,
             Err(why) => return fail(why.to_string()),
         };
+        let aquifer = match aquifer(generator, &gpu) {
+            Ok(aquifer) => Some(aquifer),
+            Err(why) => {
+                log::info!("Horizon: the aquifer stays on the CPU: {why}");
+                None
+            }
+        };
+        // The levels' sampler and cache, not the generator, which holds this.
+        let aquifer = aquifer.zip(generator.aquifer_surfaces());
+        let with_aquifer = aquifer.is_some();
         let (min_y, height) = generator.noise_range();
         let this = Arc::new(Self {
             state: Mutex::new(State::default()),
@@ -80,17 +115,20 @@ impl GpuDensity {
             height: height as usize,
             taken: AtomicU64::new(0),
             missed: AtomicU64::new(0),
+            batches: AtomicU64::new(0),
+            batch_nanos: AtomicU64::new(0),
         });
         let worker = Arc::downgrade(&this);
         let spawned = std::thread::Builder::new()
             .name("gpu-density".into())
-            .spawn(move || run(&worker, &gpu, &device));
+            .spawn(move || run(&worker, &gpu, &device, aquifer.as_ref()));
         if let Err(why) = spawned {
             return fail(why.to_string());
         }
         generator.set_precomputed_density(this.clone());
         log::info!(
-            "Horizon: terrain density on the GPU ({} instructions, batches of {BATCH})",
+            "Horizon: terrain density{} on the GPU ({} instructions, batches of {BATCH})",
+            if with_aquifer { " and the aquifer" } else { "" },
             program.instruction_count()
         );
         Some(this)
@@ -120,6 +158,18 @@ impl GpuDensity {
         }
     }
 
+    /// Logs how much the GPU's terrain was used so far.
+    pub fn report(&self) {
+        let (taken, missed) = self.counts();
+        let batches = self.batches.load(Ordering::Relaxed);
+        if batches > 0 {
+            log::info!(
+                "Horizon: the GPU's terrain: {taken} chunks taken, {missed} generated without,                  {batches} batches, {:.1} ms each",
+                self.batch_nanos.load(Ordering::Relaxed) as f64 / batches as f64 / 1e6
+            );
+        }
+    }
+
     /// Chunks filled from the GPU's densities, and chunks of a plain volume that found none.
     pub fn counts(&self) -> (u64, u64) {
         (
@@ -131,6 +181,7 @@ impl GpuDensity {
 
 impl Drop for GpuDensity {
     fn drop(&mut self) {
+        self.report();
         self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
         self.wake.notify_all();
     }
@@ -138,28 +189,74 @@ impl Drop for GpuDensity {
 
 impl PrecomputedDensity for GpuDensity {
     fn take(&self, chunk: ChunkPos, volume: DensityVolume) -> Option<Vec<f32>> {
+        self.take_terrain(chunk, volume).map(|(density, _)| density)
+    }
+    fn take_terrain(
+        &self,
+        chunk: ChunkPos,
+        volume: DensityVolume,
+    ) -> Option<(Vec<f32>, Option<Vec<u8>>)> {
         if volume.minimum()[1] != self.min_y || volume.sizes()[1] != self.height {
             return None;
         }
-        let found = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .ready
-            .remove(&chunk);
+        let found = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let found = state.ready.remove(&chunk);
+            if found.is_none() && state.asked.remove(&chunk) {
+                // Generated without: the GPU needn't compute it any more.
+                state.queue.retain(|c| *c != chunk);
+            }
+            found
+        };
         let counter = if found.is_some() {
             &self.taken
         } else {
             &self.missed
         };
         counter.fetch_add(1, Ordering::Relaxed);
-        found
+        found.map(|ready| match ready {
+            Ready::Density(density) => (density, None),
+            Ready::Answers(answers) => (density_signs(&answers), Some(answers)),
+        })
     }
+}
+
+/// The aquifer's kernels and noises on the GPU, if it can repeat `generator`'s aquifer.
+fn aquifer(
+    generator: &OverworldGenerator,
+    gpu: &HipDensity,
+) -> Result<(HipAquifer, DeviceAquifer), String> {
+    let samplers = generator
+        .aquifer_samplers()
+        .ok_or("the world has no noise aquifer")?;
+    let p = generator
+        .aquifer_gpu_params()
+        .ok_or("its random source isn't Xoroshiro")?;
+    let programs = AquiferPrograms::compile(&samplers).map_err(|e| e.to_string())?;
+    let kernels = HipAquifer::new(gpu).map_err(|e| e.to_string())?;
+    let params = AquiferParams {
+        random: p.random,
+        sea_level: p.sea_level,
+        default_fluid: p.default_fluid.0,
+        lava: p.lava.0,
+        air: p.air.0,
+        disabled: p.disabled,
+        classes: p.classes,
+    };
+    let device = kernels
+        .upload(gpu, &programs, params)
+        .map_err(|e| e.to_string())?;
+    Ok((kernels, device))
 }
 
 /// The thread: a batch from the queue's front at a time, until the level closes. A failed
 /// batch stops it: the chunks it held are generated on the CPU.
-fn run(this: &std::sync::Weak<GpuDensity>, gpu: &HipDensity, device: &DeviceProgram) {
+fn run(
+    this: &std::sync::Weak<GpuDensity>,
+    gpu: &HipDensity,
+    device: &DeviceProgram,
+    aquifer: Option<&((HipAquifer, DeviceAquifer), AquiferSurfaces)>,
+) {
     loop {
         // The thread holds the densities only while it works on them: an idle wait lets go,
         // so the level closing drops them, and the program on the device with them.
@@ -185,19 +282,45 @@ fn run(this: &std::sync::Weak<GpuDensity>, gpu: &HipDensity, device: &DeviceProg
             .iter()
             .map(|c| [c.x.wrapping_shl(4), owner.min_y, c.z.wrapping_shl(4)])
             .collect();
-        let values = match gpu.sample_volumes(device, &origins, [16, owner.height, 16]) {
-            Ok(values) => values,
+        let started = std::time::Instant::now();
+        let sampled = match aquifer {
+            Some(((kernels, aquifer), surfaces)) => kernels
+                .sample(
+                    gpu,
+                    device,
+                    aquifer,
+                    &origins,
+                    owner.height,
+                    false,
+                    |columns| surfaces.levels(columns),
+                )
+                .map(|batch| Sampled::Answers(batch.answers)),
+            None => gpu
+                .sample_volumes(device, &origins, [16, owner.height, 16])
+                .map(Sampled::Density),
+        };
+        let sampled = match sampled {
+            Ok(sampled) => sampled,
             Err(why) => {
                 log::warn!("Horizon: terrain density on the GPU stopped: {why}");
                 return;
             }
         };
+        owner.batches.fetch_add(1, Ordering::Relaxed);
+        owner
+            .batch_nanos
+            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let per_chunk = 16 * owner.height * 16;
         let mut state = owner.state.lock().unwrap_or_else(|e| e.into_inner());
-        for (chunk, density) in batch.into_iter().zip(values.chunks_exact(per_chunk)) {
+        for (i, chunk) in batch.into_iter().enumerate() {
             // A chunk dropped behind the work while its batch ran isn't wanted any more.
             if state.asked.contains(&chunk) {
-                state.ready.insert(chunk, density.to_vec());
+                let part = i * per_chunk..(i + 1) * per_chunk;
+                let ready = match &sampled {
+                    Sampled::Density(density) => Ready::Density(density[part].to_vec()),
+                    Sampled::Answers(answers) => Ready::Answers(answers[part].to_vec()),
+                };
+                state.ready.insert(chunk, ready);
             }
         }
     }

@@ -315,6 +315,15 @@ per server start and sent as prepared frames. The first chunks around the spawn 
   files, through vanilla's `RegionFile` format (`horizon-world`).
 - The bench gets an autosave window so that the spike is measured, not guessed.
 
+### 5.6 Terrain on the GPU (experiment)
+
+- `HORIZON_GPU=1`: the GPU computes the terrain density and the aquifer of the chunks `/pregen` reaches next, a byte
+  a block; the workers fill them from it, the same blocks. Every GPU path has the CPU one beside it and a test
+  comparing them (`crates/horizon-gpu/tests`). The tick thread never calls the GPU or waits for it.
+- Measured: about 2 ms of CPU a chunk less (19.7 → 17.6), [benchmarks/2026-12-09-cpu-gpu-baseline](../benchmarks/2026-12-09-cpu-gpu-baseline/README.md).
+- Next: the surface rules (about 1.1 ms a chunk), the chunks players load in play, then edits for mods computed
+  off the tick ([server-content-delivery.md §8.3](design/server-content-delivery.md)).
+
 ## 6. Who can join
 
 `server.toml`:
