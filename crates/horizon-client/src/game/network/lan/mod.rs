@@ -2666,7 +2666,7 @@ impl Game<'_> {
     pub(super) fn tick_lan(&mut self, paused: bool) {
         // A frozen level does not reach tick_lan_packets through tick_world.
         // Apply its packets before taking the snapshot too.
-        self.tick_lan_packets();
+        horizon_client::spans::time("lan_packets_in", || self.tick_lan_packets());
         if self.lan.is_none() {
             if self.level_pass.running.is_none() {
                 self.level_pass.packets_drained = false;
@@ -2675,15 +2675,17 @@ impl Game<'_> {
         }
         // What the tick sends a guest goes to its connection at the end.
         let holding = lan::Holding::start();
-        self.register_native_commands();
-        // The host's own commands' (and command blocks') players moving
-        // to another level, and their broadcastToAdmins lines.
-        if !self.level_teleports.is_empty() {
-            self.run_level_teleports();
-        }
-        if !self.admin_feedback.is_empty() {
-            self.send_admin_feedback(None);
-        }
+        horizon_client::spans::time("lan_prelude", || {
+            self.register_native_commands();
+            // The host's own commands' (and command blocks') players moving
+            // to another level, and their broadcastToAdmins lines.
+            if !self.level_teleports.is_empty() {
+                self.run_level_teleports();
+            }
+            if !self.admin_feedback.is_empty() {
+                self.send_admin_feedback(None);
+            }
+        });
         // An animal whose rider left the game (or the level) stops taking
         // its input.
         let Some(host) = self.lan.as_ref() else {
@@ -2784,7 +2786,7 @@ impl Game<'_> {
             }
             // Persist is swapped per level, so parked dimensions retain their marks.
             self.spend_forced_meta();
-            self.lan_syncs_looked();
+            horizon_client::spans::time("lan_syncs_looked", || self.lan_syncs_looked());
 
             // The step command reaches clients before the events its tick
             // generated, as ServerTickRateManager.updateStepTicks does.
@@ -2805,7 +2807,9 @@ impl Game<'_> {
                 host.hub.block_event(&self.world, pos, b0, b1, state);
             }
             let entities = states.as_slice();
-            self.lan_prepare_captured_sounds(entities);
+            horizon_client::spans::time("lan_captured_sounds", || {
+                self.lan_prepare_captured_sounds(entities)
+            });
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
@@ -2819,7 +2823,7 @@ impl Game<'_> {
             for (id, event) in gone {
                 host.hub.entity_event(id, event);
             }
-            host.hub.far_level(&self.save);
+            horizon_client::spans::time("lan_far_level", || host.hub.far_level(&self.save));
             let spawn = self.world_spawn_position();
             let events = {
                 let clock_rate = self.network_clock_rate();
@@ -2902,6 +2906,26 @@ impl Game<'_> {
             };
             host.states = states;
         }
+        horizon_client::spans::time("lan_after_events", || self.lan_after_events());
+        horizon_client::spans::time("lan_flushes", || self.lan_flushes(paused));
+        horizon_client::spans::time("lan_send", || {
+            drop(holding);
+            self.flush_attachment_sync();
+            self.flush_far_terrain();
+            if let Some(host) = self.lan.as_ref() {
+                lan::flush_all(host.hub.guests.iter().map(|g| &g.sender));
+            }
+        });
+        self.flush_native_sounds();
+        // `tick_server` resets the pass after all dimensions; outside a pass
+        // the packet gate is per-tick.
+        if self.level_pass.running.is_none() {
+            self.level_pass.packets_drained = false;
+        }
+    }
+
+    /// `tick_lan`'s commands, grants, menus and tracking after the level's events.
+    fn lan_after_events(&mut self) {
         if self.lan.as_ref().is_some_and(|host| !host.quiet.is_empty()) {
             self.run_quiet_commands();
         }
@@ -2931,39 +2955,33 @@ impl Game<'_> {
         {
             self.run_native_tracking();
         }
+    }
+
+    /// `tick_lan`'s flushes of what guests' turns did, and the per-player syncs.
+    fn lan_flushes(&mut self, paused: bool) {
         // A blast from a guest's attack, and a mace's wind burst.
-        self.flush_lan_explosions();
-        let _ = self.flush_wind_bursts();
+        horizon_client::spans::time("lf_explosions", || self.flush_lan_explosions());
+        horizon_client::spans::time("lf_wind", || {
+            let _ = self.flush_wind_bursts();
+        });
         // A sweep attack's reach to the other players from a guest's attack.
-        self.flush_sweeps();
+        horizon_client::spans::time("lf_sweeps", || self.flush_sweeps());
         // A reeled-in hook pulling a player.
-        self.flush_hook_pulls();
+        horizon_client::spans::time("lf_hooks", || self.flush_hook_pulls());
         // Particles a guest's turn sent (sweep attack, damage indicator, a hook's splashes).
-        self.flush_lan_particles();
-        self.lan_flush_effects();
-        self.lan_living_flags();
-        self.lan_stuck(paused);
-        self.tick_server_travel();
-        self.lan_swings();
-        self.lan_update_streaming();
-        self.lan_guest_poses();
-        self.lan_update_waypoints();
-        self.lan_sync_scoreboard();
-        self.lan_sync_border();
+        horizon_client::spans::time("lf_particles", || self.flush_lan_particles());
+        horizon_client::spans::time("lf_effects", || self.lan_flush_effects());
+        horizon_client::spans::time("lf_living_flags", || self.lan_living_flags());
+        horizon_client::spans::time("lf_stuck", || self.lan_stuck(paused));
+        horizon_client::spans::time("lf_travel", || self.tick_server_travel());
+        horizon_client::spans::time("lf_swings", || self.lan_swings());
+        horizon_client::spans::time("lf_streaming", || self.lan_update_streaming());
+        horizon_client::spans::time("lf_poses", || self.lan_guest_poses());
+        horizon_client::spans::time("lf_waypoints", || self.lan_update_waypoints());
+        horizon_client::spans::time("lf_scoreboard", || self.lan_sync_scoreboard());
+        horizon_client::spans::time("lf_border", || self.lan_sync_border());
         if let Some(host) = self.lan.as_mut() {
             host.hub.anticheat_ping();
-        }
-        drop(holding);
-        self.flush_attachment_sync();
-        self.flush_far_terrain();
-        if let Some(host) = self.lan.as_ref() {
-            lan::flush_all(host.hub.guests.iter().map(|g| &g.sender));
-        }
-        self.flush_native_sounds();
-        // `tick_server` resets the pass after all dimensions; outside a pass
-        // the packet gate is per-tick.
-        if self.level_pass.running.is_none() {
-            self.level_pass.packets_drained = false;
         }
     }
 
