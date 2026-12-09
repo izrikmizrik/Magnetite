@@ -12,7 +12,7 @@ use super::{
     anchor::WorldGenerationContext,
     aquifer::{
         AquiferConfig, AquiferField, AquiferSamplers, DisabledAquifer, GlobalFluidPicker,
-        NoiseBasedAquifer, RegistryAquiferBlockStates,
+        NoiseBasedAquifer, RegistryAquiferBlockStates, SurfaceCache,
     },
     biome::BiomeId,
     biome_chunk::{BiomeChunk, BiomeRegion},
@@ -383,6 +383,10 @@ struct Pipeline<R: RandomSource> {
     old_world: std::sync::OnceLock<Arc<dyn super::blending::OldWorld>>,
     /// Terrain densities computed ahead of the fill (a GPU batch).
     precomputed: std::sync::OnceLock<Arc<dyn PrecomputedDensity>>,
+    /// The noise aquifer's surface levels, shared by plain chunks (made on first use).
+    surfaces: std::sync::OnceLock<Arc<SurfaceCache>>,
+    /// Whether plain chunks share surface levels (on unless a comparison turns it off).
+    share_surfaces: std::sync::atomic::AtomicBool,
     /// The noise settings' `debug_functions`: label and sampler.
     debug_density: Vec<(String, Arc<dyn DensitySampler>)>,
     spawn_position: std::sync::OnceLock<[i32; 2]>,
@@ -575,6 +579,8 @@ where
             spawn_target,
             old_world: std::sync::OnceLock::new(),
             precomputed: std::sync::OnceLock::new(),
+            surfaces: std::sync::OnceLock::new(),
+            share_surfaces: std::sync::atomic::AtomicBool::new(true),
             debug_density,
             spawn_position: std::sync::OnceLock::new(),
             flat: None,
@@ -1059,7 +1065,7 @@ where
         worker.timings.noise += lap(&mut clock);
         let mut aquifer: Box<dyn TerrainAquifer> = match &self.aquifer {
             Some(samplers) => Box::new(
-                NoiseBasedAquifer::new(
+                NoiseBasedAquifer::with_shared_surfaces(
                     AquiferSamplers::new(samplers.clone()),
                     self.picker,
                     self.root
@@ -1068,6 +1074,16 @@ where
                     RegistryAquiferBlockStates::new(data.registry).map_err(stage("aquifer"))?,
                     volume,
                     context,
+                    // 2^20 columns (8 MiB): the surroundings of 65,536 chunks.
+                    (plain
+                        && self
+                            .share_surfaces
+                            .load(std::sync::atomic::Ordering::Relaxed))
+                    .then(|| {
+                        self.surfaces
+                            .get_or_init(|| Arc::new(SurfaceCache::new(20)))
+                            .clone()
+                    }),
                 )
                 .map_err(stage("aquifer"))?,
             ),
@@ -1965,6 +1981,10 @@ trait SeededPipeline: Send + Sync {
     fn aquifer_samplers(&self) -> Option<[Arc<dyn DensitySampler>; 6]> {
         None
     }
+    /// Whether plain chunks' aquifers share surface levels (on by default).
+    fn set_shared_surfaces(&self, on: bool) {
+        let _ = on;
+    }
     fn find_closest_biome(
         &self,
         worker: &mut WorkerState,
@@ -2211,6 +2231,10 @@ where
     }
     fn aquifer_samplers(&self) -> Option<[Arc<dyn DensitySampler>; 6]> {
         self.aquifer.clone()
+    }
+    fn set_shared_surfaces(&self, on: bool) {
+        self.share_surfaces
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
     /// `NoiseBasedChunkGenerator.addDebugScreenInfo`: the labelled values of
     /// the settings' `debug_functions` at `feet`, three decimals each.
@@ -3020,6 +3044,11 @@ impl OverworldGenerator {
     /// The noise aquifer's six samplers (`AquiferField::ALL` order), for a GPU.
     pub fn aquifer_samplers(&self) -> Option<[Arc<dyn DensitySampler>; 6]> {
         self.pipeline.aquifer_samplers()
+    }
+    /// Whether plain chunks' aquifers share surface levels (on by default; the
+    /// same blocks either way, as tests/shared_surfaces.rs checks).
+    pub fn set_shared_surfaces(&self, on: bool) {
+        self.pipeline.set_shared_surfaces(on);
     }
     /// Create per-thread state. Workers are cheap; keep one per thread.
     pub fn worker(&self) -> GeneratorWorker {

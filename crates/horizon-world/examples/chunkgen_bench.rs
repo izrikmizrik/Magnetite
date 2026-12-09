@@ -4,6 +4,9 @@
 //!     [--center CX CZ] [--verify <material-stage parity dir>] [--no-decorate]
 //!     [--dimension overworld|the_nether|the_end]
 //!     [--warmup] [--json] [--no-map] [--snapshot PATH] [--datapack PATH]...
+//!     [--own-surfaces]
+//! --own-surfaces: each chunk's aquifer computes its own surface levels, as
+//!     before they were shared between chunks (a comparison).
 //! --datapack: a world data pack, a folder or a `.zip` with `pack.mcmeta`
 //!     (repeatable, lowest first), over the bundles as a world's packs are.
 //!     Every biome a pack gives is kept: the game leaves a pack's new biomes
@@ -288,6 +291,7 @@ fn main() -> Result<(), Error> {
     let mut parity = None;
     let mut snapshot_path = None;
     let mut decorate = true;
+    let mut own_surfaces = false;
     let mut datapacks = Vec::new();
     let (mut warmup, mut json, mut map) = (false, false, true);
     let mut dimension = String::from("minecraft:overworld");
@@ -303,6 +307,7 @@ fn main() -> Result<(), Error> {
             "--snapshot" => snapshot_path = Some(PathBuf::from(next())),
             "--datapack" => datapacks.push(PathBuf::from(next())),
             "--no-decorate" => decorate = false,
+            "--own-surfaces" => own_surfaces = true,
             "--warmup" => warmup = true,
             "--json" => json = true,
             "--no-map" => map = false,
@@ -373,6 +378,7 @@ fn main() -> Result<(), Error> {
     let start = Instant::now();
     let generator =
         OverworldGenerator::for_dimension(data.clone(), seed, "minecraft:normal", &dimension)?;
+    generator.set_shared_surfaces(!own_surfaces);
     if std::env::var_os("HORIZON_LIST_UNSUPPORTED").is_some() {
         for (feature, error) in generator.unsupported_features() {
             println!("unsupported {feature}: {error}");
