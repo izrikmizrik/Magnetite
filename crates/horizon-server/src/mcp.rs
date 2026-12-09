@@ -790,7 +790,7 @@ pub fn over_http(
     };
     let mut app = |method: &str, params: &Value| {
         handle_with(method, params, &mut |name, args| {
-            run_within(shared, name, args, "mcp")
+            run_within(shared, name, args, "mcp", request)
         })
     };
     match server().handle_line(line, &mut app) {
@@ -806,6 +806,7 @@ pub fn run_within(
     name: &str,
     args: &Value,
     actor: &str,
+    from: &crate::http::Request,
 ) -> (Value, bool) {
     let target = if name == "start" {
         Ok(("POST", "/api/v1/start".to_owned(), None))
@@ -821,7 +822,14 @@ pub fn run_within(
                     method: method.into(),
                     path: path.into(),
                     query: query.into(),
-                    headers: vec![("x-horizon-actor".into(), actor.into())],
+                    // The caller's role and token name go with each tool: the routes check them again.
+                    headers: std::iter::once(("x-horizon-actor".to_owned(), actor.to_owned()))
+                        .chain(
+                            [crate::api::ROLE, crate::api::TOKEN_NAME]
+                                .into_iter()
+                                .filter_map(|h| Some((h.to_owned(), from.header(h)?.to_owned()))),
+                        )
+                        .collect(),
                     body: body.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
                 },
             );

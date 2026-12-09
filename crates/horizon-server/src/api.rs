@@ -888,15 +888,37 @@ pub fn start(shared: Arc<Shared>) -> Result<Endpoint, String> {
             .to_string(),
     )
     .map_err(|e| format!("{}: {e}", path.display()))?;
+    let named = settings.tokens.clone();
     http::serve(listener, move |request| {
         // A page in a browser can't send the token, and a rebound DNS name can't pass as this address.
-        let authorised = request
+        let given = request
             .header("authorization")
             .and_then(|h| h.strip_prefix("Bearer "))
-            .is_some_and(|t| same_token(t.trim(), &token));
-        if !authorised {
+            .map(str::trim);
+        let who = given.and_then(|t| {
+            if same_token(t, &token) {
+                Some(("admin".to_owned(), None))
+            } else {
+                named
+                    .iter()
+                    .find(|n| same_token(t, n.token.trim()))
+                    .map(|n| (n.role.clone(), Some(n.name.trim().to_owned())))
+            }
+        });
+        let Some((role, name)) = who else {
             return Response::error(401, "missing or wrong token (see .horizon/api.json)");
+        };
+        // What a token may do travels with its request, past the MCP and the assistant to the routes
+        // their tools reach; a caller's own headers of these names don't count.
+        let mut request = request.clone();
+        request
+            .headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case(ROLE) && !k.eq_ignore_ascii_case(TOKEN_NAME));
+        request.headers.push((ROLE.into(), role));
+        if let Some(name) = name {
+            request.headers.push((TOKEN_NAME.into(), name));
         }
+        let request = &request;
         if !public
             && !request
                 .header("host")
@@ -919,17 +941,69 @@ pub fn start(shared: Arc<Shared>) -> Result<Endpoint, String> {
     Ok(Endpoint(path))
 }
 
+/// The header that carries a request's role (`[[api.tokens]]`), set by the listener alone.
+pub const ROLE: &str = "x-horizon-role";
+/// The header that names a `[[api.tokens]]` token, for the journal.
+pub const TOKEN_NAME: &str = "x-horizon-token-name";
+
+/// Whether `role` may call `method path`. `read` sees the server's state but no file, backup or
+/// console; `moderate` also acts on players, the lists, time and weather; `admin` does everything.
+pub fn allowed(role: &str, method: &str, path: &str) -> bool {
+    let read = method == "GET"
+        && !matches!(
+            path,
+            "/api/v1/files"
+                | "/api/v1/files/read"
+                | "/api/v1/files/download"
+                | "/api/v1/files/history"
+                | "/api/v1/backups/download"
+                | "/api/v1/config"
+                | "/api/v1/crash-reports/read"
+        );
+    // The MCP's own messages (initialize, the tool list) are reading; each tool it runs is checked again.
+    let wrapper = method == "POST" && path == "/api/v1/mcp";
+    let moderate = method == "POST"
+        && (path.starts_with("/api/v1/players/")
+            || path.starts_with("/api/v1/whitelist")
+            || matches!(
+                path,
+                "/api/v1/world/time" | "/api/v1/world/weather" | "/api/v1/ai/chat"
+            ));
+    match role {
+        "admin" => true,
+        "moderate" => read || wrapper || moderate,
+        "read" => read || wrapper,
+        _ => false,
+    }
+}
+
 /// The API's routes, for the CLI (with the token) and the panel (with a session). Changes to players, the
 /// lists and the world go to the journal (`audit`).
 pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
+    let role = request.header(ROLE).unwrap_or("admin");
+    if !allowed(role, &request.method, &request.path) {
+        return Response::error(
+            403,
+            &format!(
+                "this token's role ({role}) may not {} {}",
+                request.method, request.path
+            ),
+        );
+    }
     let response = answer(shared, request);
     if crate::audit::records(&request.method, &request.path) && response.status != 404 {
         // A tool the supervisor ran itself names who asked: "mcp" (MCP over HTTP) or "agent" (the assistant).
-        let actor = match request.header("x-horizon-actor") {
+        // A named token (`[[api.tokens]]`) adds its name: "api:bot", "mcp:bot".
+        let base = match request.header("x-horizon-actor") {
             Some("agent") => "agent",
             Some("mcp") => "mcp",
             _ if request.header("authorization").is_some() => "api",
+            _ if request.header(TOKEN_NAME).is_some() => "api",
             _ => "panel",
+        };
+        let actor = match request.header(TOKEN_NAME) {
+            Some(name) => format!("{base}:{name}"),
+            None => base.to_owned(),
         };
         let time_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -937,7 +1011,7 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
         crate::audit::record(
             &shared.dir,
             time_ms,
-            actor,
+            &actor,
             &request.path,
             &request.body,
             response.status,
@@ -1428,6 +1502,57 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_does_what_its_role_lets_it() {
+        assert!(allowed("read", "GET", "/api/v1/status"));
+        assert!(allowed("read", "POST", "/api/v1/mcp"));
+        assert!(!allowed("read", "GET", "/api/v1/files/read"));
+        assert!(!allowed("read", "GET", "/api/v1/backups/download"));
+        assert!(!allowed("read", "POST", "/api/v1/players/kick"));
+        assert!(allowed("moderate", "POST", "/api/v1/players/kick"));
+        assert!(allowed("moderate", "POST", "/api/v1/whitelist/add"));
+        assert!(!allowed("moderate", "POST", "/api/v1/command"));
+        assert!(!allowed("moderate", "POST", "/api/v1/files/write"));
+        assert!(!allowed("moderate", "POST", "/api/v1/stop"));
+        assert!(allowed("admin", "POST", "/api/v1/command"));
+        assert!(!allowed("owner", "GET", "/api/v1/status"));
+    }
+
+    /// A read token reaches no further through the MCP's tools than through the routes.
+    #[test]
+    fn the_mcp_keeps_the_callers_role() {
+        let dir = std::env::temp_dir().join(format!("horizon-roles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Shared::with_install(&dir, None);
+        let from = Request {
+            method: "POST".into(),
+            path: "/api/v1/mcp".into(),
+            query: String::new(),
+            headers: vec![
+                (ROLE.into(), "read".into()),
+                (TOKEN_NAME.into(), "bot".into()),
+            ],
+            body: Vec::new(),
+        };
+        let (reply, failed) = crate::mcp::run_within(
+            &shared,
+            "run_command",
+            &json!({ "command": "stop" }),
+            "mcp",
+            &from,
+        );
+        assert!(failed, "{reply}");
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("role (read)"),
+            "{reply}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tokens_compare_whole() {

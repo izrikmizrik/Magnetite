@@ -499,7 +499,24 @@ pub struct Api {
     pub bind: String,
     pub token: String,
     pub allow_public: bool,
+    /// `[[api.tokens]]`: more tokens, each with a name (the journal shows it) and a role: `read` (what the
+    /// status, players, logs and metrics routes show), `moderate` (that, and players, the lists, time and
+    /// weather) or `admin` (all, as `token`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<ApiToken>,
 }
+
+/// One of `[[api.tokens]]`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApiToken {
+    pub name: String,
+    pub token: String,
+    pub role: String,
+}
+
+/// The roles of `[[api.tokens]]`, least first.
+pub const API_ROLES: [&str; 3] = ["read", "moderate", "admin"];
 
 impl Api {
     /// Where the API listens: `bind`, or a free port on 127.0.0.1.
@@ -516,6 +533,27 @@ impl Api {
                 "api.token must be 16 characters or more, without spaces (or \"\": a random one)"
                     .into(),
             );
+        }
+        let mut names = std::collections::HashSet::new();
+        for t in &self.tokens {
+            let name = t.name.trim();
+            if name.is_empty() || !names.insert(name) {
+                return Err("every [[api.tokens]] has a name of its own".into());
+            }
+            let token = t.token.trim();
+            if token.len() < 16
+                || token.chars().any(|c| !c.is_ascii_graphic())
+                || token == self.token.trim()
+            {
+                return Err(format!(
+                    "api.tokens {name}: its token is 16 characters or more, without spaces, and not api.token"
+                ));
+            }
+            if !API_ROLES.contains(&t.role.as_str()) {
+                return Err(format!(
+                    "api.tokens {name}: role is read, moderate or admin"
+                ));
+            }
         }
         Ok(())
     }
@@ -1193,6 +1231,27 @@ pub fn loose_value(text: &str) -> toml::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_tokens_need_a_name_a_long_token_and_a_role() {
+        let token = |name: &str, token: &str, role: &str| ApiToken {
+            name: name.into(),
+            token: token.into(),
+            role: role.into(),
+        };
+        let mut api = Api::default();
+        api.tokens = vec![token("bot", "0123456789abcdef", "read")];
+        assert!(api.check().is_ok());
+        api.tokens.push(token("bot", "fedcba9876543210", "admin"));
+        assert!(api.check().is_err(), "a name twice");
+        api.tokens[1].name = "mod".into();
+        assert!(api.check().is_ok());
+        api.tokens[1].role = "owner".into();
+        assert!(api.check().is_err(), "an unknown role");
+        api.tokens[1].role = "moderate".into();
+        api.tokens[1].token = "short".into();
+        assert!(api.check().is_err(), "a short token");
+    }
 
     fn properties(pairs: &[(&str, &str)]) -> Properties {
         let mut p = Properties::default();

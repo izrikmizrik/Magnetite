@@ -525,6 +525,20 @@ The same rules as the panel's hold: a tailnet or loopback address, unless `allow
 all that guards the server, and it warns at every start). The API can't change `[engine]`, `[panel]`, `[api]` or
 `[discord]`, nor turn on RCON or another remote console.
 
+A bot or a helper that shouldn't hold the whole server gets a token of its own, with a role:
+
+```toml
+[[api.tokens]]
+name = "status-bot"           # the journal shows it: api:status-bot, mcp:status-bot
+token = "st4tus-2f9c41a7d8e35b60"
+role = "read"                 # read, moderate or admin
+```
+
+`read` sees the status, players, logs, metrics, events and the journal, but no file, backup, crash report or
+settings. `moderate` also kicks, bans, mutes, heals and teleports players, edits the whitelist and sets the time
+and weather. `admin` can do everything `token` can. Through MCP over HTTP a token keeps its role: its tools
+reach only the routes it may call, and so do the assistant's when it asks.
+
 ### Chat in a Discord channel
 
 `[discord]` posts the server's chat, joins, leaves and deaths to a Discord channel. In the channel's settings,
