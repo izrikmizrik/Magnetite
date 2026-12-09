@@ -80,6 +80,101 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> TerrainAquifer
     }
 }
 
+/// Checks every answer of a [`PrecomputedAquifer`] against its aquifer (tests only).
+pub static VERIFY_PRECOMPUTED_AQUIFER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The noise aquifer's answers computed ahead (on a GPU) for every block of a
+/// volume, a byte each, over the chunk's own aquifer, which keeps the rest: its
+/// skip height for the fill's runs of air. An answer's bits 0-1 are the state
+/// (0 none, the default block; 1 the default fluid; 2 lava; 3 air), bit 2 is
+/// set when the block schedules a fluid update, bits 3-4 are the density's
+/// sign (0 positive, 1 not, 2 NaN; [`density_signs`]).
+pub struct PrecomputedAquifer<'a> {
+    inner: &'a mut dyn TerrainAquifer,
+    volume: DensityVolume,
+    answers: Vec<u8>,
+    /// The default fluid, lava and air.
+    states: [BlockStateId; 3],
+    schedule: bool,
+    verify: bool,
+}
+
+/// A density with the signs of the answers' densities, as the fill reads it
+/// beside a [`PrecomputedAquifer`]: positive, not positive, NaN.
+pub fn density_signs(answers: &[u8]) -> Vec<f32> {
+    answers
+        .iter()
+        .map(|a| match (a >> 3) & 3 {
+            0 => 1.,
+            1 => -1.,
+            _ => f32::NAN,
+        })
+        .collect()
+}
+
+impl<'a> PrecomputedAquifer<'a> {
+    pub fn new(
+        inner: &'a mut dyn TerrainAquifer,
+        volume: DensityVolume,
+        answers: Vec<u8>,
+        states: [BlockStateId; 3],
+    ) -> Self {
+        Self {
+            inner,
+            volume,
+            answers,
+            states,
+            schedule: false,
+            verify: VERIFY_PRECOMPUTED_AQUIFER.load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+}
+impl TerrainAquifer for PrecomputedAquifer<'_> {
+    fn compute_substance(
+        &mut self,
+        context: &mut SamplerContext,
+        position: [i32; 3],
+        density: f64,
+    ) -> Result<Option<BlockStateId>, AquiferError> {
+        let Some(index) = self.volume.index_of_block(position) else {
+            self.schedule = false;
+            return self
+                .inner
+                .compute_substance(context, position, density)
+                .inspect(|_| {
+                    self.schedule = self.inner.should_schedule_fluid_update();
+                });
+        };
+        let answer = self.answers[index];
+        let state = match answer & 3 {
+            0 => None,
+            n => Some(self.states[n as usize - 1]),
+        };
+        self.schedule = answer & 4 != 0;
+        if self.verify {
+            let expected = self.inner.compute_substance(context, position, density)?;
+            let schedule = self.inner.should_schedule_fluid_update();
+            assert_eq!(
+                (state, self.schedule),
+                (expected, schedule),
+                "the precomputed aquifer at {position:?}, density {density}"
+            );
+        }
+        Ok(state)
+    }
+    fn should_schedule_fluid_update(&self) -> bool {
+        self.schedule
+    }
+    fn air_above_y(&self) -> Option<i32> {
+        self.inner.air_above_y()
+    }
+    fn note_skipped(&mut self) {
+        self.schedule = false;
+        self.inner.note_skipped();
+    }
+}
+
 #[derive(Debug)]
 pub enum TerrainError {
     Storage(io::Error),

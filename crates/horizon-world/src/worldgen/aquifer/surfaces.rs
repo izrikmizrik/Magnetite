@@ -7,7 +7,39 @@
 //! only means computing the level again. Only chunks whose density reads nothing
 //! but the seed (no blending, no beardifier) use it, so a level is the same
 //! whichever chunk computed it.
-use std::sync::atomic::{AtomicU64, Ordering};
+use horizon_core::density::{DensitySampler, SamplerContext};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+/// A world's aquifer surface levels for code outside its chunks (a GPU's):
+/// the `surface_level` sampler and the levels plain chunks share.
+#[derive(Clone, Debug)]
+pub struct AquiferSurfaces {
+    pub(crate) sampler: Arc<dyn DensitySampler>,
+    pub(crate) shared: Arc<SurfaceCache>,
+}
+
+impl AquiferSurfaces {
+    /// The level at each column (block coordinates on the quart lattice), as a
+    /// plain chunk's aquifer reads it; None if sampling fails.
+    pub fn levels(&self, columns: &[[i32; 2]]) -> Option<Vec<i32>> {
+        let mut context = SamplerContext::cached();
+        columns
+            .iter()
+            .map(|&[x, z]| {
+                if let Some(level) = self.shared.get(x, z) {
+                    return Some(level);
+                }
+                let level = (self.sampler.sample_value(&mut context, [x, 0, z]).ok()? as f64)
+                    .floor() as i32;
+                self.shared.put(x, z, level);
+                Some(level)
+            })
+            .collect()
+    }
+}
 
 /// Bits of a quart coordinate kept: ±8,388,608 quarts, beyond the world border.
 const COORDINATE_BITS: u32 = 24;

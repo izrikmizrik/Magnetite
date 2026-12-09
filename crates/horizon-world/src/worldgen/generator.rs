@@ -11,8 +11,9 @@ use super::{
     DecodeError,
     anchor::WorldGenerationContext,
     aquifer::{
-        AquiferConfig, AquiferField, AquiferSamplers, DisabledAquifer, GlobalFluidPicker,
-        NoiseBasedAquifer, RegistryAquiferBlockStates, SurfaceCache,
+        AquiferConfig, AquiferField, AquiferGpuParams, AquiferSamplers, AquiferSurfaces,
+        DisabledAquifer, GlobalFluidPicker, NoiseBasedAquifer, RegistryAquiferBlockStates,
+        SurfaceCache,
     },
     biome::BiomeId,
     biome_chunk::{BiomeChunk, BiomeRegion},
@@ -40,8 +41,8 @@ use super::{
     spawn_finder::{SpawnTargetPoint, find_spawn_position},
     tags::TagDefinitions,
     terrain::{
-        PreLightChunkStage, TerrainAquifer, TerrainBlockStates, TerrainChunk, fill_noise,
-        fill_noise_from,
+        PreLightChunkStage, PrecomputedAquifer, TerrainAquifer, TerrainBlockStates, TerrainChunk,
+        fill_noise, fill_noise_from,
     },
 };
 use crate::{
@@ -1110,10 +1111,29 @@ where
                 .precomputed
                 .get()
                 .filter(|_| plain)
-                .and_then(|source| source.take(pos, volume))
-                .filter(|density| density.len() == volume.size())
+                .and_then(|source| source.take_terrain(pos, volume))
+                .filter(|(density, _)| density.len() == volume.size())
             {
-                Some(density) => fill_noise_from(
+                // The aquifer's answers apply to the noise aquifer they were computed for.
+                Some((density, Some(answers)))
+                    if self.aquifer.is_some() && answers.len() == volume.size() =>
+                {
+                    let (_, default_fluid, lava, air, _) = self.picker.parts();
+                    fill_noise_from(
+                        &mut chunk,
+                        volume,
+                        &density,
+                        context,
+                        &mut PrecomputedAquifer::new(
+                            aquifer.as_mut(),
+                            volume,
+                            answers,
+                            [default_fluid, lava, air],
+                        ),
+                        self.settings.default_block,
+                    )
+                }
+                Some((density, _)) => fill_noise_from(
                     &mut chunk,
                     volume,
                     &density,
@@ -1985,6 +2005,15 @@ trait SeededPipeline: Send + Sync {
     fn set_shared_surfaces(&self, on: bool) {
         let _ = on;
     }
+    /// The noise aquifer's parameters for a GPU: none without a noise aquifer or
+    /// with a random source other than Xoroshiro.
+    fn aquifer_gpu_params(&self) -> Option<AquiferGpuParams> {
+        None
+    }
+    /// The noise aquifer's surface levels, shared with plain chunks.
+    fn aquifer_surfaces(&self) -> Option<AquiferSurfaces> {
+        None
+    }
     fn find_closest_biome(
         &self,
         worker: &mut WorkerState,
@@ -2235,6 +2264,44 @@ where
     fn set_shared_surfaces(&self, on: bool) {
         self.share_surfaces
             .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn aquifer_gpu_params(&self) -> Option<AquiferGpuParams> {
+        use super::aquifer::AquiferBlockStates;
+        use horizon_core::random::{RandomSource, XoroshiroRandom};
+        self.aquifer.as_ref()?;
+        let (lo, hi) = self
+            .root
+            .from_hash_of("minecraft:aquifer")
+            .xoroshiro_state()?;
+        // `fork_positional`: the next two longs.
+        let mut fork = XoroshiroRandom::from_state(lo, hi);
+        let random = (fork.next_long() as u64, fork.next_long() as u64);
+        let (sea_level, default_fluid, lava, air, disabled) = self.picker.parts();
+        let blocks = RegistryAquiferBlockStates::new(self.data.registry).ok()?;
+        let classes = [default_fluid, lava, air].map(|state| {
+            [
+                blocks.is_air(state),
+                blocks.is_water(state),
+                blocks.is_lava(state),
+            ]
+        });
+        Some(AquiferGpuParams {
+            random,
+            sea_level,
+            default_fluid,
+            lava,
+            air,
+            disabled,
+            classes,
+        })
+    }
+    fn aquifer_surfaces(&self) -> Option<AquiferSurfaces> {
+        let sampler = self.aquifer.as_ref()?[AquiferField::SurfaceLevel as usize].clone();
+        let shared = self
+            .surfaces
+            .get_or_init(|| Arc::new(SurfaceCache::new(20)))
+            .clone();
+        Some(AquiferSurfaces { sampler, shared })
     }
     /// `NoiseBasedChunkGenerator.addDebugScreenInfo`: the labelled values of
     /// the settings' `debug_functions` at `feet`, three decimals each.
@@ -2788,6 +2855,15 @@ pub trait PrecomputedDensity: Send + Sync {
     /// The chunk's `final_density` over `volume`, laid out as `sample_volume` writes it, if it
     /// was computed: taken, so each is used once. A wrong length is never asked for.
     fn take(&self, chunk: ChunkPos, volume: DensityVolume) -> Option<Vec<f32>>;
+    /// [`Self::take`], with the noise aquifer's answer for every block of `volume` if they
+    /// were computed too (see [`super::terrain::PrecomputedAquifer`]).
+    fn take_terrain(
+        &self,
+        chunk: ChunkPos,
+        volume: DensityVolume,
+    ) -> Option<(Vec<f32>, Option<Vec<u8>>)> {
+        self.take(chunk, volume).map(|density| (density, None))
+    }
 }
 
 /// A seed-bound generator for one dimension, shareable across worker threads.
@@ -3049,6 +3125,15 @@ impl OverworldGenerator {
     /// same blocks either way, as tests/shared_surfaces.rs checks).
     pub fn set_shared_surfaces(&self, on: bool) {
         self.pipeline.set_shared_surfaces(on);
+    }
+    /// The noise aquifer's parameters for a GPU (`None`: the GPU can't repeat it).
+    pub fn aquifer_gpu_params(&self) -> Option<AquiferGpuParams> {
+        self.pipeline.aquifer_gpu_params()
+    }
+    /// The noise aquifer's surface levels, for code outside the chunks; it
+    /// holds no generator, only the sampler and the shared levels.
+    pub fn aquifer_surfaces(&self) -> Option<AquiferSurfaces> {
+        self.pipeline.aquifer_surfaces()
     }
     /// Create per-thread state. Workers are cheap; keep one per thread.
     pub fn worker(&self) -> GeneratorWorker {

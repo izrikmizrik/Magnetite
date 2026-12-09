@@ -15,7 +15,7 @@ const HIP_ARCHES: &[&str] = &[
 ];
 
 /// The kernels, each built into `<name>.hipfb`.
-const KERNELS: &[&str] = &["noise", "density"];
+const KERNELS: &[&str] = &["noise", "density", "aquifer"];
 /// Headers the kernels include.
 const HEADERS: &[&str] = &["common.h"];
 

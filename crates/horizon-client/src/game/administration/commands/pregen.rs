@@ -196,19 +196,28 @@ impl Game<'_> {
         }
         let band = task.pregen.band();
         streaming.set_band(band);
-        // The GPU computes the terrain density of the band's chunks and the ring generation
-        // reaches past it, row by row, ahead of the workers.
+        // The GPU computes the terrain of the rows the generation reaches next, past those
+        // the workers have now (the band and the ring around it): a chunk the workers ask
+        // for before the GPU is done is generated on the CPU, so asking for those is waste.
         if let Some(band) = band
             && let Some(terrain) = self.end.locator()
-            && let Some(gpu) = terrain.gpu_density()
+            && let Some(gpu) = terrain.gpu_density().cloned()
         {
-            const REACH: i32 = 10;
-            let chunks = (band.z0 - REACH..=band.z1 + REACH).flat_map(|z| {
+            // How far past the band the workers generate.
+            const REACH: i32 = 8;
+            // Rows of lead: what the GPU computes ahead (horizon_client::gpu_density::AHEAD).
+            let width = band.x1 - band.x0 + 1 + 2 * REACH;
+            let lead = (1024 / width).max(1);
+            let ahead = horizon_client::streaming::Band {
+                z1: band.z1 + REACH + lead,
+                ..band
+            };
+            let chunks = (band.z1 + REACH + 1..=ahead.z1).flat_map(move |z| {
                 (band.x0 - REACH..=band.x1 + REACH)
-                    .filter(move |&x| band.within(x, z, REACH))
+                    .filter(move |&x| ahead.within(x, z, REACH))
                     .map(move |x| horizon_core::position::ChunkPos::new(x, z))
             });
-            gpu.ask(chunks, Some(band.z0 - 2 * REACH));
+            gpu.ask(chunks, Some(band.z0 - REACH));
         }
         if task.moved.elapsed() >= STALL {
             // Nothing advanced for a while: say what the first row waits
@@ -236,6 +245,9 @@ impl Game<'_> {
                     .append(message)
                     .with_color(text::GREEN);
                 self.cmds.pregen = None;
+                if let Some(gpu) = self.end.locator().and_then(|t| t.gpu_density().cloned()) {
+                    gpu.report();
+                }
             }
             self.pregen_report(owner, message);
         }
