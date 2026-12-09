@@ -1,0 +1,107 @@
+{
+  "kind": "horizon-server-benchmark",
+  "date": "2026-12-09T09:24:23+00:00",
+  "machine": {
+    "system": "Windows",
+    "machine": "AMD64",
+    "cpus": 16
+  },
+  "commit": "18d7126bca9ef1bc8b1fe8100ad8aa69fc71f77e",
+  "java": [
+    "openjdk 25.0.4.1 2026-08-18 LTS"
+  ],
+  "versions": {},
+  "settings": {
+    "servers": "horizon",
+    "bots": "200",
+    "behaviour": "mixed",
+    "join_every": 0.25,
+    "capture": null,
+    "warmup": 60,
+    "seconds": 120,
+    "seed": 12345,
+    "explore_speed": 0.8,
+    "gamerule": "",
+    "entities": "",
+    "heap": "4g",
+    "out": "C:\\Users\\IZRAFE~1\\AppData\\Local\\Temp\\bots200-parallel2.json",
+    "nice": 0,
+    "dab": false,
+    "farm": 0,
+    "anticheat": false,
+    "ground": false,
+    "bots_via": "",
+    "bots_bin": "",
+    "connect": "127.0.0.1",
+    "pumpkin": null,
+    "profile": "",
+    "repeat": 1,
+    "port": 57745,
+    "properties": {
+      "level-seed": "12345",
+      "view-distance": "10",
+      "simulation-distance": "10",
+      "online-mode": "false",
+      "white-list": "false",
+      "gamemode": "creative",
+      "force-gamemode": "true",
+      "spawn-protection": "0",
+      "max-players": "200",
+      "difficulty": "easy",
+      "sync-chunk-writes": "true"
+    }
+  },
+  "runs": [
+    {
+      "server": "horizon",
+      "bots": 200,
+      "behaviour": "mixed",
+      "start_seconds": 6.93,
+      "mspt": {
+        "average": 36.42,
+        "p50": 36.11,
+        "p95": 40.27,
+        "p99": 47.28
+      },
+      "mspt_worst_p99": 57.4,
+      "tps": 20.0,
+      "rss_mb": {
+        "mean": 966.75,
+        "max": 1009.4
+      },
+      "cpu_percent": 171.0,
+      "chunks_per_second": 1266.01,
+      "unique_per_second": 86.27,
+      "forgotten_per_second": 1266.59,
+      "waited_ticks_per_second": 0.0,
+      "chunks_total": 352649,
+      "chunks_per_bot": {
+        "walk": 2525.54,
+        "explore": 766.6,
+        "idle": 473.0
+      },
+      "unique_chunks_per_bot": {
+        "walk": 685.09,
+        "explore": 735.8,
+        "idle": 473.0
+      },
+      "resent": 0,
+      "pulled_back": 566,
+      "moved_too_quickly": 0,
+      "anticheat_flags": 0,
+      "moved_wrongly": 0,
+      "bots_joined": 200,
+      "join_ms": {
+        "count": 200,
+        "max_ms": 108,
+        "p50_ms": 74,
+        "p99_ms": 107
+      },
+      "bots_failed": [],
+      "tick_queries": 24,
+      "profile": "D:\\\u0417\u0430\u0432\u0430\u043d\u0442\u0430\u0436\u0435\u043d\u043d\u044f\\\u041d\u043e\u0432\u0430\u044f \u043f\u0430\u043f\u043a\u0430 (6)\\Magnetite-main\\.local\\server-bench\\horizon-mixed-200\\reports\\profile-20261209-092220Z.hzperf",
+      "round": 0
+    }
+  ],
+  "work": []
+}
