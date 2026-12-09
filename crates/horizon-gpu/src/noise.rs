@@ -114,5 +114,8 @@ impl HipNoise {
 /// The CPU reference: `NoiseStack::get3` at each point.
 pub fn get3_cpu(stack: &NoiseStack, points: &[[f64; 3]]) -> Vec<f32> {
     use horizon_core::noise::Noise;
-    points.iter().map(|&[x, y, z]| stack.get3(x, y, z)).collect()
+    points
+        .iter()
+        .map(|&[x, y, z]| stack.get3(x, y, z))
+        .collect()
 }

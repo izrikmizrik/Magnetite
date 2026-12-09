@@ -131,13 +131,19 @@ impl Hip {
         self.select()?;
         let (mut free, mut total) = (0, 0);
         // SAFETY: valid out pointers.
-        self.check(unsafe { (self.api.mem_get_info)(&mut free, &mut total) }, "hipMemGetInfo")?;
+        self.check(
+            unsafe { (self.api.mem_get_info)(&mut free, &mut total) },
+            "hipMemGetInfo",
+        )?;
         Ok((free, total))
     }
 
     fn select(&self) -> Result<(), GpuError> {
         // SAFETY: the device index was checked at open.
-        self.check(unsafe { (self.api.set_device)(self.device) }, "hipSetDevice")
+        self.check(
+            unsafe { (self.api.set_device)(self.device) },
+            "hipSetDevice",
+        )
     }
 
     fn check(&self, status: Status, call: &str) -> Result<(), GpuError> {
@@ -175,7 +181,10 @@ impl Hip {
         self.select()?;
         let mut raw = std::ptr::null_mut();
         // SAFETY: valid out pointer; a zero-size request still yields a freeable pointer.
-        self.check(unsafe { (self.api.malloc)(&mut raw, len.max(1)) }, "hipMalloc")?;
+        self.check(
+            unsafe { (self.api.malloc)(&mut raw, len.max(1)) },
+            "hipMalloc",
+        )?;
         Ok(Buffer {
             hip: self.clone(),
             raw,
@@ -194,7 +203,10 @@ impl Hip {
     pub fn synchronize(&self) -> Result<(), GpuError> {
         self.select()?;
         // SAFETY: no arguments.
-        self.check(unsafe { (self.api.device_synchronize)() }, "hipDeviceSynchronize")
+        self.check(
+            unsafe { (self.api.device_synchronize)() },
+            "hipDeviceSynchronize",
+        )
     }
 }
 

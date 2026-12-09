@@ -31,11 +31,8 @@ fn hip_or_skip() -> Option<HipNoise> {
 
 /// A vanilla-shaped normal noise: overworld `continentalness`'s octaves.
 fn stack(seed: i64) -> NoiseStack {
-    let noise = NormalNoise::create_parity(
-        -9,
-        &[1.0, 1.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0],
-    )
-    .unwrap();
+    let noise =
+        NormalNoise::create_parity(-9, &[1.0, 1.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
     noise.create(&mut XoroshiroRandom::new(seed)).unwrap()
 }
 
@@ -93,7 +90,11 @@ fn points(count: usize) -> Vec<[f64; 3]> {
                 random.range(400.0),
                 random.range(30_000_000.0) * 0.25,
             ],
-            4 | 5 => [random.range(5000.0), random.range(320.0), random.range(5000.0)],
+            4 | 5 => [
+                random.range(5000.0),
+                random.range(320.0),
+                random.range(5000.0),
+            ],
             6 => [
                 random.range(1.0e9),
                 random.range(1.0e9),
