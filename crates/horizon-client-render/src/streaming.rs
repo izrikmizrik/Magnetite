@@ -2939,6 +2939,9 @@ pub struct Band {
     pub z1: i32,
     pub circle: Option<((i32, i32), i32)>,
 }
+/// How far past a band its chunks are generated (the ring its decoration and light need).
+pub const BAND_REACH: i32 = 4;
+
 impl Band {
     /// Whether (x, z) lies within `margin` (Chebyshev) of one of the band's
     /// chunks: the square of side `2 * margin + 1` around it meets the
@@ -3203,7 +3206,7 @@ impl Ranges<'_> {
     fn priority(&self, x: i32, z: i32) -> i64 {
         let own = self.distance(x, z);
         match self.band {
-            Some(band) if band.within(x, z, 4) => own.min(band.priority(x, z)),
+            Some(band) if band.within(x, z, BAND_REACH) => own.min(band.priority(x, z)),
             _ => own,
         }
     }

@@ -113,7 +113,12 @@ impl Pregen {
     /// The first and last rows of the current strip that hold chunks of the
     /// area.
     fn rows(&self) -> Option<(i32, i32)> {
-        let &(x0, x1) = self.strips.get(self.strip)?;
+        self.rows_of(self.strip)
+    }
+
+    /// The first and last rows of strip `strip` that hold chunks of the area.
+    fn rows_of(&self, strip: usize) -> Option<(i32, i32)> {
+        let &(x0, x1) = self.strips.get(strip)?;
         let nearest = (x0 - self.center.0).max(self.center.0 - x1).max(0);
         let h = self.half_width(nearest)?;
         Some((self.center.1 - h, self.center.1 + h))
@@ -164,6 +169,62 @@ impl Pregen {
             .collect()
     }
 
+    /// Up to `count` chunks the generation reaches after the band's, in order: the
+    /// rows past `reach` beyond the band, then the next strips', each with the `reach`
+    /// it generates around it (east of it; the strip before is done).
+    pub fn ahead(&self, reach: i32, count: usize) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        let Some(band) = self.band() else {
+            return out;
+        };
+        let (mut strip, mut z) = (self.strip, band.z1 + reach + 1);
+        while out.len() < count {
+            let (Some(&(x0, x1)), Some((_, last))) = (self.strips.get(strip), self.rows_of(strip))
+            else {
+                break;
+            };
+            if z > last + reach {
+                strip += 1;
+                if let Some((first, _)) = self.rows_of(strip) {
+                    z = first - reach;
+                }
+                continue;
+            }
+            let west = if strip == self.strip { x0 - reach } else { x0 };
+            out.extend(
+                (west..=x1 + reach)
+                    .filter(|&x| self.near(x, z, reach))
+                    .map(|x| (x, z)),
+            );
+            z += 1;
+        }
+        out.truncate(count);
+        out
+    }
+
+    /// Whether the generation is done with (x, z): every strip within `reach` of it is
+    /// swept, or the current one is `reach` rows past it.
+    pub fn passed(&self, x: i32, z: i32, reach: i32) -> bool {
+        self.strips
+            .iter()
+            .enumerate()
+            .filter(|(_, (x0, x1))| x >= x0 - reach && x <= x1 + reach)
+            .all(|(i, _)| i < self.strip || (i == self.strip && z < self.row - reach))
+    }
+
+    /// Whether (x, z) lies within `margin` chunks of the area.
+    fn near(&self, x: i32, z: i32, margin: i32) -> bool {
+        let (dx, dz) = (
+            i64::from((x - self.center.0).abs()),
+            i64::from((z - self.center.1).abs()),
+        );
+        let (r, m) = (i64::from(self.radius), i64::from(margin));
+        match self.shape {
+            Shape::Square => dx <= r + m && dz <= r + m,
+            Shape::Circle => dx * dx + dz * dz <= (r + m) * (r + m),
+        }
+    }
+
     pub fn finished(&self) -> bool {
         self.strip >= self.strips.len()
     }
@@ -207,6 +268,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ahead_runs_past_the_band_and_into_the_next_strip() {
+        let mut p = Pregen::new((0, 0), 300, Shape::Square);
+        let mut crossed = false;
+        while !p.finished() {
+            let band = p.band().unwrap();
+            let ahead = p.ahead(8, 1024);
+            for &(x, z) in &ahead {
+                assert!(!p.passed(x, z, 8), "{x} {z} asked for but passed");
+                // Past the band's reach in its own strip, or in a later strip.
+                assert!(
+                    z > band.z1 + 8 || x > band.x1,
+                    "{x} {z} inside the band's reach"
+                );
+            }
+            crossed |= ahead.iter().any(|&(x, _)| x > band.x1 + 8);
+            let row = p.first_row();
+            p.advance(|x, z| z == band.z0 && row.contains(&(x, z)));
+        }
+        assert!(crossed, "never asked for the next strip");
     }
 
     #[test]

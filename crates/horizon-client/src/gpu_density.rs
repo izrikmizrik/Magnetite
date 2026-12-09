@@ -41,7 +41,7 @@ use std::{
 const BATCH: usize = 256;
 /// Chunks computed or queued at most: an overworld chunk's density is 384 KB, its aquifer
 /// answers as much again.
-const AHEAD: usize = 1024;
+pub const AHEAD: usize = 1024;
 
 /// Whether `HORIZON_GPU` asks for the GPU.
 pub fn wanted() -> bool {
@@ -59,6 +59,10 @@ enum Ready {
 struct State {
     queue: VecDeque<ChunkPos>,
     ready: HashMap<ChunkPos, Ready>,
+    /// The first row the last `ask` asked for (a measurement: where the misses lie).
+    asked_from: Option<i32>,
+    /// Misses never asked for, by their row less `asked_from`.
+    unasked_rows: std::collections::BTreeMap<i32, u64>,
     /// Every chunk queued and not yet dropped behind the work: asked once.
     asked: HashSet<ChunkPos>,
     closed: bool,
@@ -75,6 +79,10 @@ pub struct GpuDensity {
     /// Batches run, and the time spent running them (nanoseconds).
     batches: AtomicU64,
     batch_nanos: AtomicU64,
+    /// Misses never asked for, and asked for but not computed yet; computed chunks the
+    /// generation passed without taking.
+    unasked: AtomicU64,
+    unused: AtomicU64,
 }
 
 impl GpuDensity {
@@ -117,6 +125,8 @@ impl GpuDensity {
             missed: AtomicU64::new(0),
             batches: AtomicU64::new(0),
             batch_nanos: AtomicU64::new(0),
+            unasked: AtomicU64::new(0),
+            unused: AtomicU64::new(0),
         });
         let worker = Arc::downgrade(&this);
         let spawned = std::thread::Builder::new()
@@ -135,16 +145,28 @@ impl GpuDensity {
     }
 
     /// Queue `chunks` (in the order they will be generated) that aren't asked for yet, while
-    /// fewer than [`AHEAD`] wait; `behind` forgets the chunks north of it, done with.
-    pub fn ask(&self, chunks: impl IntoIterator<Item = ChunkPos>, behind: Option<i32>) {
+    /// fewer than [`AHEAD`] wait; forgets the chunks `passed` says the generation is done with.
+    pub fn ask(
+        &self,
+        chunks: impl IntoIterator<Item = ChunkPos>,
+        passed: impl Fn(ChunkPos) -> bool,
+    ) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(z) = behind {
-            state.asked.retain(|c| c.z >= z);
-            state.ready.retain(|c, _| c.z >= z);
-        }
+        state.asked.retain(|c| !passed(*c));
+        let before = state.ready.len();
+        state.ready.retain(|c, _| !passed(*c));
+        self.unused
+            .fetch_add((before - state.ready.len()) as u64, Ordering::Relaxed);
         let mut added = false;
+        let mut first = true;
         for chunk in chunks {
-            if state.queue.len() + state.ready.len() >= AHEAD {
+            if first {
+                state.asked_from = Some(chunk.z);
+                first = false;
+            }
+            // The queue alone: computed chunks are taken or passed, and counting them
+            // would leave the far end of the chunks asked for unasked.
+            if state.queue.len() >= AHEAD {
                 break;
             }
             if state.asked.insert(chunk) {
@@ -160,11 +182,24 @@ impl GpuDensity {
 
     /// Logs how much the GPU's terrain was used so far.
     pub fn report(&self) {
+        {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.unasked_rows.is_empty() {
+                log::info!(
+                    "Horizon: the GPU's misses never asked for, by row from the first asked: {:?};                      {} queued, {} ready",
+                    state.unasked_rows,
+                    state.queue.len(),
+                    state.ready.len()
+                );
+            }
+        }
         let (taken, missed) = self.counts();
         let batches = self.batches.load(Ordering::Relaxed);
         if batches > 0 {
             log::info!(
-                "Horizon: the GPU's terrain: {taken} chunks taken, {missed} generated without,                  {batches} batches, {:.1} ms each",
+                "Horizon: the GPU's terrain: {taken} chunks taken, {missed} generated without                  ({} never asked for), {} computed and not taken, {batches} batches, {:.1} ms each",
+                self.unasked.load(Ordering::Relaxed),
+                self.unused.load(Ordering::Relaxed),
                 self.batch_nanos.load(Ordering::Relaxed) as f64 / batches as f64 / 1e6
             );
         }
@@ -202,9 +237,16 @@ impl PrecomputedDensity for GpuDensity {
         let found = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let found = state.ready.remove(&chunk);
-            if found.is_none() && state.asked.remove(&chunk) {
-                // Generated without: the GPU needn't compute it any more.
-                state.queue.retain(|c| *c != chunk);
+            if found.is_none() {
+                if state.asked.remove(&chunk) {
+                    // Generated without: the GPU needn't compute it any more.
+                    state.queue.retain(|c| *c != chunk);
+                } else {
+                    self.unasked.fetch_add(1, Ordering::Relaxed);
+                    if let Some(from) = state.asked_from {
+                        *state.unasked_rows.entry(chunk.z - from).or_default() += 1;
+                    }
+                }
             }
             found
         };

@@ -7,6 +7,7 @@ use super::{CommandError, Context, Dim, Game, R};
 use horizon_client::{
     lan::data::component_nbt,
     pregen::{Pregen, Shape},
+    streaming::job_stats,
     text::{self, Text},
 };
 use horizon_protocol::packets::play::{self, Clientbound as C};
@@ -29,6 +30,9 @@ pub(in crate::game) struct PregenTask {
     moved: Instant,
     /// The player who started it, told the progress too (a guest's connection).
     owner: Option<u32>,
+    /// Whether the task turned on the chunk workers' job timing (no report was capturing),
+    /// to log it when it ends.
+    job_stats: bool,
 }
 
 impl PregenTask {
@@ -119,6 +123,11 @@ impl Game<'_> {
                     reported: now,
                     moved: now,
                     owner: self.lan_acting,
+                    job_stats: !job_stats::enabled() && {
+                        job_stats::enable(true);
+                        job_stats::take();
+                        true
+                    },
                 });
                 Ok(total as i32)
             }
@@ -196,28 +205,21 @@ impl Game<'_> {
         }
         let band = task.pregen.band();
         streaming.set_band(band);
-        // The GPU computes the terrain of the rows the generation reaches next, past those
+        // The GPU computes the terrain of the chunks the generation reaches next, past those
         // the workers have now (the band and the ring around it): a chunk the workers ask
         // for before the GPU is done is generated on the CPU, so asking for those is waste.
-        if let Some(band) = band
+        if band.is_some()
             && let Some(terrain) = self.end.locator()
             && let Some(gpu) = terrain.gpu_density().cloned()
         {
-            // How far past the band the workers generate.
-            const REACH: i32 = 8;
-            // Rows of lead: what the GPU computes ahead (horizon_client::gpu_density::AHEAD).
-            let width = band.x1 - band.x0 + 1 + 2 * REACH;
-            let lead = (1024 / width).max(1);
-            let ahead = horizon_client::streaming::Band {
-                z1: band.z1 + REACH + lead,
-                ..band
-            };
-            let chunks = (band.z1 + REACH + 1..=ahead.z1).flat_map(move |z| {
-                (band.x0 - REACH..=band.x1 + REACH)
-                    .filter(move |&x| ahead.within(x, z, REACH))
-                    .map(move |x| horizon_core::position::ChunkPos::new(x, z))
-            });
-            gpu.ask(chunks, Some(band.z0 - REACH));
+            // How far past the band the workers generate: the GPU's chunks start past it.
+            const REACH: i32 = horizon_client::streaming::BAND_REACH;
+            let pregen = &task.pregen;
+            let chunks = pregen
+                .ahead(REACH, horizon_client::gpu_density::AHEAD)
+                .into_iter()
+                .map(|(x, z)| horizon_core::position::ChunkPos::new(x, z));
+            gpu.ask(chunks, |c| pregen.passed(c.x, c.z, REACH));
         }
         if task.moved.elapsed() >= STALL {
             // Nothing advanced for a while: say what the first row waits
@@ -244,6 +246,22 @@ impl Game<'_> {
                 message = Text::literal("Done. ")
                     .append(message)
                     .with_color(text::GREEN);
+                if task.job_stats {
+                    job_stats::enable(false);
+                    let jobs = job_stats::take()
+                        .into_iter()
+                        .filter(|(_, _, count)| *count > 0)
+                        .map(|(kind, nanos, count)| {
+                            format!(
+                                "{kind} {:.0} s ({:.2} ms x {count})",
+                                nanos as f64 / 1e9,
+                                nanos as f64 / count as f64 / 1e6
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    log::info!("Horizon: the chunk workers' time: {jobs}");
+                }
                 self.cmds.pregen = None;
                 if let Some(gpu) = self.end.locator().and_then(|t| t.gpu_density().cloned()) {
                     gpu.report();
