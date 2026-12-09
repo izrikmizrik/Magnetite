@@ -39,7 +39,10 @@ use super::{
     settings::NoiseSettings,
     spawn_finder::{SpawnTargetPoint, find_spawn_position},
     tags::TagDefinitions,
-    terrain::{PreLightChunkStage, TerrainAquifer, TerrainBlockStates, TerrainChunk, fill_noise},
+    terrain::{
+        PreLightChunkStage, TerrainAquifer, TerrainBlockStates, TerrainChunk, fill_noise,
+        fill_noise_from,
+    },
 };
 use crate::{
     heightmap::{HeightmapState, HeightmapType},
@@ -378,6 +381,8 @@ struct Pipeline<R: RandomSource> {
     spawn_target: Vec<SpawnTargetPoint>,
     /// The chunks an older version generated, which new chunks blend with.
     old_world: std::sync::OnceLock<Arc<dyn super::blending::OldWorld>>,
+    /// Terrain densities computed ahead of the fill (a GPU batch).
+    precomputed: std::sync::OnceLock<Arc<dyn PrecomputedDensity>>,
     /// The noise settings' `debug_functions`: label and sampler.
     debug_density: Vec<(String, Arc<dyn DensitySampler>)>,
     spawn_position: std::sync::OnceLock<[i32; 2]>,
@@ -569,6 +574,7 @@ where
             manual_structures: std::sync::OnceLock::new(),
             spawn_target,
             old_world: std::sync::OnceLock::new(),
+            precomputed: std::sync::OnceLock::new(),
             debug_density,
             spawn_position: std::sync::OnceLock::new(),
             flat: None,
@@ -1020,7 +1026,10 @@ where
             .structures
             .as_ref()
             .and_then(|s| s.beardifier(&references, pos));
-        if beard.is_some() || !blender.is_empty() {
+        // `final_density` reads nothing but the seed and the position: a density computed ahead
+        // of the fill is the one it would sample.
+        let plain = beard.is_none() && blender.is_empty();
+        if !plain {
             let mut fields = horizon_core::density::WorldFields::default();
             if let Some(beard) = beard {
                 fields = fields.with_field(
@@ -1081,14 +1090,30 @@ where
         context.set_lattice(lattice);
         let filled = match &self.mod_terrain {
             Some(terrain) => terrain.fill(&mut chunk, data.registry, self.seed, [min, height]),
-            None => fill_noise(
-                &mut chunk,
-                volume,
-                self.router.get(RouterField::FinalDensity).as_ref(),
-                context,
-                aquifer.as_mut(),
-                self.settings.default_block,
-            ),
+            None => match self
+                .precomputed
+                .get()
+                .filter(|_| plain)
+                .and_then(|source| source.take(pos, volume))
+                .filter(|density| density.len() == volume.size())
+            {
+                Some(density) => fill_noise_from(
+                    &mut chunk,
+                    volume,
+                    &density,
+                    context,
+                    aquifer.as_mut(),
+                    self.settings.default_block,
+                ),
+                None => fill_noise(
+                    &mut chunk,
+                    volume,
+                    self.router.get(RouterField::FinalDensity).as_ref(),
+                    context,
+                    aquifer.as_mut(),
+                    self.settings.default_block,
+                ),
+            },
         };
         context.clear_lattice();
         filled.map_err(stage("noise"))?;
@@ -1858,6 +1883,10 @@ trait SeededPipeline: Send + Sync {
     fn disable_mob_generation(&self) -> bool;
     /// The level's build range (minimum Y, height).
     fn level(&self) -> (i32, i32);
+    /// The noise fill's range (minimum Y, height): the volume `final_density` is sampled over.
+    fn noise_range(&self) -> (i32, i32) {
+        self.level()
+    }
     fn surface_sample(
         &self,
         worker: &mut WorkerState,
@@ -1924,6 +1953,10 @@ trait SeededPipeline: Send + Sync {
     ) -> Option<(String, [i32; 3])>;
     /// The chunks an older version generated, for `Blender.of`.
     fn set_old_world(&self, world: Arc<dyn super::blending::OldWorld>);
+    /// Where the noise fill takes densities computed ahead of it.
+    fn set_precomputed_density(&self, source: Arc<dyn PrecomputedDensity>) {
+        let _ = source;
+    }
     /// `NoiseBasedChunkGenerator.addDebugScreenInfo`.
     fn debug_density_line(&self, feet: [i32; 3]) -> Option<String>;
     /// The compiled router's `final_density`.
@@ -2162,6 +2195,12 @@ where
     }
     fn set_old_world(&self, world: Arc<dyn super::blending::OldWorld>) {
         let _ = self.old_world.set(world);
+    }
+    fn set_precomputed_density(&self, source: Arc<dyn PrecomputedDensity>) {
+        let _ = self.precomputed.set(source);
+    }
+    fn noise_range(&self) -> (i32, i32) {
+        (self.settings.noise_min_y, self.settings.noise_height)
     }
     fn final_density(&self) -> Arc<dyn DensitySampler> {
         self.router.get(RouterField::FinalDensity).clone()
@@ -2713,6 +2752,13 @@ pub use queries::{
     BiomeSearch, DecorateStats, JigsawPieces, JigsawQuery, out_from_origin, spiral_around,
 };
 
+/// Terrain densities computed elsewhere (a GPU batch) ahead of a chunk's noise fill.
+pub trait PrecomputedDensity: Send + Sync {
+    /// The chunk's `final_density` over `volume`, laid out as `sample_volume` writes it, if it
+    /// was computed: taken, so each is used once. A wrong length is never asked for.
+    fn take(&self, chunk: ChunkPos, volume: DensityVolume) -> Option<Vec<f32>>;
+}
+
 /// A seed-bound generator for one dimension, shareable across worker threads.
 #[derive(Clone)]
 pub struct OverworldGenerator {
@@ -2749,6 +2795,11 @@ impl OverworldGenerator {
     /// (`Blender.of`); set once, before chunks are generated.
     pub fn set_old_world(&self, world: Arc<dyn super::blending::OldWorld>) {
         self.pipeline.set_old_world(world);
+    }
+    /// Densities computed ahead of the noise fill (a GPU batch); set once, before chunks are
+    /// generated. A chunk with a beardifier or a blender, or a mod's terrain, never asks.
+    pub fn set_precomputed_density(&self, source: Arc<dyn PrecomputedDensity>) {
+        self.pipeline.set_precomputed_density(source);
     }
     /// The `minecraft:overworld` dimension of the `minecraft:normal` world preset.
     pub fn new(data: Arc<GeneratorData>, seed: i64) -> Result<Self, GeneratorError> {
@@ -2919,6 +2970,11 @@ impl OverworldGenerator {
     /// The dimension's build range (minimum Y, height): what its chunks span.
     pub fn level(&self) -> (i32, i32) {
         self.pipeline.level()
+    }
+    /// The noise fill's range (minimum Y, height): each chunk's `final_density` is sampled over
+    /// its 16 x 16 columns in it, what a [`PrecomputedDensity`] gives.
+    pub fn noise_range(&self) -> (i32, i32) {
+        self.pipeline.noise_range()
     }
     /// Placed features of this dimension's biomes that decoration skips because
     /// their algorithm or bindings are not implemented, with the decode error.
