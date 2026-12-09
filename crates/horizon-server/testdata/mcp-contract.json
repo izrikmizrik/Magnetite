@@ -60,7 +60,7 @@
   },
   "tools_list": {
     "resultType": "complete",
-    "tool_count": 36,
+    "tool_count": 37,
     "tools": [
       {
         "annotations": {
@@ -429,7 +429,7 @@
           "destructiveHint": true,
           "readOnlyHint": false
         },
-        "description": "Build shapes in the overworld from a plan: the game MCP's builder (set, box, line, cylinder, sphere, cone, roof, arch, repeat), run as vanilla fill and setblock commands. Roads and terraforming need the game's own build (a player's world)",
+        "description": "Build in the overworld from a plan: the game MCP's builder (set, box, line, cylinder, sphere, cone, roof, arch, repeat, road, terraform), run by the game as an operator. Roads and terraforming follow the ground; build_undo takes a build back",
         "name": "build",
         "properties": {
           "plan": "object"
@@ -437,6 +437,18 @@
         "required": [
           "plan"
         ]
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "readOnlyHint": false
+        },
+        "description": "Put back what the last builds replaced (30 at most, until the server stops)",
+        "name": "build_undo",
+        "properties": {
+          "steps": "integer"
+        },
+        "required": []
       },
       {
         "annotations": {

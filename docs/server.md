@@ -802,12 +802,12 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   Since the panel's Files and Load pages it also has `list_files`, `read_file`, `write_file`, `file_history`,
   `load_history`, `journal`, `player_action` (heal, feed, kill, mute, gamemode, teleport, effect, tempban...) and
   `world` (time, weather, game rules).
-- **Building** (`POST /api/v1/world/build`, MCP `build`, `fill`, `setblock`). The game MCP's builder (the
-  `horizon-ctl build` JSON: set, box, line, cylinder, sphere, cone, roof, arch, repeat, palettes) on a dedicated
-  server: the game plans the shapes and runs them as vanilla `fill` and `setblock` from the console, in the
-  overworld, a box per command; `dry_run` counts them first. Roads and terraforming read the ground and stay the
-  game's own `build` (a player's world), as do undo and a rotated build of stairs or doors. Journaled as a world
-  change.
+- **Building** (`POST /api/v1/world/build`, `/api/v1/world/build/undo`, MCP `build`, `build_undo`, `fill`,
+  `setblock`). The game MCP's builder (the `horizon-ctl build` JSON: set, box, line, cylinder, sphere, cone, roof,
+  arch, repeat, road, terraform, palettes) on a dedicated server: the game's own build, run in the overworld as an
+  operator. Roads and terraforming read the ground, stairs and doors turn with a rotated build, a chunk that isn't
+  loaded is skipped and counted; `dry_run` counts the blocks first. The blocks a build replaced go on an undo stack
+  of 30 builds until the server stops. Journaled as a world change.
 - **Photos** (`POST /api/v1/world/photo`, MCP `photo`). A dedicated server draws nothing, so the supervisor
   takes the picture with a second game: it saves the world, copies the regions around the shot into
   `.horizon/camera/`, opens that copy `--offscreen` as single player and asks for the game MCP's `photo` (a
