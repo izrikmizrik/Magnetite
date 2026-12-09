@@ -33,6 +33,8 @@ const ENDPOINT: &str = ".horizon/api.json";
 const LOG_LINES: usize = 2000;
 /// The samples kept for the panel's graphs: 10 minutes, one a second.
 const METRICS: usize = 600;
+/// The minutes kept for the Load page's longer graphs: 24 hours.
+const MINUTES: usize = 1440;
 
 /// One endpoint of the control API: what the reference (docs/api/server-reference.md) says about it.
 #[cfg_attr(
@@ -50,7 +52,7 @@ pub struct Route {
 }
 
 /// Every endpoint `start` and [`route`] answer; a test checks the two agree.
-pub const ROUTES: [Route; 46] = [
+pub const ROUTES: [Route; 52] = [
     Route {
         method: "GET",
         path: "/api/v1/status",
@@ -373,7 +375,71 @@ pub const ROUTES: [Route; 46] = [
         answers: "`{\"actions\": [...]}`, newest first: `time` (ms), `actor` (`api` or `panel`), `action`, `body`, `status`",
         what: "The journal of changes to players, the lists and the world, and of console commands",
     },
+    Route {
+        method: "GET",
+        path: "/api/v1/metrics/history",
+        takes: "`?since=T` (seconds since 1970)",
+        answers: "`{\"minutes\": [...]}`: one a minute, the last 24 hours: `t`, `tps` and `mspt` (averages), `mspt_p95`, `mspt_p99`, `rss_bytes` and `players` (highest), `cpu_percent` (average), `slow_seconds` (seconds whose p95 passed 50 ms)",
+        what: "The minutes after T, for the 1-hour and 24-hour graphs",
+    },
+    Route {
+        method: "GET",
+        path: "/api/v1/files",
+        takes: "`?path=` a folder under the server folder, `/`-separated (empty: the folder itself)",
+        answers: "`{\"path\", \"entries\": [...]}`, folders first: `name`, `dir`, `bytes`, `modified` (ms), `editable`",
+        what: "List a folder of the server (never `.horizon/`)",
+    },
+    Route {
+        method: "GET",
+        path: "/api/v1/files/read",
+        takes: "`?path=` a file, `&version=` an old version from `files/history`",
+        answers: "`{\"path\", \"text\", \"bytes\", \"modified\", \"editable\", \"restart\"}`; 413 over 5 MB, 415 not text",
+        what: "Read a text file",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/files/write",
+        takes: "`{\"path\", \"text\", \"modified\"}`: `modified` as `files/read` gave it",
+        answers: "`{\"path\", \"modified\", \"check\", \"restart\"}`; 409 changed on disk since, 422 invalid, 403 not a settings or text file",
+        what: "Save a settings, data or text file; the old text is kept (`files/history`), server.toml keeps the guards of `PATCH /api/v1/config`",
+    },
+    Route {
+        method: "GET",
+        path: "/api/v1/files/history",
+        takes: "`?path=` a file",
+        answers: "`{\"path\", \"versions\": [...]}`, newest first: `version`, `time` (ms), `bytes`",
+        what: "The last 10 versions a write replaced",
+    },
+    Route {
+        method: "GET",
+        path: "/api/v1/files/download",
+        takes: "`?path=` a file",
+        answers: "the file's bytes",
+        what: "Download any file of the server (never `.horizon/`)",
+    },
 ];
+
+/// One minute's samples as one: averages for rates, the highest for peaks, and how many seconds were slow.
+fn summarise(t: u64, samples: &[&Value]) -> Value {
+    let values =
+        |key: &str| -> Vec<f64> { samples.iter().filter_map(|s| s[key].as_f64()).collect() };
+    let mean = |key: &str| {
+        let v = values(key);
+        (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+    };
+    let max = |key: &str| values(key).into_iter().reduce(f64::max);
+    json!({
+        "t": t,
+        "tps": mean("tps"),
+        "mspt": mean("mspt"),
+        "mspt_p95": max("mspt_p95"),
+        "mspt_p99": max("mspt_p99"),
+        "rss_bytes": max("rss_bytes").map(|b| b as u64),
+        "cpu_percent": mean("cpu_percent"),
+        "players": max("players").map(|p| p as u64),
+        "slow_seconds": values("mspt_p95").iter().filter(|&&p| p > 50.0).count(),
+    })
+}
 
 /// What the supervisor is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -470,6 +536,8 @@ pub struct Shared {
     pub started: Instant,
     /// The last samples, oldest first, for the panel's graphs.
     pub metrics: Mutex<VecDeque<Value>>,
+    /// One summary a minute, oldest first, for the longer graphs.
+    pub minutes: Mutex<VecDeque<Value>>,
     /// The panel's address, login links and sessions.
     pub panel: Mutex<panel::Auth>,
     /// The installer's folder this program runs from (none for a build of your own: no updates).
@@ -506,6 +574,7 @@ impl Shared {
             backing_up: Mutex::new(()),
             started: Instant::now(),
             metrics: Mutex::new(VecDeque::new()),
+            minutes: Mutex::new(VecDeque::new()),
             panel: Mutex::new(panel::Auth::default()),
             install,
             update: Mutex::new(Updates::default()),
@@ -592,6 +661,19 @@ impl Shared {
     /// Keeps one sample for the graphs.
     pub fn record(&self, sample: Value) {
         let mut metrics = self.metrics.lock().unwrap();
+        let minute = |s: &Value| s["t"].as_u64().map(|t| t / 60);
+        // A new minute closes the last one: its samples become one summary.
+        if let (Some(last), Some(now)) = (metrics.back().and_then(minute), minute(&sample))
+            && now != last
+        {
+            let of_minute: Vec<&Value> =
+                metrics.iter().filter(|s| minute(s) == Some(last)).collect();
+            let mut minutes = self.minutes.lock().unwrap();
+            if minutes.len() == MINUTES {
+                minutes.pop_front();
+            }
+            minutes.push_back(summarise(last * 60, &of_minute));
+        }
         if metrics.len() == METRICS {
             metrics.pop_front();
         }
@@ -824,6 +906,21 @@ fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
                 .collect();
             Response::json(200, &json!({ "samples": samples }))
         }
+        ("GET", "/api/v1/metrics/history") => {
+            let since: u64 = request
+                .param("since")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let minutes: Vec<Value> = shared
+                .minutes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| m["t"].as_u64().is_some_and(|t| t > since))
+                .cloned()
+                .collect();
+            Response::json(200, &json!({ "minutes": minutes }))
+        }
         ("GET", "/api/v1/logs") => {
             let since = request
                 .param("since")
@@ -1036,6 +1133,11 @@ fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
             Err(e) => Response::error(409, &e),
         },
         ("PATCH", "/api/v1/config") => patch_config(shared, &request.body),
+        ("GET", "/api/v1/files") => crate::files::list(&shared.dir, request),
+        ("GET", "/api/v1/files/read") => crate::files::read(&shared.dir, request),
+        ("POST", "/api/v1/files/write") => crate::files::write(&shared.dir, request),
+        ("GET", "/api/v1/files/history") => crate::files::list_history(&shared.dir, request),
+        ("GET", "/api/v1/files/download") => crate::files::download(&shared.dir, request),
         (_, path) if ROUTES.iter().any(|r| r.path == path) => Response::error(405, "wrong method"),
         _ => Response::error(404, "no such endpoint"),
     }
@@ -1703,6 +1805,44 @@ mod tests {
         };
         assert_eq!((get(token), get("a-token-for-the-discord-bo")), (200, 401));
         drop(_endpoint);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn each_minute_becomes_one_summary() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-server-minutes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Shared::with_install(&dir, None);
+        for t in 60..120 {
+            let slow = t % 10 == 0;
+            shared.record(json!({ "t": t, "tps": 20.0, "mspt": 10.0, "mspt_p95": if slow { 70.0 } else { 20.0 }, "players": t % 3, "rss_bytes": 1000 + t }));
+        }
+        assert!(
+            shared.minutes.lock().unwrap().is_empty(),
+            "the minute isn't over yet"
+        );
+        shared.record(json!({ "t": 120, "tps": 19.0 }));
+        let minutes = shared.minutes.lock().unwrap().clone();
+        assert_eq!(minutes.len(), 1);
+        let m = &minutes[0];
+        assert_eq!(m["t"], 60);
+        assert_eq!(m["tps"], 20.0);
+        assert_eq!(m["mspt_p95"], 70.0);
+        assert_eq!(m["slow_seconds"], 6);
+        assert_eq!(m["players"], 2);
+        assert_eq!(m["rss_bytes"], 1119);
+        let r = route(
+            &shared,
+            &Request {
+                method: "GET".into(),
+                path: "/api/v1/metrics/history".into(),
+                query: "since=0".into(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            },
+        );
+        assert!(r.body.contains("slow_seconds"), "{}", r.body);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

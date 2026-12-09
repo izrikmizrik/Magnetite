@@ -21,6 +21,7 @@ static WRITING: Mutex<()> = Mutex::new(());
 pub fn records(method: &str, path: &str) -> bool {
     method != "GET"
         && (path == "/api/v1/command"
+            || path == "/api/v1/files/write"
             || ["/api/v1/players/", "/api/v1/whitelist", "/api/v1/world/"]
                 .iter()
                 .any(|p| path.starts_with(p)))
@@ -28,7 +29,13 @@ pub fn records(method: &str, path: &str) -> bool {
 
 /// Appends one action. A journal that can't be written never stops the action.
 pub fn record(dir: &Path, time_ms: u64, actor: &str, path: &str, body: &[u8], status: u16) {
-    let body: Value = if body.len() <= MAX_BODY {
+    let body: Value = if path == "/api/v1/files/write" {
+        // Which file, not its text: the journal stays small and keeps no settings' values.
+        serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|b| b.get("path").cloned())
+            .map_or(Value::Null, |p| json!({ "path": p }))
+    } else if body.len() <= MAX_BODY {
         serde_json::from_slice(body).unwrap_or(Value::Null)
     } else {
         Value::Null

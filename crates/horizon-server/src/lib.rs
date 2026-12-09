@@ -10,6 +10,7 @@ mod console;
 mod discord;
 mod engine;
 mod events;
+mod files;
 mod game_actions;
 mod http;
 mod import_resources;

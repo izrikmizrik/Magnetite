@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 
 /// What an agent reads before its first call.
-const INSTRUCTIONS: &str = "Run and moderate a Horizon (Minecraft Java Edition 26.3) server. Start with status and players. Moderation tools (kick, ban, pardon, ban_ip, op, whitelist...) run vanilla's console commands and answer `changed` and the console's lines; events and logs read what happened since a number they return. Destructive tools that can't be undone need confirm: true.";
+const INSTRUCTIONS: &str = "Run and moderate a Horizon (Minecraft Java Edition 26.3) server. Start with status and players. Moderation tools (kick, ban, pardon, ban_ip, op, whitelist...) run vanilla's console commands and answer `changed` and the console's lines; events and logs read what happened since a number they return. Files: list_files, read_file and write_file edit settings and text files (old versions kept, file_history); load_history and journal show the last day. Destructive tools that can't be undone need confirm: true.";
 
 /// The revisions this server advertises: `horizon_mcp` serves them (`2026-07-28` stateless,
 /// `2025-06-18` for the clients that still open with `initialize`).
@@ -192,6 +192,125 @@ const TOOLS: &[Tool] = &[
         destructive: false,
     },
     Tool {
+        name: "list_files",
+        what: "List a folder of the server (path relative to the server folder, empty for the folder itself); .horizon/ is never shown",
+        args: &[("path", "string", "The folder, `/`-separated", false)],
+        destructive: false,
+    },
+    Tool {
+        name: "read_file",
+        what: "Read a text file of the server (up to 5 MB): its text, `modified` (pass it to write_file) and whether a change waits for a restart; `version` reads an older version from file_history",
+        args: &[
+            ("path", "string", "The file, `/`-separated", true),
+            (
+                "version",
+                "string",
+                "An older version, as file_history names it",
+                false,
+            ),
+        ],
+        destructive: false,
+    },
+    Tool {
+        name: "write_file",
+        what: "Save a settings, data or text file (toml, json, properties, yml, txt, mcfunction...; never scripts or programs). The old text is kept (file_history); server.toml keeps set_config's limits; refused if the file changed since `modified`",
+        args: &[
+            ("path", "string", "The file, `/`-separated", true),
+            ("text", "string", "The whole new text", true),
+            ("modified", "integer", "`modified` from read_file", false),
+        ],
+        destructive: false,
+    },
+    Tool {
+        name: "file_history",
+        what: "The last 10 versions of a file that writes replaced, newest first",
+        args: &[("path", "string", "The file, `/`-separated", true)],
+        destructive: false,
+    },
+    Tool {
+        name: "load_history",
+        what: "One summary a minute for the last 24 hours: TPS, tick time (average, p95, p99), seconds over 50 ms, RAM, CPU, players",
+        args: &[(
+            "since",
+            "integer",
+            "Only minutes after this time (seconds since 1970)",
+            false,
+        )],
+        destructive: false,
+    },
+    Tool {
+        name: "journal",
+        what: "Every change made through the panel or the API (players, lists, world, console, files), newest first",
+        args: &[(
+            "limit",
+            "integer",
+            "How many, default 100, at most 1000",
+            false,
+        )],
+        destructive: false,
+    },
+    Tool {
+        name: "player_action",
+        what: "Act on an online player: heal, feed, kill, mute, unmute, clear_effects; gamemode (mode), teleport (to a player, or x y z and dimension), effect (effect, seconds, amplifier), tempban (duration like 30m, 12h, 7d)",
+        args: &[
+            (
+                "action",
+                "string",
+                "heal, feed, kill, mute, unmute, clear_effects, gamemode, teleport, effect or tempban",
+                true,
+            ),
+            NAME,
+            (
+                "mode",
+                "string",
+                "gamemode: survival, creative, adventure or spectator",
+                false,
+            ),
+            ("to", "string", "teleport: another player", false),
+            ("x", "number", "teleport: x", false),
+            ("y", "number", "teleport: y", false),
+            ("z", "number", "teleport: z", false),
+            (
+                "dimension",
+                "string",
+                "teleport: e.g. minecraft:the_nether",
+                false,
+            ),
+            ("effect", "string", "effect: e.g. minecraft:speed", false),
+            ("seconds", "integer", "effect: how long", false),
+            ("amplifier", "integer", "effect: 0 to 255", false),
+            (
+                "duration",
+                "string",
+                "tempban or mute: e.g. 30m, 12h, 7d",
+                false,
+            ),
+            REASON,
+        ],
+        destructive: true,
+    },
+    Tool {
+        name: "world",
+        what: "Set the world's time (day, noon, night, midnight or ticks), weather (clear, rain or thunder) or a game rule",
+        args: &[
+            (
+                "time",
+                "string",
+                "day, noon, night, midnight, or ticks",
+                false,
+            ),
+            ("weather", "string", "clear, rain or thunder", false),
+            ("rule", "string", "A game rule, with value", false),
+            (
+                "value",
+                "string",
+                "The rule's value: true, false or a whole number",
+                false,
+            ),
+        ],
+        destructive: false,
+    },
+    Tool {
         name: "start",
         what: "Start the server in the background and wait until the game is up",
         args: &[],
@@ -227,7 +346,7 @@ fn tools() -> Vec<Value> {
                 "inputSchema": { "type": "object", "properties": properties, "required": required },
                 "annotations": {
                     "destructiveHint": t.destructive,
-                    "readOnlyHint": matches!(t.name, "status" | "players" | "logs" | "events" | "list_backups" | "get_config"),
+                    "readOnlyHint": matches!(t.name, "status" | "players" | "logs" | "events" | "list_backups" | "get_config" | "list_files" | "read_file" | "file_history" | "load_history" | "journal"),
                 },
             })
         })
@@ -319,6 +438,99 @@ fn request(name: &str, args: &Value) -> Result<(&'static str, String, Option<Val
                     "whitelist's action is add, remove, on or off, not {other:?}"
                 ));
             }
+        },
+        "list_files" => (
+            "GET",
+            format!(
+                "/api/v1/files?path={}",
+                encode(&text("path").unwrap_or_default())
+            ),
+            None,
+        ),
+        "read_file" => (
+            "GET",
+            format!(
+                "/api/v1/files/read?path={}&version={}",
+                encode(&need("path")?),
+                encode(&text("version").unwrap_or_default())
+            ),
+            None,
+        ),
+        "write_file" => (
+            "POST",
+            "/api/v1/files/write".into(),
+            Some(some(
+                json!({ "path": need("path")?, "text": need("text")?, "modified": args["modified"] }),
+            )),
+        ),
+        "file_history" => (
+            "GET",
+            format!("/api/v1/files/history?path={}", encode(&need("path")?)),
+            None,
+        ),
+        "load_history" => (
+            "GET",
+            format!("/api/v1/metrics/history?since={since}"),
+            None,
+        ),
+        "journal" => (
+            "GET",
+            format!(
+                "/api/v1/audit?limit={}",
+                args["limit"].as_u64().unwrap_or(100).min(1000)
+            ),
+            None,
+        ),
+        "player_action" => {
+            let action = need("action")?;
+            let path = match action.as_str() {
+                "heal" | "feed" | "kill" | "mute" | "unmute" | "gamemode" | "teleport"
+                | "effect" | "tempban" => action.clone(),
+                "clear_effects" => "clear-effects".into(),
+                other => return Err(format!("player_action's action can't be {other:?}")),
+            };
+            let mut body = some(json!({
+                "name": need("name")?,
+                "mode": args["mode"], "to": args["to"], "x": args["x"], "y": args["y"], "z": args["z"],
+                "dimension": args["dimension"], "effect": args["effect"], "seconds": args["seconds"],
+                "amplifier": args["amplifier"], "duration": args["duration"], "reason": args["reason"],
+            }));
+            if action == "clear_effects" {
+                body = some(json!({ "name": body["name"], "effect": body["effect"] }));
+            }
+            ("POST", format!("/api/v1/players/{path}"), Some(body))
+        }
+        "world" => match (text("time"), text("weather"), text("rule")) {
+            (Some(value), None, None) => (
+                "POST",
+                "/api/v1/world/time".into(),
+                Some(json!({ "value": value })),
+            ),
+            (None, Some(kind), None) => (
+                "POST",
+                "/api/v1/world/weather".into(),
+                Some(json!({ "kind": kind })),
+            ),
+            (None, None, Some(rule)) => {
+                let value = match &args["value"] {
+                    Value::String(s) => match s.as_str() {
+                        "true" => json!(true),
+                        "false" => json!(false),
+                        n => n
+                            .parse::<i64>()
+                            .map(Value::from)
+                            .map_err(|_| "value is true, false or a whole number".to_owned())?,
+                    },
+                    v @ (Value::Bool(_) | Value::Number(_)) => v.clone(),
+                    _ => return Err("world with rule needs value".into()),
+                };
+                (
+                    "POST",
+                    "/api/v1/world/gamerule".into(),
+                    Some(json!({ "rule": rule, "value": value })),
+                )
+            }
+            _ => return Err("world takes one of time, weather or rule".into()),
         },
         "list_backups" => ("GET", "/api/v1/backups".into(), None),
         "backup" => (
@@ -417,6 +629,19 @@ fn handle(dir: &Path, method: &str, params: &Value) -> Result<Value, (i64, Strin
         }
         _ => Err((-32601, format!("Method not found: {method}"))),
     }
+}
+
+/// Percent-encodes a query value (the API decodes paths: `files.rs`).
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 pub fn serve(dir: &Path) -> Result<(), String> {
@@ -520,8 +745,13 @@ mod tests {
             "unknown_method": { "code": unknown_method.0, "message": unknown_method.1 },
         });
         let _ = std::fs::remove_dir_all(dir);
-        if golden.is_null() {
-            println!("{}", serde_json::to_string_pretty(&actual).unwrap());
+        if golden.is_null() || std::env::var_os("HORIZON_WRITE_DOCS").is_some() {
+            // HORIZON_WRITE_DOCS=1 cargo test -p horizon-server mcp: the contract after a change of tools.
+            std::fs::write(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/mcp-contract.json"),
+                serde_json::to_string_pretty(&actual).unwrap() + "\n",
+            )
+            .unwrap();
             return;
         }
         assert_eq!(actual, golden);
@@ -539,9 +769,14 @@ mod tests {
             // With every argument given, each tool makes a call (confirm included).
             let mut args = json!({ "confirm": true, "changes": {} });
             for (name, kind, _, _) in t.args {
+                // `world` takes one of time, weather or rule.
+                if t.name == "world" && *name != "time" {
+                    continue;
+                }
                 if args.get(*name).is_none() {
                     args[*name] = match *kind {
                         "integer" => json!(0),
+                        _ if *name == "action" && t.name == "player_action" => json!("heal"),
                         _ if *name == "action" => json!("add"),
                         _ if *name == "ip" => json!("203.0.113.7"),
                         _ if *name == "types" => json!("chat"),

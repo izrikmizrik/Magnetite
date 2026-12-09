@@ -37,7 +37,7 @@ const ASSETS: [(&str, &str, &[u8]); 6] = [
     (
         "/mark.png",
         "image/png",
-        include_bytes!("../../horizon-theme/icons/horizon-64.png"),
+        include_bytes!("../../../packaging/icons/magnetite/release.png"),
     ),
     (
         "/fonts/Geist-Regular.ttf",
