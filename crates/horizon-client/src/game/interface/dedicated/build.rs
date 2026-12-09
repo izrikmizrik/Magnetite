@@ -5,10 +5,58 @@
 //! terraforming read the ground, stairs and doors turn with a rotated build, a chunk that isn't loaded is
 //! skipped and counted, and the blocks a build replaced go on an undo stack (30 builds) until the server
 //! stops. Survival's item checks don't apply: the console builds.
+//!
+//! A server nobody plays on keeps no chunk loaded, so a build first forces the chunks of its area that
+//! aren't (as `/forceload add` does), waits for them over the next ticks (a minute at most), builds and lets
+//! them go again; the reply comes then. Chunks someone else forced stay forced.
 
 use super::{Game, ServerState};
-use horizon_client::builder::BuildRequest;
+use horizon_client::builder::{self, BuildRequest, MAX_BUILD_BLOCKS};
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+/// The most chunks one build may wait for.
+const MAX_CHUNKS: i64 = 32 * 32;
+
+/// A build waiting for its chunks.
+struct Waiting {
+    request: BuildRequest,
+    reply: Sender<String>,
+    /// The chunks this build forced, to let go of after.
+    forced: Vec<(i32, i32)>,
+    area: ((i32, i32), (i32, i32)),
+    until: Instant,
+}
+
+thread_local! {
+    static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The chunks a request touches, `(x0, z0)..=(x1, z1)`: its shapes on a made-up ground, since only their
+/// height follows the real one. The ground is a checkerboard, so flattening and smoothing change every
+/// column of their area, as they would on real, uneven ground.
+pub(super) fn chunk_area(request: &BuildRequest) -> Result<((i32, i32), (i32, i32)), String> {
+    let ground = |x: i32, z: i32| Some(if (x + z) & 1 == 0 { 60 } else { 70 });
+    let intents = builder::rasterize(request, &ground, MAX_BUILD_BLOCKS)?;
+    let mut area: Option<((i32, i32), (i32, i32))> = None;
+    for pos in intents.keys() {
+        let (cx, cz) = (pos[0] >> 4, pos[2] >> 4);
+        area = Some(match area {
+            None => ((cx, cz), (cx, cz)),
+            Some(((x0, z0), (x1, z1))) => ((x0.min(cx), z0.min(cz)), (x1.max(cx), z1.max(cz))),
+        });
+    }
+    let area = area.ok_or("the plan places no block")?;
+    let ((x0, z0), (x1, z1)) = area;
+    if i64::from(x1 - x0 + 1) * i64::from(z1 - z0 + 1) > MAX_CHUNKS {
+        return Err(format!(
+            "the build spans more than {MAX_CHUNKS} chunks: split it"
+        ));
+    }
+    Ok(area)
+}
 
 /// `build-undo`'s argument: 1 when empty, else 1..=30.
 pub(super) fn undo_steps(text: &str) -> Result<usize, String> {
@@ -23,15 +71,94 @@ pub(super) fn undo_steps(text: &str) -> Result<usize, String> {
 }
 
 impl Game<'_> {
-    /// `build JSON`: the build, or with `dry_run` what it would place.
-    pub(super) fn build(&mut self, _state: &mut ServerState, text: &str) -> Value {
+    /// `build JSON`: the build, or with `dry_run` what it would place. Answers now when its chunks are
+    /// loaded, else once they are ([`Self::tick_builds`]).
+    pub(super) fn build(&mut self, _state: &mut ServerState, text: &str, reply: Sender<String>) {
+        let answer = |v: Value| {
+            let _ = reply.send(v.to_string());
+        };
         let request: BuildRequest = match serde_json::from_str(text.trim()) {
             Ok(r) => r,
-            Err(e) => return json!({ "error": format!("invalid build JSON: {e}") }),
+            Err(e) => return answer(json!({ "error": format!("invalid build JSON: {e}") })),
         };
+        let area = match chunk_area(&request) {
+            Ok(a) => a,
+            Err(e) => return answer(json!({ "error": e })),
+        };
+        let forced = self.as_console_in_overworld(|g| g.force_missing(area));
+        if forced.is_empty() {
+            return answer(self.build_now(request));
+        }
+        WAITING.with_borrow_mut(|w| {
+            w.push(Waiting {
+                request,
+                reply,
+                forced,
+                area,
+                until: Instant::now() + Duration::from_secs(60),
+            })
+        });
+    }
+
+    /// Forces the chunks of `area` that aren't loaded: the ones it forced.
+    fn force_missing(&mut self, ((x0, z0), (x1, z1)): ((i32, i32), (i32, i32))) -> Vec<(i32, i32)> {
+        let mut forced = Vec::new();
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                if self.world.chunks.contains_key(&(x, z))
+                    || self.streaming.commanded().contains(&(x, z))
+                {
+                    continue;
+                }
+                self.streaming
+                    .set_forced_area((x, z), (x, z), true, |_, _, changed| {
+                        if changed {
+                            forced.push((x, z));
+                        }
+                    });
+            }
+        }
+        forced
+    }
+
+    fn build_now(&mut self, request: BuildRequest) -> Value {
         match self.as_console_in_overworld(|g| g.build_on_server(request)) {
             Ok(reply) => reply,
             Err(e) => json!({ "error": e }),
+        }
+    }
+
+    /// Once a tick: the builds whose chunks came (or whose minute is up) run, answer, and let go of the
+    /// chunks they forced.
+    pub(super) fn tick_builds(&mut self) {
+        let all: Vec<Waiting> = WAITING.with_borrow_mut(std::mem::take);
+        if all.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut due = Vec::new();
+        let mut wait = Vec::new();
+        for b in all {
+            let ((x0, z0), (x1, z1)) = b.area;
+            let loaded = self.as_console_in_overworld(|g| {
+                (x0..=x1).all(|x| (z0..=z1).all(|z| g.world.chunks.contains_key(&(x, z))))
+            });
+            if loaded || now > b.until {
+                due.push(b);
+            } else {
+                wait.push(b);
+            }
+        }
+        WAITING.with_borrow_mut(|w| w.extend(wait));
+        for b in due {
+            let reply = self.build_now(b.request);
+            self.as_console_in_overworld(|g| {
+                for (x, z) in &b.forced {
+                    g.streaming
+                        .set_forced_area((*x, *z), (*x, *z), false, |_, _, _| {});
+                }
+            });
+            let _ = b.reply.send(reply.to_string());
         }
     }
 
@@ -51,6 +178,30 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_waits_for_the_chunks_of_its_shapes() {
+        let request: BuildRequest = serde_json::from_value(json!({
+            "origin": [0, 0, 0],
+            "ops": [
+                { "op": "road", "points": [[0, 0], [40, 0]], "width": 3, "block": "stone" },
+                { "op": "box", "from": [-20, 70, 5], "to": [-17, 72, 8], "block": "stone" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(chunk_area(&request).unwrap(), ((-2, -1), (2, 0)));
+        let flatten: BuildRequest = serde_json::from_value(json!({
+            "ops": [{ "op": "terraform", "from": [30, 0, 0], "to": [45, 0, 40], "action": "flatten" }]
+        }))
+        .unwrap();
+        assert_eq!(chunk_area(&flatten).unwrap(), ((1, 0), (2, 2)));
+        let huge: BuildRequest = serde_json::from_value(json!({
+            "ops": [{ "op": "box", "from": [0, 64, 0], "to": [1000, 64, 0], "block": "stone" },
+                    { "op": "box", "from": [0, 64, 1000], "to": [0, 64, 1000], "block": "stone" }]
+        }))
+        .unwrap();
+        assert!(chunk_area(&huge).is_err());
+    }
 
     #[test]
     fn undo_takes_one_to_thirty_steps() {

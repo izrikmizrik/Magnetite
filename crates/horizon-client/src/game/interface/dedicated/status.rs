@@ -44,7 +44,16 @@ impl ServerState {
 impl Game<'_> {
     /// Answers the requests waiting on the control endpoint.
     pub(super) fn poll_server_control(&mut self, state: &mut ServerState) {
+        #[cfg(feature = "agent-control")]
+        self.tick_builds();
         while let Some(request) = self.control.as_ref().and_then(|c| c.try_recv()) {
+            // A build may wait for its chunks: it answers itself, now or ticks later (build.rs).
+            #[cfg(feature = "agent-control")]
+            if let Some(text) = request.line.trim().strip_prefix("build ") {
+                let text = text.to_owned();
+                self.build(state, &text, request.reply);
+                continue;
+            }
             // A `console stop` just before stops this server for the next request too.
             self.note_stopping(state.lists.lock().unwrap().stop);
             let reply = match request.line.trim().split_once(' ') {
@@ -60,8 +69,6 @@ impl Game<'_> {
                     super::events::since(since.trim().parse().unwrap_or(0))
                 }
                 Some(("management", rest)) => self.management(state, rest),
-                #[cfg(feature = "agent-control")]
-                Some(("build", text)) => self.build(state, text),
                 #[cfg(feature = "agent-control")]
                 Some(("build-undo", text)) => self.build_undo(text),
                 // A proxy moving a player here or away (transfer.rs, lan/arrivals.rs).
