@@ -32,6 +32,15 @@ pub struct MultipointSpline<C = usize> {
     pub(super) points: Vec<SplinePoint<C>>,
     pub(super) depth: usize,
 }
+impl<C: Copy> MultipointSpline<C> {
+    /// The coordinate this spline's points are located on.
+    pub fn coordinate(&self) -> C {
+        self.coordinate
+    }
+    pub fn points(&self) -> &[SplinePoint<C>] {
+        &self.points
+    }
+}
 /// An immutable spline definition. Coordinate indices are resolved against a
 /// sampler table at compilation. Point order is retained, including NaNs and
 /// equal locations; codec ordering constraints belong to serialized definitions.
@@ -291,6 +300,12 @@ impl SplineSampler {
 impl DensitySampler for SplineSampler {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(self.coordinates.iter().collect())
+    }
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::Spline {
+            spline: &self.spline,
+            coordinates: &self.coordinates,
+        })
     }
     fn sample_value(
         &self,

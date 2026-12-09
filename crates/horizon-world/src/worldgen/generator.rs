@@ -1926,6 +1926,8 @@ trait SeededPipeline: Send + Sync {
     fn set_old_world(&self, world: Arc<dyn super::blending::OldWorld>);
     /// `NoiseBasedChunkGenerator.addDebugScreenInfo`.
     fn debug_density_line(&self, feet: [i32; 3]) -> Option<String>;
+    /// The compiled router's `final_density`.
+    fn final_density(&self) -> Arc<dyn DensitySampler>;
     fn find_closest_biome(
         &self,
         worker: &mut WorkerState,
@@ -2160,6 +2162,9 @@ where
     }
     fn set_old_world(&self, world: Arc<dyn super::blending::OldWorld>) {
         let _ = self.old_world.set(world);
+    }
+    fn final_density(&self) -> Arc<dyn DensitySampler> {
+        self.router.get(RouterField::FinalDensity).clone()
     }
     /// `NoiseBasedChunkGenerator.addDebugScreenInfo`: the labelled values of
     /// the settings' `debug_functions` at `feet`, three decimals each.
@@ -2943,6 +2948,11 @@ impl OverworldGenerator {
     /// It reads the pipeline's samplers only, so it needs no worker.
     pub fn debug_density_line(&self, feet: [i32; 3]) -> Option<String> {
         self.pipeline.debug_density_line(feet)
+    }
+    /// The compiled terrain density (the router's `final_density`), for a
+    /// caller that evaluates it elsewhere, such as a GPU, against the CPU.
+    pub fn final_density(&self) -> Arc<dyn DensitySampler> {
+        self.pipeline.final_density()
     }
     /// Create per-thread state. Workers are cheap; keep one per thread.
     pub fn worker(&self) -> GeneratorWorker {

@@ -14,6 +14,11 @@ pub use beardifier::{
     TerrainAdjustment, TerrainKernel,
 };
 mod cache;
+mod export;
+pub use export::{
+    Exported, ExportedNoise, ExportedValue, context_binds, context_blends, context_is_plain,
+    export_noise,
+};
 mod world_fields;
 pub use world_fields::{
     BlendDensitySampler, ContextBoundSampler, DensityBlender, EmptyBlender, WorldField, WorldFields,
@@ -198,6 +203,11 @@ pub trait DensitySampler: std::fmt::Debug + Send + Sync {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         None
     }
+    /// This sampler for an evaluator outside this crate (a GPU): see
+    /// [`Exported`]. `None` (the default) keeps a graph using it on the CPU.
+    fn export(&self) -> Option<Exported<'_>> {
+        None
+    }
 }
 /// Whether every sampler reachable from `root` is pointwise.
 pub fn is_pointwise(root: &Arc<dyn DensitySampler>) -> bool {
@@ -297,6 +307,9 @@ impl DensitySampler for ConstantSampler {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(Vec::new())
     }
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::Constant(self.0))
+    }
     fn sample_value(&self, _: &mut SamplerContext, _: [i32; 3]) -> Result<f32, SampleError> {
         Ok(self.0)
     }
@@ -380,6 +393,17 @@ impl DensitySampler for GradientSampler {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(Vec::new())
     }
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::Gradient {
+            axis: self.axis,
+            tiling: self.tiling,
+            from: self.from,
+            to: self.to,
+            period: self.period,
+            value: self.value,
+            factor: self.factor,
+        })
+    }
     fn sample_value(&self, _: &mut SamplerContext, position: [i32; 3]) -> Result<f32, SampleError> {
         self.compute(position[self.axis as usize])
     }
@@ -434,6 +458,13 @@ pub struct NoiseSampler {
 impl DensitySampler for NoiseSampler {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(Vec::new())
+    }
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::Noise {
+            noise: &self.noise,
+            xz_scale: self.xz_scale,
+            y_scale: self.y_scale,
+        })
     }
     fn sample_value(
         &self,
@@ -495,6 +526,16 @@ impl DensitySampler for ShiftedNoiseSampler {
             .flatten()
             .collect(),
         )
+    }
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::Shifted {
+            noise: &self.source.noise,
+            xz_scale: self.source.xz_scale,
+            y_scale: self.source.y_scale,
+            shift_x: &self.shift_x,
+            shift_y: self.shift_y.as_ref(),
+            shift_z: &self.shift_z,
+        })
     }
     fn sample_value(
         &self,

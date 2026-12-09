@@ -29,6 +29,15 @@ impl RangeChoiceSampler {
     }
 }
 impl DensitySampler for RangeChoiceSampler {
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::RangeChoice {
+            input: &self.input,
+            min_inclusive: self.min_inclusive,
+            max_exclusive: self.max_exclusive,
+            inside: &self.when_in_range,
+            outside: &self.when_out_of_range,
+        })
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -172,6 +181,13 @@ fn interpolate(alpha: f32, first: f32, second: f32) -> f32 {
     }
 }
 impl DensitySampler for LerpSampler {
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::Lerp {
+            alpha: &self.alpha,
+            first: self.first.export(),
+            second: self.second.export(),
+        })
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -275,6 +291,13 @@ impl IntervalSelectSampler {
     }
 }
 impl DensitySampler for IntervalSelectSampler {
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::IntervalSelect {
+            input: &self.input,
+            thresholds: &self.thresholds,
+            branches: &self.branches,
+        })
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

@@ -63,6 +63,14 @@ impl WorldFields {
         self.blender = Some(blender);
         self
     }
+    pub(super) fn binds(&self, field: WorldField) -> bool {
+        self.samplers[field as usize].is_some()
+    }
+    pub(super) fn blends(&self) -> bool {
+        self.blender
+            .as_ref()
+            .is_some_and(|blender| !blender.is_empty())
+    }
 }
 impl SamplerContext {
     pub fn with_world_fields(mut self, fields: WorldFields) -> Self {
@@ -93,6 +101,12 @@ impl ContextBoundSampler {
     }
 }
 impl DensitySampler for ContextBoundSampler {
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::Field {
+            field: self.field,
+            fallback: &self.fallback,
+        })
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -115,6 +129,9 @@ pub struct BlendDensitySampler {
     pub input: Arc<dyn DensitySampler>,
 }
 impl DensitySampler for BlendDensitySampler {
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::BlendDensity(&self.input))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

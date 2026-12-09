@@ -230,6 +230,12 @@ impl DensitySampler for UnarySampler {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(vec![&self.input])
     }
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::Unary {
+            input: &self.input,
+            operation: self.operation,
+        })
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -325,6 +331,13 @@ pub struct BinarySampler {
 impl DensitySampler for BinarySampler {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(vec![&self.left, &self.right])
+    }
+    fn export(&self) -> Option<Exported<'_>> {
+        Some(Exported::Binary {
+            left: &self.left,
+            right: &self.right,
+            operation: self.operation,
+        })
     }
     fn sample_value(
         &self,
