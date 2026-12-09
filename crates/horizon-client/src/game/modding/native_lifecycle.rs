@@ -300,6 +300,8 @@ impl Game<'_> {
             if let Some(payload) = panic {
                 std::panic::resume_unwind(payload);
             }
+            // Magnetite's experiment: the AI model's answers to mods' questions (`ask_ai`).
+            self.tick_ai_answers();
         }
     }
 
