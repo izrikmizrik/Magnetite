@@ -11,17 +11,19 @@ impl Game<'_> {
 
     fn tick_guests_inner(&mut self) {
         // `EntityEvent.Size` for the poses the guests' moves set since the last tick.
-        self.native_guest_sizes();
-        self.tick_guest_cameras();
-        self.lan_merchant_tick();
-        self.lan_stations_tick();
-        self.lan_tables_tick();
-        self.lan_mod_crafting_tick();
-        self.lan_menu_links_tick();
-        self.lan_containers_tick();
-        self.tick_lan_mount_menus();
-        self.native_players_equipment();
-        self.announce_guest_advancements();
+        horizon_client::spans::time("lg_prelude", || {
+            self.native_guest_sizes();
+            self.tick_guest_cameras();
+            self.lan_merchant_tick();
+            self.lan_stations_tick();
+            self.lan_tables_tick();
+            self.lan_mod_crafting_tick();
+            self.lan_menu_links_tick();
+            self.lan_containers_tick();
+            self.tick_lan_mount_menus();
+            self.native_players_equipment();
+            self.announce_guest_advancements();
+        });
         // Entity.commonTick belongs to each player, including spectators and
         // players whose client has not loaded yet, not to the server clock.
         if let Some(host) = self.lan.as_mut() {
@@ -67,11 +69,11 @@ impl Game<'_> {
             play.recipe_checks = play.recipe_checks.saturating_sub(1);
             // commandSuggestionsProvider.tick: one answer a tick, to the latest request.
             play.suggestion_budget = true;
-            self.guest_try_suggestions(conn);
+            horizon_client::spans::time("lg_suggestions", || self.guest_try_suggestions(conn));
             self.guest_player_tick(gi, conn, mod_api::HookId::PlayerTickPre, |game, player| {
                 game.native_player_tick_pre(mod_api::__private::PlayerTickPreCall { player })
             });
-            self.guest_sleep_tick(gi);
+            horizon_client::spans::time("lg_sleep", || self.guest_sleep_tick(gi));
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
@@ -207,8 +209,10 @@ impl Game<'_> {
                 play.attack_ticks = 0;
                 play.attack_item = held.cloned();
             }
-            self.guest_delayed_destroy(conn);
-            self.guest_server_tick(conn);
+            horizon_client::spans::time("lg_server_tick", || {
+                self.guest_delayed_destroy(conn);
+                self.guest_server_tick(conn);
+            });
             // Player.tick's statistics and ServerPlayer.tick's triggers, then
             // PlayerAdvancements.flushDirty.
             let Some(host) = self.lan.as_mut() else {
@@ -219,7 +223,7 @@ impl Game<'_> {
             // armor, experience and level objectives follow the guest.
             let mut recorded =
                 std::mem::take(&mut host.play.entry(conn).or_default().score_recorded);
-            self.as_guest(conn, |g| {
+            horizon_client::spans::time("lg_player_ticks", || self.as_guest(conn, |g| {
                 g.tick_fishing();
                 g.tick_maps();
                 g.tick_lodestone_compasses();
@@ -228,26 +232,28 @@ impl Game<'_> {
                 g.tick_advancements();
                 g.update_player_attributes();
                 g.record_player_scores(&mut recorded);
-            });
+            }));
             if let Some(host) = self.lan.as_mut() {
                 host.play.entry(conn).or_default().score_recorded = recorded;
             }
-            self.lan_map_updates(conn);
+            horizon_client::spans::time("lg_maps", || self.lan_map_updates(conn));
             if let Some(host) = self.lan.as_mut() {
-                host.hub.flush_progress(conn);
+                horizon_client::spans::time("lg_progress", || host.hub.flush_progress(conn));
             }
-            self.guest_dig_feedback(conn);
+            horizon_client::spans::time("lg_dig_feedback", || self.guest_dig_feedback(conn));
             // A hand-over freezes this player's inventory until its record is released.
             if self
                 .lan
                 .as_ref()
                 .is_some_and(|host| host.hub.guests[gi].handover.is_none())
             {
-                self.guest_pickups(gi);
-                self.guest_arrows(gi);
-                self.guest_orbs(gi);
+                horizon_client::spans::time("lg_pickups", || {
+                    self.guest_pickups(gi);
+                    self.guest_arrows(gi);
+                    self.guest_orbs(gi);
+                });
             }
-            self.guest_die(gi, conn);
+            horizon_client::spans::time("lg_die", || self.guest_die(gi, conn));
             if let Some(host) = self.lan.as_ref() {
                 refresh_building_player(host, conn);
             }
