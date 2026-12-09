@@ -987,6 +987,18 @@ pub fn allowed(role: &str, method: &str, path: &str) -> bool {
 /// The API's routes, for the CLI (with the token) and the panel (with a session). Changes to players, the
 /// lists and the world go to the journal (`audit`).
 pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
+    // A change to the world through the API: the photo camera's copy of it is old now.
+    if request.method == "POST"
+        && matches!(
+            request.path.as_str(),
+            "/api/v1/world/build"
+                | "/api/v1/world/build/undo"
+                | "/api/v1/command"
+                | "/api/v1/restore"
+        )
+    {
+        crate::photo::forget();
+    }
     let role = request.header(ROLE).unwrap_or("admin");
     if !allowed(role, &request.method, &request.path) {
         return Response::error(
