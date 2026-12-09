@@ -748,26 +748,42 @@ pub fn fill_noise<B: TerrainBlockStates>(
             scratch.resize(size, 0.0);
         }
         scratch[..size].fill(0.0);
+        check_fill_volume(chunk, volume, default_block)?;
+        final_density.sample_volume(context, &mut scratch[..size], volume)?;
         fill_noise_inner(
             chunk,
             volume,
-            final_density,
             context,
             aquifer,
             default_block,
-            &mut scratch[..size],
+            &scratch[..size],
         )
     })
 }
 
-fn fill_noise_inner<B: TerrainBlockStates>(
+/// [`fill_noise`] with the chunk's `final_density` over `volume` already sampled (laid out as
+/// `sample_volume` writes it), for densities a GPU batch computed: the same writes, the aquifer
+/// asked at the same positions with the same values.
+pub fn fill_noise_from<B: TerrainBlockStates>(
     chunk: &mut TerrainChunk<'_, B>,
     volume: DensityVolume,
-    final_density: &dyn DensitySampler,
+    density: &[f32],
     context: &mut SamplerContext,
     aquifer: &mut (impl TerrainAquifer + ?Sized),
     default_block: BlockStateId,
-    density: &mut [f32],
+) -> Result<(), TerrainError> {
+    check_fill_volume(chunk, volume, default_block)?;
+    if density.len() != volume.size() {
+        return Err(TerrainError::InvalidVolume);
+    }
+    fill_noise_inner(chunk, volume, context, aquifer, default_block, density)
+}
+
+/// A fill covers whole columns of the chunk, inside its build range, with a known block.
+fn check_fill_volume<B: TerrainBlockStates>(
+    chunk: &TerrainChunk<'_, B>,
+    volume: DensityVolume,
+    default_block: BlockStateId,
 ) -> Result<(), TerrainError> {
     let [sx, sy, sz] = volume.sizes();
     let [bx, by, bz] = volume.minimum();
@@ -782,9 +798,21 @@ fn fill_noise_inner<B: TerrainBlockStates>(
     {
         return Err(TerrainError::InvalidVolume);
     }
+    Ok(())
+}
+
+fn fill_noise_inner<B: TerrainBlockStates>(
+    chunk: &mut TerrainChunk<'_, B>,
+    volume: DensityVolume,
+    context: &mut SamplerContext,
+    aquifer: &mut (impl TerrainAquifer + ?Sized),
+    default_block: BlockStateId,
+    density: &[f32],
+) -> Result<(), TerrainError> {
+    let [sx, sy, sz] = volume.sizes();
+    let [bx, by, bz] = volume.minimum();
     chunk.ensure_heightmap(HeightmapType::OceanFloorWg);
     chunk.ensure_heightmap(HeightmapType::WorldSurfaceWg);
-    final_density.sample_volume(context, density, volume)?;
     let air_above = aquifer.air_above_y();
     // A non-air, non-fluid default block may be written as a run without asking
     // the aquifer or touching the heightmap below the run's top.
