@@ -48,11 +48,18 @@ pub(in crate::game) struct BuilderState {
     blueprints: HashMap<String, Blueprint>,
     remote_job: Option<RemoteBuildJob>,
     photo_restore: Option<PhotoRestore>,
+    /// A photo's picture, asked for once the camera stood still at its place for some frames.
+    photo_wait: Option<(horizon_client::gfx::ScreenshotRequest, u32)>,
 }
+
+/// Frames a photo's camera stands at its place before the picture: the cave culling search, which runs on
+/// a worker a frame behind, and the sections it lets in catch up with the new place.
+const PHOTO_FRAMES: u32 = 10;
 
 struct PhotoRestore {
     prev_freecam: StudioFreecam,
     prev_hide_gui: bool,
+    prev_cave_culling: bool,
 }
 
 struct UndoEntry {
@@ -204,12 +211,14 @@ impl Game<'_> {
         if let Some(r) = self.builder.photo_restore.take() {
             self.studio.freecam = r.prev_freecam;
             self.ui.hide_gui = r.prev_hide_gui;
+            self.settings.horizon.cave_culling = r.prev_cave_culling;
         }
     }
 
     /// Cancel any in-flight remote build job (called on `stop` or disconnect).
     pub(super) fn builder_cancel(&mut self, why: &str) {
         self.restore_photo_camera();
+        self.builder.photo_wait = None;
         if let Some(job) = self.builder.remote_job.take() {
             let msg = json!({
                 "error": why,
@@ -224,6 +233,15 @@ impl Game<'_> {
 
     /// Tick-paced command sender for remote multiplayer builds.
     pub(super) fn poll_builder(&mut self) {
+        if let Some((request, frames)) = self.builder.photo_wait.take() {
+            if frames == 0 {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.screenshot = Some(request);
+                }
+            } else {
+                self.builder.photo_wait = Some((request, frames - 1));
+            }
+        }
         let Some(mut job) = self.builder.remote_job.take() else {
             return;
         };
@@ -549,7 +567,11 @@ impl Game<'_> {
                 self.builder.photo_restore = Some(PhotoRestore {
                     prev_freecam: self.studio.freecam.clone(),
                     prev_hide_gui: self.ui.hide_gui,
+                    prev_cave_culling: self.settings.horizon.cave_culling,
                 });
+                // The camera's place is far from the player's: what cave culling hid from the player's place
+                // would be a hole in the photo. A photo draws every section in view.
+                self.settings.horizon.cave_culling = false;
                 self.studio.freecam.activate(
                     glam::DVec3::from_array(pose.position),
                     pose.yaw,
@@ -557,14 +579,15 @@ impl Game<'_> {
                     pose.fov,
                 );
                 self.ui.hide_gui = !show_hud;
-                if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.screenshot = Some(horizon_client::gfx::ScreenshotRequest {
+                self.builder.photo_wait = Some((
+                    horizon_client::gfx::ScreenshotRequest {
                         path: out_path.into(),
                         size: None,
                         scaled: false,
                         background: false,
-                    });
-                }
+                    },
+                    PHOTO_FRAMES,
+                ));
                 self.pending_screenshot = Some(reply.clone());
                 Ok(Handled::Deferred)
             }
@@ -1844,6 +1867,23 @@ impl Game<'_> {
             "bounds": bounds,
             "undo_depth": self.builder.undo_stack.len(),
         }))
+    }
+
+    /// The chunks the last `steps` builds changed, `(x0, z0)..=(x1, z1)`; None with nothing to undo.
+    pub(in crate::game) fn undo_area(&self, steps: usize) -> Option<((i32, i32), (i32, i32))> {
+        let mut area: Option<((i32, i32), (i32, i32))> = None;
+        for entry in self.builder.undo_stack.iter().rev().take(steps.max(1)) {
+            for (pos, _) in &entry.previous {
+                let (cx, cz) = (pos[0] >> 4, pos[2] >> 4);
+                area = Some(match area {
+                    None => ((cx, cz), (cx, cz)),
+                    Some(((x0, z0), (x1, z1))) => {
+                        ((x0.min(cx), z0.min(cz)), (x1.max(cx), z1.max(cz)))
+                    }
+                });
+            }
+        }
+        area
     }
 
     /// A dedicated server's `build-undo`: puts back what the last `steps` builds replaced.
