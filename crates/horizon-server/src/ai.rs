@@ -349,7 +349,7 @@ pub fn chat(shared: &Arc<Shared>, request: &Request) -> Response {
         Err(e) => return Response::error(409, &e),
     };
     match exchange(&model, &body, &mut |name, args| {
-        crate::mcp::run_within(shared, name, args, "agent")
+        crate::mcp::run_within(shared, name, args, "agent", request)
     }) {
         Ok(answer) => Response::json(200, &answer),
         Err(e) => Response::error(502, &e),

@@ -13,6 +13,7 @@ const MAX_BODY: usize = 1 << 20;
 /// The longest request line or header line taken.
 const MAX_LINE: usize = 8 << 10;
 
+#[derive(Clone)]
 pub struct Request {
     pub method: String,
     pub path: String,
