@@ -286,7 +286,12 @@ pub struct Control {
 
 impl Control {
     pub fn connect(dir: &Path) -> std::io::Result<Self> {
-        let text = std::fs::read_to_string(horizon_server_launch::control_path(dir))?;
+        Self::connect_at(&horizon_server_launch::control_path(dir))
+    }
+
+    /// The endpoint a game wrote to `path` (`--control-socket PATH.json`): the photo camera's (`photo.rs`).
+    pub fn connect_at(path: &Path) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(path)?;
         let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a control endpoint");
         let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| bad())?;
         let port = v["port"]

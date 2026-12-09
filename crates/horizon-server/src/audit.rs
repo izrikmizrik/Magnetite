@@ -22,6 +22,7 @@ pub fn records(method: &str, path: &str) -> bool {
     method != "GET"
         && (path == "/api/v1/command"
             || path == "/api/v1/files/write"
+            || path == "/api/v1/web/download"
             || ["/api/v1/players/", "/api/v1/whitelist", "/api/v1/world/"]
                 .iter()
                 .any(|p| path.starts_with(p)))

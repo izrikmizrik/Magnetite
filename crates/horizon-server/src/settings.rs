@@ -265,7 +265,8 @@ pub fn changeable_remotely(key: &str) -> bool {
         return false;
     }
     let (section, field) = key.split_once('.').unwrap_or((key, ""));
-    !matches!(section, "engine" | "panel" | "api" | "discord")
+    // `[ai]` too: its address receives the assistant's conversation, the server's state included.
+    !matches!(section, "engine" | "panel" | "api" | "discord" | "ai")
         // Files the game writes player text to, or reads its word list from.
         && !(matches!(section, "chat_filter" | "anticheat")
             && matches!(field, "log" | "words_file" | "strikes"))
