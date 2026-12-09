@@ -802,7 +802,8 @@ Pumpkin: [performance/server-vs-pumpkin.md](performance/server-vs-pumpkin.md). I
 - **50 players:** Horizon and Paper keep 20 TPS, Fabric + Lithium drops to 17, and vanilla's watchdog
   stopped it.
 
-For more than 50 active players, give it more cores.
+For more than 50 active players, give it more cores. On an 8-core Ryzen 7 5700, 200 bots kept 20 TPS with a
+36 ms average tick (2026-12-09, [benchmarks/2026-12-09-cpu-gpu-baseline](../benchmarks/2026-12-09-cpu-gpu-baseline/README.md)).
 
 ### Less memory: `low_memory`
 
