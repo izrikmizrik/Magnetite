@@ -58,6 +58,8 @@ impl Game<'_> {
                     super::events::since(since.trim().parse().unwrap_or(0))
                 }
                 Some(("management", rest)) => self.management(state, rest),
+                #[cfg(feature = "agent-control")]
+                Some(("build", text)) => self.build(state, text),
                 // A proxy moving a player here or away (transfer.rs, lan/arrivals.rs).
                 Some((verb, rest)) if verb.starts_with("player-") => {
                     self.player_request(verb, rest)
