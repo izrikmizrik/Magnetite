@@ -272,6 +272,36 @@ fn work(game_dir: &Path, inbox: &Receiver<Job>, shared: &Mutex<Snapshot>) {
     }
 }
 
+/// The panel window's program, beside the launcher's own.
+pub const PANEL_PROGRAM: &str = if cfg!(windows) {
+    "magnetite-panel.exe"
+} else {
+    "magnetite-panel"
+};
+
+/// Opens a server's web panel at `url` (a login link) in a window of its own (`magnetite-panel`, beside the
+/// launcher), titled with the server's `name`; without that program, with `fallback` (the browser).
+pub fn open_panel(url: &str, name: &str, fallback: &dyn Fn(&str)) {
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join(PANEL_PROGRAM)))
+        .filter(|p| p.is_file());
+    let opened = program.is_some_and(|p| {
+        Command::new(p)
+            .arg(url)
+            .arg(format!("{name} · Magnetite"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| log::warn!("Horizon: the panel window: {e}"))
+            .is_ok()
+    });
+    if !opened {
+        fallback(url);
+    }
+}
+
 fn id_of(dir: &Path) -> String {
     dir.file_name()
         .map(|n| n.to_string_lossy().into_owned())

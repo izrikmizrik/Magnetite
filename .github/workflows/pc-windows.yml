@@ -1,5 +1,5 @@
 # Magnetite for PC (Windows x86_64): builds magnetite.exe, horizon-client.exe,
-# horizon-ctl.exe (with MCP), horizon-server.exe (the launcher's Servers page), and horizon-wasm-std.wasm, then packages a zip artifact.
+# horizon-ctl.exe (with MCP), horizon-server.exe (the launcher's Servers page), magnetite-panel.exe (a server's panel in a window), and horizon-wasm-std.wasm, then packages a zip artifact.
 # Run manually (Actions -> pc-windows -> Run workflow) or on release tags.
 name: pc-windows
 
@@ -65,7 +65,7 @@ jobs:
       - name: Build PC binaries
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --locked --release -p horizon-game --bin magnetite --bin horizon-client -p horizon-client-lib --features horizon-client-lib/agent-control --bin horizon-ctl -p horizon-server --bin horizon-server
+          cargo build --locked --release -p horizon-game --bin magnetite --bin horizon-client -p horizon-client-lib --features horizon-client-lib/agent-control --bin horizon-ctl -p horizon-server --bin horizon-server -p magnetite-panel --bin magnetite-panel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build wasm standard library member
         run: |
@@ -81,6 +81,7 @@ jobs:
           Copy-Item target\release\horizon-ctl.exe dist\stage\
           # The launcher's Servers page runs it (crates/horizon-client/src/launcher_servers.rs).
           Copy-Item target\release\horizon-server.exe dist\stage\
+          Copy-Item target\release\magnetite-panel.exe dist\stage\
           Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, packaging\PLAY.txt dist\stage\
           $zip = "dist\Magnetite-$($env:MAGNETITE_VERSION)-windows-x86_64.zip"
           Compress-Archive -Path dist\stage\* -DestinationPath $zip -Force
