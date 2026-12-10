@@ -251,7 +251,9 @@ fn work(game_dir: &Path, inbox: &Receiver<Job>, shared: &Mutex<Snapshot>) {
                 },
                 None => Note::Failed("no such experiment".into()),
             }),
-            Job::PanelLink(dir) => match call(&dir, "POST", "/api/v1/panel/login", None) {
+            Job::PanelLink(dir) => match panel_login(&dir, &mut |note| {
+                set(&mut |s| s.note = Some(note.clone()));
+            }) {
                 Ok(reply) => {
                     if let Some(url) = reply["url"].as_str() {
                         let url = url.to_owned();
@@ -270,6 +272,33 @@ fn work(game_dir: &Path, inbox: &Receiver<Job>, shared: &Mutex<Snapshot>) {
             }
         });
     }
+}
+
+/// How long the panel button waits for a server it started to answer.
+const PANEL_WAIT: Duration = Duration::from_secs(90);
+
+/// A login link for the server's web panel. A server that is off is started first (the panel lives in its
+/// supervisor), told with `tell`, and waited for.
+fn panel_login(dir: &Path, tell: &mut dyn FnMut(Note)) -> Result<Value, String> {
+    if endpoint(dir).is_none() {
+        start(dir)?;
+        tell(Note::Starting(id_of(dir)));
+        let until = std::time::Instant::now() + PANEL_WAIT;
+        let mut last = "the server didn't start in time".to_owned();
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if endpoint(dir).is_some() {
+                match call(dir, "POST", "/api/v1/panel/login", None) {
+                    Ok(reply) => return Ok(reply),
+                    Err(e) => last = e,
+                }
+            }
+            if std::time::Instant::now() > until {
+                return Err(last);
+            }
+        }
+    }
+    call(dir, "POST", "/api/v1/panel/login", None)
 }
 
 /// The panel window's program, beside the launcher's own.
