@@ -114,6 +114,8 @@ pub struct Body {
     pub food: f64,
     pub burning: bool,
     pub in_lava: bool,
+    /// The middle of the water cell nearest it (looked for while it burns), for `flee_to_water`.
+    pub water: Option<[f64; 3]>,
     /// The weapon's attack is ready again (its cooldown full).
     pub attack_ready: bool,
 }
@@ -293,7 +295,15 @@ pub fn decide(
             Do::Block => Act::Block,
             Do::Eat => Act::Eat,
             Do::Drink => Act::Drink,
-            Do::FleeToWater => continue,
+            Do::FleeToWater => {
+                // Toward the water, into it: in its cell already, nothing more to do.
+                let Some(w) = body.water else { continue };
+                let (d, dx, dz) = flat(w);
+                if d < 0.3 {
+                    continue;
+                }
+                Act::Step([dx / d, dz / d])
+            }
         };
         return Some((i, act));
     }
@@ -320,8 +330,23 @@ mod tests {
             food: 20.0,
             burning: false,
             in_lava: false,
+            water: None,
             attack_ready: true,
         }
+    }
+
+    #[test]
+    fn burning_it_heads_for_the_water_and_without_any_lets_the_next_rule_act() {
+        let rules = parse_rules(&serde_json::json!([
+            { "when": "burning", "do": "flee_to_water" },
+            { "when": "burning", "do": "drink" },
+        ]))
+        .unwrap();
+        let mut b = Body { burning: true, water: Some([4.5, 64.5, 0.5]), ..body() };
+        b.feet = [0.5, 64.0, 0.5];
+        assert_eq!(decide(&rules, &b, &[]), Some((0, Act::Step([1.0, 0.0]))));
+        b.water = None;
+        assert_eq!(decide(&rules, &b, &[]), Some((1, Act::Drink)));
     }
 
     fn sighting(
