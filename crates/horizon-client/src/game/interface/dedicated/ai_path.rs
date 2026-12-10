@@ -105,6 +105,36 @@ pub(super) fn route(
     Some(way)
 }
 
+/// The solid neighbour of `p` a hand at `eye` places `p` against: one whose face toward `p` the eye sees (it
+/// is on `p`'s side of that face, as a player's click needs), the one most face-on first. None: no such face.
+pub(super) fn visible_support(
+    p: [i32; 3],
+    eye: [f64; 3],
+    solid: &dyn Fn(i32, i32, i32) -> bool,
+) -> Option<[i32; 3]> {
+    let c = [
+        f64::from(p[0]) + 0.5,
+        f64::from(p[1]) + 0.5,
+        f64::from(p[2]) + 0.5,
+    ];
+    let mut best: Option<(f64, [i32; 3])> = None;
+    for k in 0..3 {
+        for s in [-1, 1] {
+            let mut d = [0; 3];
+            d[k] = s;
+            if !solid(p[0] + d[0], p[1] + d[1], p[2] + d[2]) {
+                continue;
+            }
+            // The face between p and its neighbour, and how far the eye is out in front of it (toward p).
+            let ahead = (eye[k] - (c[k] + f64::from(s) * 0.5)) * f64::from(-s);
+            if ahead > 0.0 && best.is_none_or(|(a, _)| ahead > a) {
+                best = Some((ahead, d));
+            }
+        }
+    }
+    best.map(|(_, d)| d)
+}
+
 /// Where to stand to place `block` by hand: a spot its eye reaches it from (`reach`), its body clear of the
 /// block and of every block of the build still to come (`taken`), nearest to `feet`. None: no such spot near.
 pub(super) fn build_spot(
@@ -136,7 +166,7 @@ pub(super) fn build_spot(
                     f64::from(p[2]) + 0.5,
                 ];
                 let far = (0..3).map(|k| (c[k] - eye[k]).powi(2)).sum::<f64>().sqrt();
-                if far > reach - 0.3 {
+                if far > reach - 0.3 || visible_support(block, eye, solid).is_none() {
                     continue;
                 }
                 let walk = ((eye[0] - feet[0]).powi(2) + (eye[2] - feet[2]).powi(2)).sqrt()
@@ -155,10 +185,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn it_clicks_a_face_it_sees() {
+        // The block over p is solid, and the one under: from above the top face of the one under is seen,
+        // from below the bottom face of the one over.
+        let both = |x: i32, y: i32, z: i32| (x, z) == (0, 0) && (y == 63 || y == 65);
+        assert_eq!(
+            visible_support([0, 64, 0], [0.5, 66.6, 2.5], &both),
+            Some([0, -1, 0])
+        );
+        assert_eq!(
+            visible_support([0, 64, 0], [0.5, 63.6, 2.5], &both),
+            Some([0, 1, 0])
+        );
+        // Only the one under, and the eye below its top: no face to click.
+        let under = |x: i32, y: i32, z: i32| (x, z) == (0, 0) && y == 63;
+        assert_eq!(visible_support([0, 64, 0], [3.5, 63.62, 0.5], &under), None);
+    }
+
+    #[test]
     fn it_stands_within_reach_and_off_the_build() {
         let ground = |_x: i32, y: i32, _z: i32| y <= 63;
         // A wall to come along x 0..=4 at z 0, y 64..=66: never a spot in its cells.
         let wall = |p: [i32; 3]| (0..=4).contains(&p[0]) && p[2] == 0 && (64..=66).contains(&p[1]);
+        // Its first layer stands: the block over it has a face to be placed against.
+        let ground =
+            |x: i32, y: i32, z: i32| y <= 63 || ((0..=4).contains(&x) && z == 0 && y == 64);
         let spot = build_spot([2, 65, 0], [2.5, 64.0, 0.5], 4.5, &wall, &ground).unwrap();
         assert!(
             !wall(spot) && !wall([spot[0], spot[1] + 1, spot[2]]),
