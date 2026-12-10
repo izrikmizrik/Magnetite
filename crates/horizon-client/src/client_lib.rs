@@ -63,7 +63,11 @@ pub mod boss_overlay;
 pub mod breathing;
 pub mod build_mismatch;
 #[cfg(feature = "agent-control")]
+pub mod ai_clutch;
+pub mod ai_mining;
 pub mod ai_reflex;
+pub mod ai_reflex_presets;
+pub mod ai_sight_summary;
 pub mod ai_vision;
 pub mod builder;
 pub mod cauldron;
