@@ -370,6 +370,7 @@ mod tests {
                 })
                 .collect(),
             light: vec![0; P * P * P],
+            tint: Vec::new(),
         }
     }
 

@@ -77,6 +77,7 @@ fn faces(tables: &MeshTables, parts: &PartTables) -> [Vec<u16>; 6] {
     let mut pad = Padded {
         blocks: vec![AIR; P.pow(3)],
         light: vec![0xF0; P.pow(3)],
+        tint: Vec::new(),
     };
     pad.blocks[pi(0, 0, 0)] = WATER;
     pad.blocks[pi(1, 0, 0)] = BESIDE;

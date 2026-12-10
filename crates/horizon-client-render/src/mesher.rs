@@ -1493,6 +1493,9 @@ const fn step_index(n: [i32; 3]) -> isize {
 struct Padded {
     blocks: Vec<u32>,
     light: Vec<u8>,
+    /// The traced light's tint by cell where it is brighter than vanilla's, white elsewhere; empty when the
+    /// server sent none for the section (`traced_light::raise`).
+    tint: Vec<[u8; 3]>,
 }
 impl Padded {
     #[cfg(test)]
@@ -1543,6 +1546,16 @@ impl Padded {
                 fill_run(middle, middle_light, m, own_row, at(0), 0, edge);
                 fill_run(east, east_light, e, None, at(16), 16, edge);
             }
+        }
+        // The server's traced light, where it sent any and it is brighter (an extra; none, nothing changes).
+        self.tint.clear();
+        if let Some(c) = center {
+            let (ox, oz) = (c.x * 16, c.z * 16);
+            crate::traced_light::raise(light, &mut self.tint, |i| {
+                let (x, rest) = ((i % P) as i32 - B, i / P);
+                let (z, y) = ((rest % P) as i32 - B, (rest / P) as i32 - B);
+                [ox + x, base_y + y, oz + z]
+            });
         }
     }
 }
@@ -2601,12 +2614,23 @@ impl Mesher<'_> {
                 &mut push,
             )
         };
+        // The server's traced light, where brighter than vanilla's, tints the face a little with the hue it
+        // bounced off (a red floor's glow on the walls): white tints nothing.
+        let traced = (!pad.tint.is_empty()).then(|| {
+            let [x, y, z] = lighting::step(pos, q.facing);
+            pad.tint[pi(x, y, z)]
+        });
         let vertex = |tint: Option<u32>, i: usize, uv: [u16; 2]| {
             let g = gray[i] as u32;
-            let rgb = match tint {
+            let mut rgb = match tint {
                 Some(t) => [16, 8, 0].map(|shift| g * (t >> shift & 255) / 255),
                 None => [g; 3],
             };
+            if let Some(t) = traced {
+                for k in 0..3 {
+                    rgb[k] = rgb[k] * (192 + u32::from(t[k]) / 4) / 255;
+                }
+            }
             let p = q.positions[i];
             let color = if self.separate_ao {
                 let ao_byte = (ao_factor[i] * 255.0).round().clamp(0.0, 255.0) as u32;

@@ -43,6 +43,13 @@ pub use horizon_client_render::{
     terrain_model, test_block, test_instance_block, testgen, title_edition, touch_icons, trims, ui,
     vault, weather, widgets, world, worldborder, zip,
 };
+#[cfg(feature = "agent-control")]
+pub mod ai_clutch;
+pub mod ai_mining;
+pub mod ai_reflex;
+pub mod ai_reflex_presets;
+pub mod ai_sight_summary;
+pub mod ai_vision;
 pub mod attack_strength;
 pub mod attribute_updates;
 pub mod auto_jump;
@@ -62,13 +69,6 @@ pub mod boot_screen;
 pub mod boss_overlay;
 pub mod breathing;
 pub mod build_mismatch;
-#[cfg(feature = "agent-control")]
-pub mod ai_clutch;
-pub mod ai_mining;
-pub mod ai_reflex;
-pub mod ai_reflex_presets;
-pub mod ai_sight_summary;
-pub mod ai_vision;
 pub mod builder;
 pub mod cauldron;
 pub mod chunk_io;
@@ -142,6 +142,7 @@ pub mod launcher_updates;
 pub mod move_gate;
 pub mod native_build;
 pub mod profiles;
+pub mod traced_light;
 /// Game-owned JSON metadata conversion, shared by recipe and API adapters.
 pub use horizon_core::json_nbt;
 pub mod gpu_density;

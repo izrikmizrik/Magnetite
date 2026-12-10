@@ -170,6 +170,7 @@ pub mod testgen;
 pub mod title_edition;
 pub mod touch;
 pub mod touch_icons;
+pub mod traced_light;
 pub mod trims;
 pub mod ui;
 pub mod vault;
