@@ -41,6 +41,7 @@ use std::{
 
 mod ai_body;
 mod ai_mine;
+mod ai_path;
 mod biome_regions;
 #[cfg(feature = "agent-control")]
 mod build;

@@ -99,6 +99,9 @@ thread_local! {
     pub(super) static FALL: RefCell<HashMap<u128, (f64, Option<[i32; 3]>)>> = RefCell::new(HashMap::new());
     /// Where each walking AI player was when its walk last got nearer, and the ticks since.
     static WALK_STALL: RefCell<HashMap<u128, ([f64; 3], f64, u32)>> = RefCell::new(HashMap::new());
+    /// Each walk's way: the cell it heads for, and the cells on the way still to pass.
+    static ROUTES: RefCell<HashMap<u128, ([i32; 3], std::collections::VecDeque<[i32; 3]>)>> =
+        RefCell::new(HashMap::new());
     /// Ticks each dead AI player has lain dead.
     static DEAD: RefCell<HashMap<u128, u32>> = RefCell::new(HashMap::new());
 }
@@ -398,21 +401,66 @@ impl Game<'_> {
                 WALKS.with_borrow_mut(|w| w.remove(&uuid));
                 continue;
             };
-            let (dx, dz) = (target[0] - from[0], target[2] - from[2]);
+            // Its way there, found once (again when it strays from it), round walls and builds.
+            let goal = target.map(|v| v.floor() as i32);
+            let cell = [
+                from[0].floor() as i32,
+                (from[1] + 1e-6).floor() as i32,
+                from[2].floor() as i32,
+            ];
+            let behaviours = self.res.behaviours();
+            let world = &self.world;
+            let solid = |x: i32, y: i32, z: i32| blocks(behaviours, world.block(x, y, z));
+            let stray = ROUTES.with_borrow(|r| {
+                r.get(&uuid).is_none_or(|(g, way)| {
+                    *g != goal
+                        || way.front().is_some_and(|w| {
+                            (f64::from(w[0]) + 0.5 - from[0]).abs()
+                                + (f64::from(w[2]) + 0.5 - from[2]).abs()
+                                > 3.0
+                        })
+                })
+            });
+            if stray {
+                let way = super::ai_path::route(cell, goal, &solid).unwrap_or_default();
+                ROUTES.with_borrow_mut(|r| r.insert(uuid, (goal, way.into())));
+            }
+            // The next cell of its way, passed once it stands in it.
+            let aim = ROUTES.with_borrow_mut(|r| {
+                let (_, way) = r.get_mut(&uuid)?;
+                while let Some(w) = way.front()
+                    && (f64::from(w[0]) + 0.5 - from[0]).abs() < 0.35
+                    && (f64::from(w[2]) + 0.5 - from[2]).abs() < 0.35
+                    && (f64::from(w[1]) - from[1]).abs() < 0.6
+                {
+                    way.pop_front();
+                }
+                way.front().map(|w| (*w, way.len()))
+            });
+            let (ax, az, left) = match aim {
+                Some((w, n)) => (f64::from(w[0]) + 0.5, f64::from(w[2]) + 0.5, n),
+                None => (target[0], target[2], 0),
+            };
+            let (dx, dz) = (ax - from[0], az - from[2]);
             let flat = (dx * dx + dz * dz).sqrt();
             // A walk that gets no nearer for a while (a wall, a drop it won't take) is given up.
+            let progress = flat + left as f64;
             let stalled = WALK_STALL.with_borrow_mut(|s| {
-                let e = s.entry(uuid).or_insert((target, flat, 0));
-                if e.0 != target || flat < e.1 - 0.05 {
-                    *e = (target, flat, 0);
+                let e = s.entry(uuid).or_insert((target, progress, 0));
+                if e.0 != target || progress < e.1 - 0.05 {
+                    *e = (target, progress, 0);
                 } else {
                     e.2 += 1;
                 }
                 e.2 > WALK_STALLS
             });
-            if flat < 0.3 || stalled {
+            if (left == 0 && flat < 0.3) || stalled {
                 WALKS.with_borrow_mut(|w| w.remove(&uuid));
                 WALK_STALL.with_borrow_mut(|s| s.remove(&uuid));
+                ROUTES.with_borrow_mut(|r| r.remove(&uuid));
+                continue;
+            }
+            if flat < 1e-6 {
                 continue;
             }
             let k = WALK.min(flat) / flat;
@@ -752,9 +800,11 @@ impl Game<'_> {
             }
             Clutch::Wait(_) | Clutch::EnderPearl | Clutch::None => return,
         };
+        // What is in the cell it lands in now: the clutch's block, or not.
+        let landed_in = self.res.facts().get(self.world.block(on_top[0], on_top[1], on_top[2])).name.clone();
         REFLEXES.with_borrow_mut(|m| {
             if let Some(s) = m.get_mut(&uuid) {
-                s.last = Some(format!("clutch at {height:.1} over {floor}: {reply}"));
+                s.last = Some(format!("clutch at {height:.1} over {floor}: {reply}, {on_top:?} is {landed_in}"));
             }
         });
     }
@@ -993,8 +1043,15 @@ impl Game<'_> {
                 }
             })
         };
-        if far > PLACE_REACH {
-            // Walk beside it first, once, unless it walks already.
+        // Its own body in the cell: vanilla places nothing there.
+        let in_body = feet[0] + 0.3 > f64::from(block_pos[0])
+            && feet[0] - 0.3 < f64::from(block_pos[0] + 1)
+            && feet[2] + 0.3 > f64::from(block_pos[2])
+            && feet[2] - 0.3 < f64::from(block_pos[2] + 1)
+            && feet[1] + 1.8 > f64::from(block_pos[1])
+            && feet[1] < f64::from(block_pos[1] + 1);
+        if far > PLACE_REACH || in_body {
+            // Walk to a spot it reaches it from, off the build still to come, once, unless it walks already.
             if WALKS.with_borrow(|w| w.contains_key(&uuid)) {
                 return;
             }
@@ -1003,15 +1060,48 @@ impl Game<'_> {
                 b.get_mut(&uuid)
                     .map(|b| std::mem::replace(&mut b.walked, true))
             });
-            if flat > 2.5 && walked == Some(false) {
-                let near = [c[0] + 2.0, c[2]];
-                // The ground there; its own level when that is far off (it is in a cave, a mine).
-                let ground = self
-                    .surface_y_at(near[0].floor() as i32, near[1].floor() as i32)
-                    .map(|y| f64::from(y + 1))
-                    .filter(|y| (y - feet[1]).abs() <= 3.0)
-                    .unwrap_or(feet[1]);
-                WALKS.with_borrow_mut(|w| w.insert(uuid, [near[0], ground, near[1]]));
+            if walked == Some(false) {
+                let to_come: std::collections::HashSet<[i32; 3]> = BUILDS.with_borrow(|b| {
+                    b.get(&uuid).map_or_else(Default::default, |b| {
+                        b.layers
+                            .iter()
+                            .enumerate()
+                            .skip(b.layer)
+                            .flat_map(|(i, l)| {
+                                l.blocks.iter().skip(if i == b.layer { b.next } else { 0 })
+                            })
+                            .map(|(p, _)| *p)
+                            .collect()
+                    })
+                });
+                let behaviours = self.res.behaviours();
+                let world = &self.world;
+                let solid = |x: i32, y: i32, z: i32| blocks(behaviours, world.block(x, y, z));
+                if let Some(spot) = super::ai_path::build_spot(
+                    block_pos,
+                    feet,
+                    PLACE_REACH,
+                    &|p| to_come.contains(&p),
+                    &solid,
+                ) {
+                    WALKS.with_borrow_mut(|w| {
+                        w.insert(
+                            uuid,
+                            [
+                                f64::from(spot[0]) + 0.5,
+                                f64::from(spot[1]),
+                                f64::from(spot[2]) + 0.5,
+                            ],
+                        )
+                    });
+                    return;
+                }
+            }
+            // Never set into its own body.
+            if in_body {
+                stuck(format!(
+                    "{block_pos:?}: you stand in it, and there's no spot near to place it from"
+                ));
                 return;
             }
             // Up to it: a pillar under its feet, if it has what to stand on.
