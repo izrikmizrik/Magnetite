@@ -47,6 +47,7 @@ impl Game<'_> {
         #[cfg(feature = "agent-control")]
         self.tick_builds();
         self.tick_ai_bodies();
+        self.tick_traced_light();
         while let Some(request) = self.control.as_ref().and_then(|c| c.try_recv()) {
             // A build may wait for its chunks: it answers itself, now or ticks later (build.rs).
             #[cfg(feature = "agent-control")]
@@ -77,6 +78,8 @@ impl Game<'_> {
                 // A proxy moving a player here or away (transfer.rs, lan/arrivals.rs).
                 // The server's AI player's body (ai_body.rs).
                 Some((verb, rest)) if verb.starts_with("ai-") => self.ai_request(verb, rest),
+                // The server's traced light over a piece of the world (traced_light.rs).
+                Some(("traced-light", rest)) => self.traced_light_request(rest),
                 Some((verb, rest)) if verb.starts_with("player-") => {
                     self.player_request(verb, rest)
                 }

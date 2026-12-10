@@ -610,6 +610,7 @@ mod tests {
         let mut pad = Padded {
             blocks: vec![0; super::super::P.pow(3)],
             light: vec![0xF0; super::super::P.pow(3)],
+            tint: Vec::new(),
         };
         pad.blocks[pi(0, 0, 0)] = 1;
         pad.blocks[pi(1, 0, 0)] = 2; // glass-like neighbour selects overlay
@@ -683,6 +684,7 @@ mod tests {
         let mut pad = Padded {
             blocks: vec![0; super::super::P.pow(3)],
             light: vec![0xF0; super::super::P.pow(3)],
+            tint: Vec::new(),
         };
         pad.blocks[pi(0, 0, 0)] = 1;
         for nether in [false, true] {
@@ -727,6 +729,7 @@ mod tests {
         let mut pad = Padded {
             blocks: vec![0; super::super::P.pow(3)],
             light: vec![0xF0; super::super::P.pow(3)],
+            tint: Vec::new(),
         };
         pad.blocks[pi(0, 0, 0)] = 1;
         for (kind, tier, level) in [

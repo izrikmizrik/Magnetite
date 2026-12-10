@@ -13,6 +13,11 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_client::datapack_net::CHANNEL => {
                 horizon_client::datapack_net::accept_chunk(&p.data)?;
             }
+            // The server's traced light, a section at a time (an extra over vanilla's light).
+            C::CustomPayload(p) if p.channel == horizon_client::traced_light::CHANNEL => {
+                let changed = horizon_client::traced_light::receive(&p.data);
+                self.remesh_traced_light(&changed);
+            }
             C::CustomPayload(p)
                 if p.channel == horizon_client::lan::commands::selector_sync::CHANNEL =>
             {
@@ -65,6 +70,9 @@ impl Game<'_> {
                 self.debug_charts.ping.log(delay);
             }
             C::Login(p) => {
+                // A new server's light, none of the last one's.
+                let old = horizon_client::traced_light::clear();
+                self.remesh_traced_light(&old);
                 // A client's parts, from the tags it plays with.
                 if let Err(e) = self.resolve_parts() {
                     log::warn!("Horizon: {e}");
@@ -2044,5 +2052,35 @@ impl Game<'_> {
             _ => {}
         }
         Ok(())
+    }
+}
+
+impl Game<'_> {
+    /// Meshes again the sections whose traced light changed, and their neighbours, whose faces and smooth
+    /// light read cells across the border.
+    fn remesh_traced_light(&mut self, sections: &[[i32; 3]]) {
+        let (base, count) = (
+            self.world.layout().min_y() >> 4,
+            self.world.layout().sections() as i32,
+        );
+        for s in sections {
+            for d in [
+                [0, 0, 0],
+                [1, 0, 0],
+                [-1, 0, 0],
+                [0, 1, 0],
+                [0, -1, 0],
+                [0, 0, 1],
+                [0, 0, -1],
+            ] {
+                let sy = s[1] + d[1] - base;
+                let column = (s[0] + d[0], s[2] + d[2]);
+                if (0..count).contains(&sy) && self.world.chunks.contains_key(&column) {
+                    self.world
+                        .dirty_sections
+                        .insert((s[0] + d[0], sy, s[2] + d[2]));
+                }
+            }
+        }
     }
 }

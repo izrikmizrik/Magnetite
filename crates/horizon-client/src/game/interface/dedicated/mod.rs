@@ -51,6 +51,7 @@ pub(super) mod events;
 mod management;
 pub(super) mod report;
 mod status;
+mod traced_light;
 mod transfer;
 
 /// What the tick loop tells `ServerWatchdog`: when the tick in progress was
