@@ -23,19 +23,35 @@ fn random_scene(rng: &mut Rng, size: [i32; 3], sources: usize) -> (Volume, Vec<S
     for i in 0..v.cells() {
         if rng.next() % 100 < 30 {
             v.solid[i] = 1;
-            v.albedo[i] = [rng.range(0, 255) as u8, rng.range(0, 255) as u8, rng.range(0, 255) as u8];
+            v.albedo[i] = [
+                rng.range(0, 255) as u8,
+                rng.range(0, 255) as u8,
+                rng.range(0, 255) as u8,
+            ];
         }
     }
     let sources = (0..sources)
         .map(|_| Source {
-            at: [rng.range(0, size[0] * UNIT - 1), rng.range(0, size[1] * UNIT - 1), rng.range(0, size[2] * UNIT - 1)],
+            at: [
+                rng.range(0, size[0] * UNIT - 1),
+                rng.range(0, size[1] * UNIT - 1),
+                rng.range(0, size[2] * UNIT - 1),
+            ],
             energy: rng.range(1 << 12, 1 << 20) as u32,
             reach: rng.range(4, 15) as u32,
-            color: [rng.range(0, 255) as u8, rng.range(0, 255) as u8, rng.range(0, 255) as u8],
+            color: [
+                rng.range(0, 255) as u8,
+                rng.range(0, 255) as u8,
+                rng.range(0, 255) as u8,
+            ],
         })
         .collect();
     let sky = Sky {
-        dir: [rng.range(-2000, 2000), -rng.range(2500, 4000), rng.range(-2000, 2000)],
+        dir: [
+            rng.range(-2000, 2000),
+            -rng.range(2500, 4000),
+            rng.range(-2000, 2000),
+        ],
         energy: rng.range(1 << 10, 1 << 16) as u32,
         color: [255, 250, 235],
     };
@@ -62,7 +78,9 @@ fn the_gpu_lights_every_cell_as_the_cpu_does() {
         let rays = rays(&v, &sources, 128, Some(sky), 2);
         let cpu = trace_cpu(&v, &rays);
         let gpu = light.trace(&v, &rays).expect("the GPU traces");
-        if let Some(i) = (0..cpu.energy.len()).find(|&i| cpu.energy[i] != gpu.energy[i] || cpu.rgb[i] != gpu.rgb[i]) {
+        if let Some(i) = (0..cpu.energy.len())
+            .find(|&i| cpu.energy[i] != gpu.energy[i] || cpu.rgb[i] != gpu.rgb[i])
+        {
             panic!(
                 "scene {n}: cell {i}: the CPU has {} {:?}, the GPU {} {:?}",
                 cpu.energy[i], cpu.rgb[i], gpu.energy[i], gpu.rgb[i]
@@ -79,5 +97,8 @@ fn the_gpu_lights_every_cell_as_the_cpu_does() {
     let gpu = light.trace(&v, &rays).expect("the GPU traces");
     let gpu_time = t.elapsed();
     assert_eq!(cpu, gpu);
-    eprintln!("{} rays over 64^3: CPU {cpu_time:?}, GPU {gpu_time:?}", rays.len());
+    eprintln!(
+        "{} rays over 64^3: CPU {cpu_time:?}, GPU {gpu_time:?}",
+        rays.len()
+    );
 }
