@@ -8,6 +8,7 @@ pub mod aquifer;
 pub mod build;
 pub mod density;
 pub mod hip;
+pub mod light;
 pub mod noise;
 
 /// A GPU backend failed or is not available; the caller falls back to the CPU.
