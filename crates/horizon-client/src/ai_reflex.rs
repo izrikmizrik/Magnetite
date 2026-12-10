@@ -276,7 +276,13 @@ pub fn decide(
             Do::Retreat => {
                 let Some(h) = nearest_hostile else { continue };
                 let (d, dx, dz) = flat(center(h));
-                Act::Step([-dx / d.max(1e-9), -dz / d.max(1e-9)])
+                // Caught up with (a zombie walks as fast as it does): a full hit knocks it back, room to
+                // run; between hits it keeps running.
+                if h.distance <= REACH && body.attack_ready {
+                    Act::Attack(h.id)
+                } else {
+                    Act::Step([-dx / d.max(1e-9), -dz / d.max(1e-9)])
+                }
             }
             Do::Dodge => {
                 let Some((s, _)) = incoming else { continue };
@@ -342,7 +348,11 @@ mod tests {
             { "when": "burning", "do": "drink" },
         ]))
         .unwrap();
-        let mut b = Body { burning: true, water: Some([4.5, 64.5, 0.5]), ..body() };
+        let mut b = Body {
+            burning: true,
+            water: Some([4.5, 64.5, 0.5]),
+            ..body()
+        };
         b.feet = [0.5, 64.0, 0.5];
         assert_eq!(decide(&rules, &b, &[]), Some((0, Act::Step([1.0, 0.0]))));
         b.water = None;
@@ -408,6 +418,34 @@ mod tests {
                 33
             ]))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn retreating_it_runs_and_hits_back_only_what_caught_up_with_it() {
+        let rules = parse_rules(
+            &serde_json::json!([{ "when": "health_below", "value": 6, "do": "retreat" }]),
+        )
+        .unwrap();
+        let weak = Body {
+            health: 3.0,
+            ..body()
+        };
+        let far = [sighting(1, "minecraft:zombie", [5.0, 65.0, 0.0], [0.0; 3])];
+        assert_eq!(
+            decide(&rules, &weak, &far),
+            Some((0, Act::Step([-1.0, 0.0])))
+        );
+        let near = [sighting(1, "minecraft:zombie", [1.5, 65.0, 0.0], [0.0; 3])];
+        assert_eq!(decide(&rules, &weak, &near), Some((0, Act::Attack(1))));
+        // Its weapon not ready: it runs on.
+        let tired = Body {
+            attack_ready: false,
+            ..weak
+        };
+        assert_eq!(
+            decide(&rules, &tired, &near),
+            Some((0, Act::Step([-1.0, 0.0])))
         );
     }
 
