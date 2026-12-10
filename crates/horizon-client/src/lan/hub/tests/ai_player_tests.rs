@@ -94,3 +94,23 @@ fn the_ai_players_skin_and_name_change_on_the_fly_and_it_leaves() {
     assert!(!hub.guests.iter().any(|g| g.uuid == 77));
     assert!(!hub.ai_leave(77));
 }
+
+#[test]
+fn the_ai_player_walks_a_step_a_tick() {
+    let (mut hub, _bob_rx) = hub_with_a_guest();
+    join(&mut hub, 77, "Claude", Vec::new());
+    let start = hub.guests.iter().find(|g| g.uuid == 77).unwrap().position;
+    let mut events = Vec::new();
+    for k in 1..=10 {
+        let to = [start[0] + 0.2 * f64::from(k), start[1], start[2]];
+        assert!(hub.ai_move(77, to, (0.0, 0.0), true));
+        with_input_context(|ctx| hub.apply_ai_changes(ctx, &mut events));
+        let at = hub.guests.iter().find(|g| g.uuid == 77).unwrap().position;
+        eprintln!("tick {k}: at {at:?}, {} events", events.len());
+    }
+    let at = hub.guests.iter().find(|g| g.uuid == 77).unwrap().position;
+    assert!(
+        (at[0] - (start[0] + 2.0)).abs() < 1e-6,
+        "walked from {start:?} to {at:?}"
+    );
+}

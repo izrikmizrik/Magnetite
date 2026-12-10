@@ -16,6 +16,11 @@
 //!   A block it can't walk near enough to it climbs to: a pillar under its feet of scaffolding (or, without
 //!   any, of dirt or cobblestone of its hotbar), as a player jumps and places; one it can't reach so either
 //!   is set by script, and said so.
+//! - `ai-act {"do": "craft", "item", "count", "pos"}`: crafts as a player does, through the recipe book and
+//!   a shift-click on the result, in its inventory's grid or at the crafting table at `pos`.
+//! - `ai-act {"do": "set_reflexes", "rules": [...]}` (or `"preset": "survivor"`) and `use_reflex` (`reflex`
+//!   with an `entity` to force one now, or `rule` with `enabled`): its reflexes, run every tick from a pass
+//!   of its reaction rays (`ai_vision`, with their error), the first rule that fires acting (`ai_reflex`).
 use super::Game;
 use horizon_protocol::packets::login::Property;
 use serde_json::{Value, json};
@@ -26,6 +31,8 @@ use std::collections::HashMap;
 const WALK: f64 = 4.317 / 20.0;
 /// The most blocks one hand build may have.
 const HAND_BUILD_BLOCKS: usize = 4096;
+/// Ticks a dead AI player waits before it respawns.
+const RESPAWN_AFTER: u32 = 20;
 /// How far it drops to a lower ground on its own.
 const DROP: i32 = 3;
 
@@ -48,12 +55,37 @@ struct Building {
     by_script: usize,
     /// It walked toward the block now due and is still far.
     walked: bool,
+    /// The block under its feet as its pillar's jump began.
+    pillar: Option<[i32; 3]>,
 }
 
+/// An AI player's reflexes and what they keep between ticks.
+struct Reflexes {
+    rules: Vec<horizon_client::ai_reflex::Rule>,
+    off: std::collections::HashSet<usize>,
+    /// A reflex the model forces, done on the next tick it can act.
+    forced: Option<(horizon_client::ai_reflex::Do, Option<i32>)>,
+    noise: horizon_client::ai_vision::Noise,
+    /// What they did last, for `ai-status`.
+    last: Option<String>,
+}
+
+/// How far its reaction rays reach.
+const REACT_RANGE: f64 = 32.0;
+/// A jump's first speed up, and gravity and drag a tick (a player's).
+const JUMP: f64 = 0.42;
+
 thread_local! {
+    static REFLEXES: RefCell<HashMap<u128, Reflexes>> = RefCell::new(HashMap::new());
     static BUILDS: RefCell<HashMap<u128, Building>> = RefCell::new(HashMap::new());
     /// Where each AI player walks to (by uuid).
     static WALKS: RefCell<HashMap<u128, [f64; 3]>> = RefCell::new(HashMap::new());
+    /// Each AI player's speed up and whether it stands, kept between ticks as a client keeps them.
+    static PHYS: RefCell<HashMap<u128, (f64, bool)>> = RefCell::new(HashMap::new());
+    /// What its walk, reflexes and hands want of its body this tick: a walk and a jump.
+    static WANT: RefCell<HashMap<u128, ([f64; 2], bool)>> = RefCell::new(HashMap::new());
+    /// Ticks each dead AI player has lain dead.
+    static DEAD: RefCell<HashMap<u128, u32>> = RefCell::new(HashMap::new());
 }
 
 /// The yaw and pitch from `eye` to `at`, vanilla's degrees (yaw 0 is +Z, 90 is -X).
@@ -65,39 +97,95 @@ pub(super) fn look(eye: [f64; 3], at: [f64; 3]) -> (f32, f32) {
     (yaw, pitch)
 }
 
-/// The next step from `from` toward `to` on ground `solid(x, y, z)` reads: where its feet go and whether it
-/// stands, or None when it can't go on (a wall over one block, a drop over `DROP`, or arrived).
-pub(super) fn step(
-    from: [f64; 3],
-    to: [f64; 3],
+/// A player's body for a tick, as its client moves it (the AI player has no client): `want` is the walk
+/// this tick (blocks, horizontal), `jump` starts a jump from the ground. A wall stops the walk; a step of one
+/// block is jumped (as a player's client does, holding forward into it); gravity and drag pull it down;
+/// it won't walk off a drop deeper than `DROP`. Its new feet, speed up and whether it stands.
+pub(super) fn physics(
+    at: [f64; 3],
+    vy: f64,
+    on_ground: bool,
+    want: [f64; 2],
+    jump: bool,
     solid: &dyn Fn(i32, i32, i32) -> bool,
-) -> Option<[f64; 3]> {
-    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
-    let flat = (dx * dx + dz * dz).sqrt();
-    if flat < 0.3 {
-        return None;
-    }
-    let k = WALK.min(flat) / flat;
-    let (nx, nz) = (from[0] + dx * k, from[2] + dz * k);
-    let (bx, bz) = (nx.floor() as i32, nz.floor() as i32);
-    let feet = from[1].floor() as i32;
-    let free = |y: i32| !solid(bx, y, bz) && !solid(bx, y + 1, bz);
-    // Level, one up (a jump), or down to the ground below.
-    let y = if free(feet) {
-        let mut y = feet;
-        while y > feet - DROP && !solid(bx, y - 1, bz) {
-            y -= 1;
-        }
-        if !solid(bx, y - 1, bz) {
-            return None;
-        }
-        y
-    } else if free(feet + 1) && !solid(bx, feet + 2, bz) {
-        feet + 1
-    } else {
-        return None;
+) -> ([f64; 3], f64, bool) {
+    const HALF: f64 = 0.3;
+    const HEIGHT: f64 = 1.8;
+    let (mut p, mut vy, mut ground) = (at, vy, on_ground);
+    // The cells a body at `p` fills.
+    let free = |p: [f64; 3]| {
+        let (y0, y1) = (
+            (p[1] + 1e-6).floor() as i32,
+            (p[1] + HEIGHT - 1e-6).floor() as i32,
+        );
+        [(-HALF, -HALF), (-HALF, HALF), (HALF, -HALF), (HALF, HALF)]
+            .iter()
+            .all(|(dx, dz)| {
+                let (bx, bz) = ((p[0] + dx).floor() as i32, (p[2] + dz).floor() as i32);
+                (y0..=y1).all(|y| !solid(bx, y, bz))
+            })
     };
-    Some([nx, f64::from(y), nz])
+    let under = |p: [f64; 3], depth: i32| {
+        let y = (p[1] - 1e-6).floor() as i32;
+        (0..depth).any(|d| {
+            [(-HALF, -HALF), (-HALF, HALF), (HALF, -HALF), (HALF, HALF)]
+                .iter()
+                .any(|(dx, dz)| {
+                    solid(
+                        (p[0] + dx).floor() as i32,
+                        y - d,
+                        (p[2] + dz).floor() as i32,
+                    )
+                })
+        })
+    };
+    if jump && ground {
+        vy = JUMP;
+        ground = false;
+    }
+    if want != [0.0, 0.0] {
+        let next = [p[0] + want[0], p[1], p[2] + want[1]];
+        if free(next) && (!ground || under(next, DROP)) {
+            p = next;
+        } else if ground
+            && !free(next)
+            && free([next[0], p[1] + 1.0, next[2]])
+            && free([p[0], p[1] + 1.0, p[2]])
+        {
+            // A step: jump it.
+            vy = JUMP;
+            ground = false;
+        }
+    }
+    if ground && !under(p, 1) {
+        ground = false;
+        vy = 0.0;
+    }
+    if !ground {
+        let ny = p[1] + vy;
+        // The highest block it passes the top of this tick, falling: it lands there.
+        let landing = (vy <= 0.0)
+            .then(|| {
+                let (from, to) = ((p[1] - 1e-6).floor() as i32, (ny - 1e-6).floor() as i32);
+                (to..=from)
+                    .rev()
+                    .find(|y| under([p[0], f64::from(*y) + 1.0, p[2]], 1))
+            })
+            .flatten();
+        if let Some(y) = landing {
+            p[1] = f64::from(y) + 1.0;
+            vy = 0.0;
+            ground = true;
+        } else if vy > 0.0 && !free([p[0], ny, p[2]]) {
+            vy = 0.0;
+        } else {
+            p[1] = ny;
+        }
+        if !ground {
+            vy = (vy - 0.08) * 0.98;
+        }
+    }
+    (p, vy, ground)
 }
 
 /// A uuid as the server writes it: 32 hex digits, dashes or not.
@@ -198,6 +286,11 @@ impl Game<'_> {
                     "food": g.food,
                     "dead": g.dead,
                     "game_mode": g.game_mode,
+                    "reflex": REFLEXES.with_borrow(|m| m.get(&uuid).map(|s| json!({
+                        "rules": s.rules.len(),
+                        "off": s.off.iter().collect::<Vec<_>>(),
+                        "last": s.last,
+                    }))),
                     "build": BUILDS.with_borrow(|b| b.get(&uuid).map(|b| json!({
                         "placing": b.placing,
                         "layer": b.layer,
@@ -219,6 +312,7 @@ impl Game<'_> {
 impl Game<'_> {
     /// Walks the AI players a step each (`poll_server_control`, every tick).
     pub(super) fn tick_ai_bodies(&mut self) {
+        self.tick_ai_reflexes();
         let builders: Vec<u128> = BUILDS.with_borrow(|b| {
             b.iter()
                 .filter(|(_, b)| b.placing)
@@ -231,29 +325,237 @@ impl Game<'_> {
         let walks: Vec<(u128, [f64; 3])> =
             WALKS.with_borrow(|w| w.iter().map(|(u, t)| (*u, *t)).collect());
         for (uuid, target) in walks {
-            let Some((from, dead)) = self
+            let Some(from) = self
                 .lan
                 .as_ref()
                 .and_then(|h| h.hub.guests.iter().find(|g| g.uuid == uuid && g.is_ai()))
-                .map(|g| (g.position, g.dead))
+                .map(|g| g.position)
             else {
                 WALKS.with_borrow_mut(|w| w.remove(&uuid));
                 continue;
             };
+            let (dx, dz) = (target[0] - from[0], target[2] - from[2]);
+            let flat = (dx * dx + dz * dz).sqrt();
+            if flat < 0.3 {
+                WALKS.with_borrow_mut(|w| w.remove(&uuid));
+                continue;
+            }
+            let k = WALK.min(flat) / flat;
+            WANT.with_borrow_mut(|w| {
+                let want = w.entry(uuid).or_default();
+                if want.0 == [0.0, 0.0] {
+                    want.0 = [dx * k, dz * k];
+                }
+            });
+        }
+        // Its body moves once a tick, as its client would.
+        // A dead AI player asks to respawn a second after, as a player clicks Respawn (and at once when it
+        // joined dead: its file says it died last time).
+        let dead: Vec<(u128, u32)> = self.lan.as_ref().map_or(Vec::new(), |h| {
+            h.hub
+                .guests
+                .iter()
+                .filter(|g| g.is_ai() && g.placed && g.dead)
+                .map(|g| (g.uuid, g.conn))
+                .collect()
+        });
+        DEAD.with_borrow_mut(|d| d.retain(|u, _| dead.iter().any(|(v, _)| v == u)));
+        for (uuid, conn) in dead {
+            let lain = DEAD.with_borrow_mut(|d| {
+                let n = d.entry(uuid).or_insert(0);
+                *n += 1;
+                *n
+            });
+            if lain == RESPAWN_AFTER {
+                self.guest_respawn(conn);
+                PHYS.with_borrow_mut(|m| m.remove(&uuid));
+                WALKS.with_borrow_mut(|w| w.remove(&uuid));
+            }
+        }
+        let bodies: Vec<(u128, [f64; 3], f32, f32, bool, bool)> =
+            self.lan.as_ref().map_or(Vec::new(), |h| {
+                h.hub
+                    .guests
+                    .iter()
+                    .filter(|g| g.is_ai() && g.placed)
+                    .map(|g| (g.uuid, g.position, g.yaw, g.pitch, g.on_ground, g.dead))
+                    .collect()
+            });
+        let wants = WANT.with_borrow_mut(std::mem::take);
+        for (uuid, at, yaw, pitch, on_ground, dead) in bodies {
+            if dead {
+                PHYS.with_borrow_mut(|m| m.remove(&uuid));
+                continue;
+            }
+            let (want, jump) = wants.get(&uuid).copied().unwrap_or_default();
+            let (vy, ground) = PHYS
+                .with_borrow(|m| m.get(&uuid).copied())
+                .unwrap_or((0.0, on_ground));
             let behaviours = self.res.behaviours();
             let world = &self.world;
             let solid = |x: i32, y: i32, z: i32| behaviours.is_solid(world.block(x, y, z));
-            match (!dead).then(|| step(from, target, &solid)).flatten() {
-                Some(next) => {
-                    let eye = [from[0], from[1] + 1.62, from[2]];
-                    let (yaw, _) = look(eye, [target[0], eye[1], target[2]]);
-                    if let Some(host) = self.lan.as_mut() {
-                        host.hub.ai_move(uuid, next, (yaw, 0.0), true);
-                    }
+            let (next, vy, ground) = physics(at, vy, ground, want, jump, &solid);
+            PHYS.with_borrow_mut(|m| m.insert(uuid, (vy, ground)));
+            if next == at && ground == on_ground {
+                continue;
+            }
+            // It faces where it walks.
+            let yaw = if want != [0.0, 0.0] {
+                (-want[0].atan2(want[1])).to_degrees() as f32
+            } else {
+                yaw
+            };
+            if let Some(host) = self.lan.as_mut() {
+                host.hub.ai_move(uuid, next, (yaw, pitch), ground);
+            }
+        }
+    }
+
+    /// Runs the AI players' reflexes once: a pass of their reaction rays, the first rule that fires (or the
+    /// one the model forced), done through its body.
+    fn tick_ai_reflexes(&mut self) {
+        use horizon_client::ai_reflex::{Act, Body, decide, forced};
+        use horizon_client::ai_vision::{Seen, grid, react, sphere};
+        let ids: Vec<u128> = REFLEXES.with_borrow(|m| m.keys().copied().collect());
+        for uuid in ids {
+            let Some(g) = self
+                .lan
+                .as_ref()
+                .and_then(|h| h.hub.guests.iter().find(|g| g.uuid == uuid && g.is_ai()))
+                .map(|g| {
+                    (
+                        g.position,
+                        g.previous_position,
+                        g.yaw,
+                        g.pitch,
+                        g.on_ground,
+                        g.health,
+                        g.food,
+                        g.dead,
+                        g.entity_id,
+                    )
+                })
+            else {
+                REFLEXES.with_borrow_mut(|m| m.remove(&uuid));
+                continue;
+            };
+            let (feet, before, yaw, pitch, on_ground, health, food, dead, own_id) = g;
+            if dead {
+                continue;
+            }
+            let standing = PHYS.with_borrow(|m| m.get(&uuid).is_none_or(|p| p.1));
+            let eye = [feet[0], feet[1] + 1.62, feet[2]];
+            let velocity = [
+                feet[0] - before[0],
+                feet[1] - before[1],
+                feet[2] - before[2],
+            ];
+            let mut seen = Vec::new();
+            for m in self
+                .mobs
+                .iter()
+                .filter(|m| !m.removed && m.id as i32 != own_id)
+            {
+                let p = [m.position.x, m.position.y, m.position.z];
+                if (0..3).any(|k| (p[k] - eye[k]).abs() > REACT_RANGE) {
+                    continue;
                 }
-                None => {
+                let (w, h) = (f64::from(m.width()) / 2.0, f64::from(m.height()));
+                seen.push(Seen {
+                    id: m.id as i32,
+                    kind: m.kind.id.to_string(),
+                    lo: [p[0] - w, p[1], p[2] - w],
+                    hi: [p[0] + w, p[1] + h, p[2] + w],
+                    velocity: [m.velocity.x, m.velocity.y, m.velocity.z],
+                });
+            }
+            for pr in self.creatures.projectiles.iter().filter(|p| !p.stuck) {
+                let p = [pr.position.x, pr.position.y, pr.position.z];
+                if (0..3).any(|k| (p[k] - eye[k]).abs() > REACT_RANGE) {
+                    continue;
+                }
+                seen.push(Seen {
+                    id: pr.id as i32,
+                    kind: pr.entity_type().to_owned(),
+                    lo: [p[0] - 0.25, p[1], p[2] - 0.25],
+                    hi: [p[0] + 0.25, p[1] + 0.5, p[2] + 0.25],
+                    velocity: [pr.velocity.x, pr.velocity.y, pr.velocity.z],
+                });
+            }
+            let in_lava = {
+                let b = self.world.block(
+                    feet[0].floor() as i32,
+                    feet[1].floor() as i32,
+                    feet[2].floor() as i32,
+                );
+                self.res.facts().get(b).name.ends_with("lava")
+            };
+            let body = Body {
+                feet,
+                lo: [feet[0] - 0.3, feet[1], feet[2] - 0.3],
+                hi: [feet[0] + 0.3, feet[1] + 1.8, feet[2] + 0.3],
+                velocity,
+                on_ground: on_ground && standing,
+                health: f64::from(health),
+                food: f64::from(food),
+                burning: false,
+                in_lava,
+                attack_ready: true,
+            };
+            let behaviours = self.res.behaviours();
+            let world = &self.world;
+            let solid = |x: i32, y: i32, z: i32| behaviours.is_solid(world.block(x, y, z));
+            let mut rays = grid(
+                f64::from(yaw),
+                f64::from(pitch),
+                90.0,
+                16,
+                9,
+                &[(REACT_RANGE, 1)],
+            );
+            rays.extend(sphere(64, REACT_RANGE));
+            let act = REFLEXES.with_borrow_mut(|m| {
+                let s = m.get_mut(&uuid)?;
+                let sightings = react(eye, &rays, &seen, &solid, 1.0, &mut s.noise);
+                if let Some((what, entity)) = s.forced.take() {
+                    return forced(what, &body, &sightings, entity).map(|a| (None, a));
+                }
+                let active: Vec<_> = s
+                    .rules
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !s.off.contains(i))
+                    .map(|(_, r)| *r)
+                    .collect();
+                decide(&active, &body, &sightings).map(|(i, a)| (Some(i), a))
+            });
+            let Some((rule, act)) = act else { continue };
+            REFLEXES.with_borrow_mut(|m| {
+                if let Some(s) = m.get_mut(&uuid) {
+                    s.last = Some(match rule {
+                        Some(i) => format!("rule {i}: {act:?}"),
+                        None => format!("forced: {act:?}"),
+                    });
+                }
+            });
+            match act {
+                Act::Attack(id) => {
+                    let _ = self.ai_act(uuid, &json!({ "do": "attack", "entity": id }));
+                }
+                Act::Jump => {
+                    WANT.with_borrow_mut(|w| w.entry(uuid).or_default().1 = true);
+                }
+                Act::Step(dir) => {
+                    // Off its walk while the reflex leads.
                     WALKS.with_borrow_mut(|w| w.remove(&uuid));
+                    WANT.with_borrow_mut(|w| {
+                        w.entry(uuid).or_default().0 = [dir[0] * WALK, dir[1] * WALK]
+                    });
                 }
+                Act::Block | Act::Eat | Act::Drink => {
+                    let _ = self.ai_act(uuid, &json!({ "do": "use_item" }));
+                }
+                Act::Wait => {}
             }
         }
     }
@@ -318,6 +620,7 @@ impl Game<'_> {
                     pillared: 0,
                     by_script: 0,
                     walked: false,
+                    pillar: None,
                 },
             )
         });
@@ -417,15 +720,19 @@ impl Game<'_> {
                         feet[1].floor() as i32,
                         feet[2].floor() as i32,
                     ];
-                    // The jump, then the block where its feet were.
-                    if let Some(host) = self.lan.as_mut() {
-                        host.hub.ai_move(
-                            uuid,
-                            [feet[0], feet[1] + 1.0, feet[2]],
-                            (0.0, 90.0),
-                            false,
-                        );
+                    // The jump, then the block where its feet were, once it is a block up.
+                    let base = BUILDS.with_borrow(|b| b.get(&uuid).and_then(|b| b.pillar));
+                    let Some(base) = base else {
+                        BUILDS
+                            .with_borrow_mut(|b| b.get_mut(&uuid).map(|b| b.pillar = Some(under)));
+                        WANT.with_borrow_mut(|w| w.entry(uuid).or_default().1 = true);
+                        return;
+                    };
+                    if feet[1] < f64::from(base[1]) + 1.0 {
+                        return;
                     }
+                    BUILDS.with_borrow_mut(|b| b.get_mut(&uuid).map(|b| b.pillar = None));
+                    let under = base;
                     let reply = self.ai_act(
                         uuid,
                         &json!({ "do": "place_block", "pos": under, "item": support }),
@@ -584,6 +891,80 @@ impl Game<'_> {
                 return json!({ "ok": true });
             }
             "plan_build" => return self.ai_plan_build(uuid, input),
+            "craft" => {
+                let Some(item) = input["item"].as_str() else {
+                    return json!({ "error": "craft which item?" });
+                };
+                let count = input["count"].as_u64().unwrap_or(1).min(64) as u32;
+                let table = pos();
+                return match self.ai_craft(uuid, item, count, table) {
+                    Ok(made) => json!({ "ok": true, "made": made }),
+                    Err(e) => json!({ "error": e }),
+                };
+            }
+            "set_reflexes" => {
+                let rules = match input["preset"].as_str() {
+                    Some(name) => match horizon_client::ai_reflex_presets::preset(name) {
+                        Some(rules) => rules,
+                        None => {
+                            return json!({ "error": format!("no preset {name:?}: {}", horizon_client::ai_reflex_presets::described()) });
+                        }
+                    },
+                    None => input["rules"].clone(),
+                };
+                let rules = match horizon_client::ai_reflex::parse_rules(&rules) {
+                    Ok(r) => r,
+                    Err(e) => return json!({ "error": e }),
+                };
+                let n = rules.len();
+                REFLEXES.with_borrow_mut(|m| {
+                    m.insert(
+                        uuid,
+                        Reflexes {
+                            rules,
+                            off: Default::default(),
+                            forced: None,
+                            noise: horizon_client::ai_vision::Noise::new(
+                                uuid as u64 ^ (uuid >> 64) as u64,
+                            ),
+                            last: None,
+                        },
+                    )
+                });
+                return json!({ "ok": true, "rules": n });
+            }
+            "use_reflex" => {
+                return REFLEXES.with_borrow_mut(|m| {
+                    let state = m.entry(uuid).or_insert_with(|| Reflexes {
+                        rules: Vec::new(),
+                        off: Default::default(),
+                        forced: None,
+                        noise: horizon_client::ai_vision::Noise::new(uuid as u64 ^ (uuid >> 64) as u64),
+                        last: None,
+                    });
+                    if let Some(rule) = input["rule"].as_u64() {
+                        let rule = rule as usize;
+                        if rule >= state.rules.len() {
+                            return json!({ "error": format!("you have {} rules", state.rules.len()) });
+                        }
+                        if input["enabled"].as_bool().unwrap_or(true) {
+                            state.off.remove(&rule);
+                        } else {
+                            state.off.insert(rule);
+                        }
+                        return json!({ "ok": true });
+                    }
+                    let act = match horizon_client::ai_reflex::parse_rules(
+                        &json!([{ "when": "burning", "do": input["reflex"] }]),
+                    ) {
+                        Ok(r) => r[0].act,
+                        Err(e) => return json!({ "error": e }),
+                    };
+                    let entity = input["entity"].as_i64().and_then(|i| i32::try_from(i).ok());
+                    state.forced = Some((act, entity));
+                    json!({ "ok": true })
+                });
+            }
             "build" => {
                 return BUILDS.with_borrow_mut(|b| match b.get_mut(&uuid) {
                     Some(b) => {
@@ -671,29 +1052,80 @@ impl Game<'_> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn it_walks_up_one_and_down_three_and_stops_at_a_wall() {
-        // Flat ground at y 63 (feet at 64), a step at x 2, a wall from x 5.
-        let solid = |x: i32, y: i32, _z: i32| y <= 63 || (x >= 2 && y <= 64) || (x >= 5 && y <= 70);
-        let mut at = [0.5, 64.0, 0.5];
-        let mut ys = Vec::new();
-        while let Some(next) = step(at, [9.5, 64.0, 0.5], &solid) {
-            at = next;
-            ys.push(at[1]);
+    /// Runs its body `ticks` ticks walking east, from standing at `at`.
+    fn walk(
+        at: [f64; 3],
+        ticks: usize,
+        solid: &dyn Fn(i32, i32, i32) -> bool,
+    ) -> Vec<([f64; 3], bool)> {
+        let (mut p, mut vy, mut ground) = (at, 0.0, true);
+        let mut out = Vec::new();
+        for _ in 0..ticks {
+            (p, vy, ground) = physics(p, vy, ground, [WALK, 0.0], false, solid);
+            out.push((p, ground));
         }
-        assert!(ys.contains(&65.0), "up the step");
-        assert!(at[0] < 5.0 && at[0] > 4.0, "stopped at the wall: {at:?}");
-        // Down a drop of three, not four.
-        let pit = |depth: i32| {
-            move |x: i32, y: i32, _z: i32| if x >= 1 { y <= 63 - depth } else { y <= 63 }
+        out
+    }
+
+    #[test]
+    fn it_walks_jumps_a_step_and_stops_at_a_wall() {
+        // Ground at y 63 (feet at 64), a step at x 3, a wall from x 6.
+        let solid = |x: i32, y: i32, _z: i32| y <= 63 || (x >= 3 && y <= 64) || (x >= 6 && y <= 70);
+        let path = walk([0.5, 64.0, 0.5], 80, &solid);
+        // Never more than a jump's climb in a tick, never inside a block.
+        for w in path.windows(2) {
+            assert!(w[1].0[1] - w[0].0[1] <= JUMP + 1e-9, "{w:?}");
+        }
+        let top = path.iter().map(|(p, _)| p[1]).fold(f64::MIN, f64::max);
+        assert!(top > 65.0 && top < 65.3, "a jump of about 1.25: {top}");
+        let (end, standing) = *path.last().unwrap();
+        assert!(standing && end[1] == 65.0, "on the step: {end:?}");
+        assert!(
+            end[0] > 5.0 && end[0] <= 5.7,
+            "stopped by the wall: {end:?}"
+        );
+    }
+
+    #[test]
+    fn it_falls_with_gravity_and_wont_walk_off_a_cliff() {
+        // Standing in the air: it falls, about 0.08 more each tick, and lands on y 60.
+        let ground = |_x: i32, y: i32, _z: i32| y <= 59;
+        let (mut p, mut vy, mut on) = ([0.5, 70.0, 0.5], 0.0, true);
+        let mut ys = Vec::new();
+        for _ in 0..40 {
+            (p, vy, on) = physics(p, vy, on, [0.0, 0.0], false, &ground);
+            ys.push(p[1]);
+        }
+        assert!(ys[0] == 70.0 && ys[2] < ys[1] && ys[1] <= ys[0], "{ys:?}");
+        assert!(on && p[1] == 60.0, "landed: {p:?}");
+        // At a drop of 5 it stops at the edge; at a drop of 2 it walks on down.
+        let cliff = |depth: i32| {
+            move |x: i32, y: i32, _z: i32| if x >= 2 { y <= 63 - depth } else { y <= 63 }
         };
-        let down = step([0.9, 64.0, 0.5], [3.5, 64.0, 0.5], &pit(3)).unwrap();
-        assert_eq!(down[1], 61.0);
-        assert_eq!(step([0.9, 64.0, 0.5], [3.5, 64.0, 0.5], &pit(4)), None);
-        assert_eq!(
-            step([3.5, 64.0, 0.5], [3.6, 64.0, 0.5], &pit(0)),
-            None,
-            "arrived"
+        let (edge, _) = *walk([0.5, 64.0, 0.5], 40, &cliff(5)).last().unwrap();
+        assert!(
+            edge[0] < 2.4 && edge[1] == 64.0,
+            "at the edge, as a player stands: {edge:?}"
+        );
+        let (down, standing) = *walk([0.5, 64.0, 0.5], 40, &cliff(2)).last().unwrap();
+        assert!(down[0] > 4.0 && down[1] == 62.0 && standing, "{down:?}");
+    }
+
+    #[test]
+    fn a_jump_rises_and_lands_where_it_began() {
+        let ground = |_x: i32, y: i32, _z: i32| y <= 63;
+        let (mut p, mut vy, mut on) =
+            physics([0.5, 64.0, 0.5], 0.0, true, [0.0, 0.0], true, &ground);
+        assert!(!on && p[1] > 64.4, "up {p:?}");
+        let mut ticks = 1;
+        while !on {
+            (p, vy, on) = physics(p, vy, on, [0.0, 0.0], false, &ground);
+            ticks += 1;
+        }
+        assert_eq!(p[1], 64.0);
+        assert!(
+            (11..=13).contains(&ticks),
+            "a jump takes about 12 ticks: {ticks}"
         );
     }
 

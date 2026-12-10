@@ -808,6 +808,104 @@ impl Game<'_> {
         }
     }
 
+    /// An AI player crafts `count` of `item` as a player does: the recipe book places a recipe it knows in
+    /// its inventory's grid (or a crafting table's at `table`), a shift-click takes the result. What it made.
+    pub(in crate::game) fn ai_craft(
+        &mut self,
+        uuid: u128,
+        item: &str,
+        count: u32,
+        table: Option<[i32; 3]>,
+    ) -> Result<u32, String> {
+        let item = if item.contains(':') {
+            item.to_owned()
+        } else {
+            format!("minecraft:{item}")
+        };
+        let host = self.lan.as_ref().ok_or("no world")?;
+        let gi = host
+            .hub
+            .guests
+            .iter()
+            .position(|g| g.uuid == uuid)
+            .ok_or("not here")?;
+        let conn = host.hub.guests[gi].conn;
+        let held = |game: &Self| -> u32 {
+            game.lan.as_ref().map_or(0, |h| {
+                h.hub.guests[gi]
+                    .inventory
+                    .iter()
+                    .flatten()
+                    .filter(|s| *s.item == *item)
+                    .map(|s| s.count)
+                    .sum()
+            })
+        };
+        let index = &world_stations!(self).recipe_index;
+        let g = &self.lan.as_ref().unwrap().hub.guests[gi];
+        let recipes: Vec<i32> = index
+            .ids()
+            .filter(|id| index.result(id) == Some(item.as_str()) && g.recipe_book.knows(id))
+            .filter_map(|id| index.first_display(id))
+            .collect();
+        if recipes.is_empty() {
+            return Err(format!(
+                "you know no recipe for {item}: a recipe is learnt by getting what it takes (or one of it)"
+            ));
+        }
+        let container = match table {
+            Some(pos) => self
+                .lan_open_crafting_with(conn, pos, Vec::new())
+                .ok_or("that crafting table can't be opened from where you are")?,
+            None => 0,
+        };
+        let before = held(self);
+        for _ in 0..count.clamp(1, 64) {
+            let was = held(self);
+            for &recipe in &recipes {
+                self.lan_place_recipe(
+                    conn,
+                    &horizon_protocol::packets::recipes::PlaceRecipe {
+                        container,
+                        recipe,
+                        use_max: false,
+                    },
+                );
+                let take = play::ContainerClick {
+                    container,
+                    state: 0,
+                    slot: 0,
+                    button: 0,
+                    input: 1,
+                    changed: Vec::new(),
+                    carried: None,
+                };
+                if container == 0 {
+                    self.lan_inventory_click(conn, &take);
+                } else {
+                    self.lan_crafting_click(conn, &take);
+                }
+                if held(self) > was {
+                    break;
+                }
+            }
+            if held(self) <= was {
+                break;
+            }
+        }
+        self.guest_close_all(conn);
+        let made = held(self).saturating_sub(before);
+        if made == 0 {
+            return Err(match table {
+                None => format!(
+                    "made no {item}: it may need a crafting table (give its position), or more of what it takes"
+                ),
+                Some(_) => format!("made no {item}: you lack what it takes"),
+            });
+        }
+        Ok(made)
+    }
+
     /// `menu_transfer` for the guest's open mod menu in window `container`: the part of its
     /// type moves `recipe`'s ingredients itself (or, with `dry_run`, only says what that would
     /// do). None when no part answers, the window isn't the guest's mod menu, or no mod listens.
@@ -1493,12 +1591,16 @@ impl Game<'_> {
             .iter()
             .filter_map(|(c, p)| p.crafting.table.as_ref().map(|t| (*c, t.0, t.3)))
             .filter(|&(c, window, pos)| {
-                host.hub.guests.iter().find(|g| g.conn == c).is_some_and(|g| {
-                    host.hub.here(g)
-                        && !self
-                            .portable_station_valid(g, window)
-                            .unwrap_or_else(|| self.lan_table_valid(g, pos))
-                })
+                host.hub
+                    .guests
+                    .iter()
+                    .find(|g| g.conn == c)
+                    .is_some_and(|g| {
+                        host.hub.here(g)
+                            && !self
+                                .portable_station_valid(g, window)
+                                .unwrap_or_else(|| self.lan_table_valid(g, pos))
+                    })
             })
             .map(|(c, window, _)| (c, window))
             .collect();

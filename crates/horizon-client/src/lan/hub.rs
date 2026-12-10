@@ -4979,9 +4979,15 @@ impl Hub {
 
     fn apply_ai_changes(&mut self, ctx: &mut TickCtx, events: &mut Vec<HostEvent>) {
         // The AI player has no client to accept a teleport (a respawn, a command's): it is where it was sent.
+        // It has no inbox, so tickPlayer's start of a tick is here: resetPosition and the moves it counted
+        // (the movement checks measure a tick's moves from there, not from where it joined).
         for i in 0..self.guests.len() {
-            if self.guests[i].is_ai() && self.guests[i].awaiting_teleport.is_some() {
-                self.guests.update(i, |g| g.awaiting_teleport = None);
+            if self.guests[i].is_ai() {
+                self.guests.update(i, |g| {
+                    g.awaiting_teleport = None;
+                    g.first_good = g.position;
+                    g.known_moves = g.received_moves;
+                });
             }
         }
         for change in std::mem::take(&mut self.ai_queue) {

@@ -422,7 +422,7 @@ fn act(
             Ok("your skin changed".into())
         }
         "go_to" | "look_at" | "break_block" | "place_block" | "attack" | "use_item"
-        | "plan_build" | "build" | "stop" => {
+        | "plan_build" | "build" | "stop" | "set_reflexes" | "use_reflex" | "craft" => {
             let mut request = action.clone();
             request["uuid"] = json!(format!("{:032x}", me.uuid));
             let reply = ask(game, format!("ai-act {request}"))?;

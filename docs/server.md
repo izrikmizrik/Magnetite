@@ -836,7 +836,8 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   `"steve:slim"`...) or a player's (`"mojang:Name"`, `"ely:Name"`, signed by Mojang or Ely.by; vanilla clients show
   Ely.by's only with authlib-injector). The model may rename itself and take another player's skin while it plays:
   everyone sees the change at once, as with SkinsRestorer. Its uuid, name and skin stay in
-  `.horizon/ai-player.json`. Its body walks (a player's pace, up one block, down three), looks, breaks and places
+  `.horizon/ai-player.json`. Its body moves as a player's client moves one (walking pace, jumping a step,
+  gravity, never off a drop of more than three blocks; a dead one respawns a second later), looks, breaks and places
   blocks, attacks and uses items through the game's own path for a player's action, with its reach and rules. It
   builds by hand: a builder request laid out in layers (up, down from a ceiling, or from a side) with the
   materials of the whole build and of each layer, placed from its hotbar block by block; a block it can't walk
@@ -844,7 +845,12 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   Claude model it can `look`: a picture from its eyes for the model. Write what it should know in
   `.horizon/ai-knowledge/` (`.md`, `.txt`: lore, rules, places): it searches them when it wants (BM25 over
   paragraphs, read again when a file changes). A character for it goes in `.horizon/ai-role.md` (at most 8 KiB),
-  under its fixed rules: it shapes who it is and how it speaks, never what it may do.
+  under its fixed rules: it shapes who it is and how it speaks, never what it may do. Its reflexes run every tick
+  in the game, never waiting for the model: rules it sets (`set_reflexes`) or a ready set (`survivor`,
+  `fighter`, `builder`, `miner`, `explorer`, `peaceful`, `guard`), judged from a pass of its reaction rays, which
+  see entities through no wall and carry a small error that grows with distance, so a dodge or a crit sometimes
+  fails as a player's does. The model may force one at once or turn one off (`use_reflex`). It decides what to
+  craft (`craft`): through its recipe book, in its inventory or at a crafting table, for itself or for others.
 - **MCP over HTTP** (`POST /api/v1/mcp`). The same tools for an agent on another computer: give it the API's
   address and token (`.horizon/api.json`, or `[api] bind` and `token` for a fixed one) as an HTTP MCP server
   with the header `Authorization: Bearer <token>`. Claude Code: `claude mcp add --transport http magnetite
