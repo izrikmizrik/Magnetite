@@ -127,7 +127,19 @@ pub fn directions(n: u32) -> Vec<[i32; 3]> {
 /// The rays of the lights and the sky over `volume`: `per_source` rays from each source, and for the sky
 /// `sky_per_block` rays each way a block (so its square a block), down its direction, started a volume's
 /// height back up it so they come in slanted, through the sides too.
-pub fn rays(volume: &Volume, sources: &[Source], per_source: u32, sky: Option<Sky>, sky_per_block: i32) -> Vec<Ray> {
+/// What a source's rays carry together, in sources' energy: split over however many there are, so a
+/// light is as bright with 64 rays as with 512 (more only make it smoother). Picked so a torch's cell
+/// beside it comes out about 13 after [`smooth`] and [`level`], and the light falls off as the square of
+/// the distance, as light does.
+pub const SPREAD: u64 = 64;
+
+pub fn rays(
+    volume: &Volume,
+    sources: &[Source],
+    per_source: u32,
+    sky: Option<Sky>,
+    sky_per_block: i32,
+) -> Vec<Ray> {
     let dirs = directions(per_source);
     let mut out = Vec::new();
     for s in sources {
@@ -135,7 +147,7 @@ pub fn rays(volume: &Volume, sources: &[Source], per_source: u32, sky: Option<Sk
             out.push(Ray {
                 from: s.at,
                 dir: *d,
-                energy: s.energy,
+                energy: (u64::from(s.energy) * SPREAD / u64::from(per_source.max(1))) as u32,
                 steps: s.reach * (UNIT / STEP) as u32,
                 color: s.color,
             });
@@ -148,12 +160,17 @@ pub fn rays(volume: &Volume, sources: &[Source], per_source: u32, sky: Option<Sk
         // Long enough to cross the volume corner to corner, slanted.
         let across = (sx + sy + sz) as u32 * (UNIT / STEP) as u32 * 2;
         // Start a volume's height up its own direction back, so slanted rays enter through the sides too.
-        let back = i64::from(sy) * i64::from(UNIT) * i64::from(UNIT) / i64::from((-sky.dir[1]).max(1));
+        let back =
+            i64::from(sy) * i64::from(UNIT) * i64::from(UNIT) / i64::from((-sky.dir[1]).max(1));
         let n = sky_per_block.clamp(1, 16);
         let reach = sx.max(sz) + sy;
         for x in -reach * n..(sx + reach) * n {
             for z in -reach * n..(sz + reach) * n {
-                let top = [x * UNIT / n + UNIT / (2 * n), sy * UNIT, z * UNIT / n + UNIT / (2 * n)];
+                let top = [
+                    x * UNIT / n + UNIT / (2 * n),
+                    sy * UNIT,
+                    z * UNIT / n + UNIT / (2 * n),
+                ];
                 let off = |k: usize| (i64::from(sky.dir[k]) * back / i64::from(UNIT)) as i32;
                 let from = [top[0] - off(0), top[1] - off(1), top[2] - off(2)];
                 out.push(Ray {
@@ -179,7 +196,11 @@ fn cell_of(v: i32) -> i32 {
 pub fn trace(volume: &Volume, ray: &Ray, mut add: impl FnMut(usize, u32, [u32; 3])) {
     let mut pos = ray.from;
     let mut dir = ray.dir;
-    let mut color = [u32::from(ray.color[0]), u32::from(ray.color[1]), u32::from(ray.color[2])];
+    let mut color = [
+        u32::from(ray.color[0]),
+        u32::from(ray.color[1]),
+        u32::from(ray.color[2]),
+    ];
     let mut energy = ray.energy;
     let mut bounced = false;
     let mut cell = [cell_of(pos[0]), cell_of(pos[1]), cell_of(pos[2])];
@@ -247,7 +268,9 @@ pub fn trace(volume: &Volume, ray: &Ray, mut add: impl FnMut(usize, u32, [u32; 3
 /// Every ray on the CPU's threads: each thread sums its own rays, then the sums are added up (the same
 /// bits as one thread, or the GPU, since adds of whole numbers don't care for order).
 pub fn trace_cpu(volume: &Volume, rays: &[Ray]) -> Lit {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(16);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(16);
     let chunk = rays.len().div_ceil(threads).max(1);
     let parts: Vec<Lit> = std::thread::scope(|s| {
         let handles: Vec<_> = rays
@@ -267,7 +290,10 @@ pub fn trace_cpu(volume: &Volume, rays: &[Ray]) -> Lit {
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().expect("a light thread panicked")).collect()
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("a light thread panicked"))
+            .collect()
     });
     let mut lit = Lit::new(volume.cells());
     for p in parts {
@@ -281,10 +307,93 @@ pub fn trace_cpu(volume: &Volume, rays: &[Ray]) -> Lit {
     lit
 }
 
-/// A cell's light as a client shows it, 0 to 15: its energy over `full` (what counts as full light),
-/// capped.
+/// The sun at `day_time` (vanilla's ticks, 0 sunrise, 6000 noon), or the moon while the sun is down: its
+/// light's direction from vanilla's celestial angle (`DimensionType.timeOfDay`: the sun rises in the east,
+/// +x, and sets in the west), `energy` for the sun, an eighth of it, bluish, for the moon. Straight down at
+/// noon and midnight; level with the ground at sunrise and sunset gives nothing to trace.
+pub fn sky_at(day_time: i64, energy: u32) -> Option<Sky> {
+    let d = ((day_time.rem_euclid(24000)) as f64 / 24000.0 - 0.25).rem_euclid(1.0);
+    let angle = (d * 2.0 + (0.5 - (d * std::f64::consts::PI).cos() / 2.0)) / 3.0;
+    let a = angle * std::f64::consts::TAU;
+    // Where the sun is in the sky (a unit vector); its light travels the other way.
+    let sun = [-a.sin(), a.cos()];
+    let (pos, energy, color) = if sun[1] > 0.0 {
+        (sun, energy, [255, 250, 235])
+    } else {
+        ([-sun[0], -sun[1]], energy / 8, [150, 170, 255])
+    };
+    let u = f64::from(UNIT);
+    let dir = [
+        (-pos[0] * u).round() as i32,
+        (-pos[1] * u).round() as i32,
+        0,
+    ];
+    (dir[1] < -(UNIT / 32)).then_some(Sky { dir, energy, color })
+}
+
+/// A cell's light as a client shows it, 0 to 15: 15 times the square root of its energy over `full` (what
+/// counts as full light), capped. The root is how bright it looks: a quarter of the energy is half as
+/// bright, as the eye sees it.
 pub fn level(energy: u32, full: u32) -> u8 {
-    (u64::from(energy) * 15 / u64::from(full.max(1))).min(15) as u8
+    (u64::from(energy) * 225 / u64::from(full.max(1)))
+        .isqrt()
+        .min(15) as u8
+}
+
+/// Each cell's energy and colour averaged with its neighbours' (3 by 3 by 3, those inside `size`): the
+/// rays are few, so far from a light one cell is hit and the next missed; averaged, that is an even glow
+/// at the light's true strength there, and a single stray ray is too little to show. Integer, on the CPU
+/// after either tracer, so it is the same bits after the GPU's as after the CPU's.
+pub fn smooth(size: [i32; 3], lit: &Lit) -> Lit {
+    let [sx, sy, sz] = size.map(|v| v.max(0) as usize);
+    let cells = sx * sy * sz;
+    if cells == 0 || lit.energy.len() != cells {
+        return lit.clone();
+    }
+    // Four channels (energy and its colour), summed along x, then z, then y; each cell then over how many
+    // cells its sum took.
+    let mut a: Vec<[u64; 4]> = (0..cells)
+        .map(|i| {
+            let c = lit.rgb[i];
+            [
+                u64::from(lit.energy[i]),
+                u64::from(c[0]),
+                u64::from(c[1]),
+                u64::from(c[2]),
+            ]
+        })
+        .collect();
+    let mut b = vec![[0u64; 4]; cells];
+    let strides = [1, sx, sx * sz];
+    let lens = [sx, sz, sy];
+    for axis in 0..3 {
+        let (stride, len) = (strides[axis], lens[axis]);
+        for i in 0..cells {
+            let at = i / stride % len;
+            let mut s = a[i];
+            if at > 0 {
+                for k in 0..4 {
+                    s[k] += a[i - stride][k];
+                }
+            }
+            if at + 1 < len {
+                for k in 0..4 {
+                    s[k] += a[i + stride][k];
+                }
+            }
+            b[i] = s;
+        }
+        std::mem::swap(&mut a, &mut b);
+    }
+    let span = |at: usize, len: usize| 1 + u64::from(at > 0) + u64::from(at + 1 < len);
+    let mut out = Lit::new(cells);
+    for i in 0..cells {
+        let (x, z, y) = (i % sx, i / sx % sz, i / (sx * sz));
+        let n = span(x, sx) * span(z, sz) * span(y, sy);
+        out.energy[i] = (a[i][0] / n) as u32;
+        out.rgb[i] = [1, 2, 3].map(|k| (a[i][k] / n) as u32);
+    }
+    out
 }
 
 /// The colour of the light that reached a cell, each channel 0 to 255 (white where none did).
@@ -307,7 +416,9 @@ pub struct HipLight {
 impl HipLight {
     pub fn new(hip: std::sync::Arc<crate::hip::Hip>) -> Result<Self, crate::GpuError> {
         if HIP_LIGHT.is_empty() {
-            return Err(crate::GpuError::new("the HIP light kernel wasn't built (no HIP SDK)"));
+            return Err(crate::GpuError::new(
+                "the HIP light kernel wasn't built (no HIP SDK)",
+            ));
         }
         let module = hip.load_module(HIP_LIGHT)?;
         module.function("light_trace")?;
@@ -335,7 +446,8 @@ impl HipLight {
         let albedo_d = self.hip.upload(&albedo)?;
         let energy_d = self.hip.upload(&vec![0u32; cells])?;
         let rgb_d = self.hip.upload(&vec![0u32; cells * 3])?;
-        let mut count = i32::try_from(rays.len()).map_err(|_| crate::GpuError::new("too many rays"))?;
+        let mut count =
+            i32::try_from(rays.len()).map_err(|_| crate::GpuError::new("too many rays"))?;
         let [mut sx, mut sy, mut sz] = volume.size;
         let mut args: [*mut c_void; 9] = [
             rays_d.arg(),
@@ -406,10 +518,20 @@ mod tests {
                 v.set([7, y, z], [128, 128, 128]);
             }
         }
-        let torch = Source { at: at([3.5, 2.6, 5.5]), energy: 1 << 20, reach: 12, color: [255, 200, 120] };
+        let torch = Source {
+            at: at([3.5, 2.6, 5.5]),
+            energy: 1 << 20,
+            reach: 12,
+            color: [255, 200, 120],
+        };
         let lit = trace_cpu(&v, &rays(&v, &[torch], 256, None, 1));
         let e = |p: [i32; 3]| lit.energy[v.index(p).unwrap()];
-        assert!(e([4, 2, 5]) > e([6, 2, 5]), "{} {}", e([4, 2, 5]), e([6, 2, 5]));
+        assert!(
+            e([4, 2, 5]) > e([6, 2, 5]),
+            "{} {}",
+            e([4, 2, 5]),
+            e([6, 2, 5])
+        );
         assert!(e([6, 2, 5]) > 0);
         assert_eq!(e([8, 2, 5]), 0, "past the wall");
         assert_eq!(e([7, 2, 5]), 0, "in the wall itself");
@@ -435,7 +557,12 @@ mod tests {
             }
         };
         // A white light under the ceiling shining on the floor; the ceiling's cell beside it.
-        let light = Source { at: at([5.5, 5.5, 5.5]), energy: 1 << 20, reach: 14, color: [255, 255, 255] };
+        let light = Source {
+            at: at([5.5, 5.5, 5.5]),
+            energy: 1 << 20,
+            reach: 14,
+            color: [255, 255, 255],
+        };
         let mut a = room();
         grey(&mut a);
         let mut b = room();
@@ -471,21 +598,40 @@ mod tests {
                 }
             }
         }
-        let sun = Sky { dir: [-UNIT / 2, -(f64::from(UNIT) * 0.866) as i32, 0], energy: 1 << 16, color: [255, 250, 235] };
+        let sun = Sky {
+            dir: [-UNIT / 2, -(f64::from(UNIT) * 0.866) as i32, 0],
+            energy: 1 << 16,
+            color: [255, 250, 235],
+        };
         let lit = trace_cpu(&v, &rays(&v, &[], 0, Some(sun), 4));
         let e = |p: [i32; 3]| lit.energy[v.index(p).unwrap()];
         // The beam goes down and west from the hole, about 0.58 of a block west a block down: two blocks
         // under the roof it is at x 3 to 4 more than straight under the hole.
         assert!(e([4, 4, 5]) > 0);
-        assert!(e([3, 3, 5]) > e([5, 3, 5]), "{} {}", e([3, 3, 5]), e([5, 3, 5]));
+        assert!(
+            e([3, 3, 5]) > e([5, 3, 5]),
+            "{} {}",
+            e([3, 3, 5]),
+            e([5, 3, 5])
+        );
         // Under the roof away from the beam: dark (only the bounce off the floor).
-        assert!(e([9, 3, 9]) < e([3, 3, 5]) / 4, "{} {}", e([9, 3, 9]), e([3, 3, 5]));
+        assert!(
+            e([9, 3, 9]) < e([3, 3, 5]) / 4,
+            "{} {}",
+            e([9, 3, 9]),
+            e([3, 3, 5])
+        );
     }
 
     #[test]
     fn threads_give_the_bits_of_one_thread() {
         let v = room();
-        let s = Source { at: at([5.5, 3.5, 5.5]), energy: 1 << 20, reach: 12, color: [255, 180, 90] };
+        let s = Source {
+            at: at([5.5, 3.5, 5.5]),
+            energy: 1 << 20,
+            reach: 12,
+            color: [255, 180, 90],
+        };
         let rays = rays(&v, &[s], 300, None, 1);
         let mut one = Lit::new(v.cells());
         for r in &rays {
@@ -500,9 +646,86 @@ mod tests {
     }
 
     #[test]
+    fn the_sun_rises_in_the_east_and_the_moon_shines_at_night() {
+        let noon = sky_at(6000, 1000).unwrap();
+        assert_eq!(noon.dir, [0, -UNIT, 0]);
+        assert_eq!(noon.energy, 1000);
+        // Morning: the sun up in the east, its light going west and down.
+        let morning = sky_at(2000, 1000).unwrap();
+        assert!(morning.dir[0] < 0 && morning.dir[1] < 0, "{morning:?}");
+        // Afternoon: from the west, going east.
+        let evening = sky_at(10000, 1000).unwrap();
+        assert!(evening.dir[0] > 0 && evening.dir[1] < 0, "{evening:?}");
+        // Midnight: the moon straight up, an eighth as bright, bluish.
+        let night = sky_at(18000, 1000).unwrap();
+        assert_eq!(night.dir, [0, -UNIT, 0]);
+        assert_eq!(night.energy, 125);
+        assert!(night.color[2] > night.color[0]);
+        // Sunrise (vanilla's sun is a few degrees up at tick 0): low in the east, nearly level.
+        let dawn = sky_at(0, 1000).unwrap();
+        assert!(
+            dawn.dir[0] < -UNIT * 9 / 10 && dawn.dir[1] > -UNIT / 4,
+            "{dawn:?}"
+        );
+    }
+
+    #[test]
+    fn a_torch_is_as_bright_with_few_rays_as_many_and_a_stray_ray_shows_nothing() {
+        // An open box of air, a torch in the middle (emission 14 of 15).
+        let v = Volume::new([25, 25, 25]);
+        let torch = |n| {
+            let s = Source {
+                at: at([12.5, 12.625, 12.5]),
+                energy: (1 << 20) * 14 / 15,
+                reach: 14,
+                color: [255; 3],
+            };
+            let lit = smooth(v.size, &trace_cpu(&v, &rays(&v, &[s], n, None, 1)));
+            (0..12)
+                .map(|d| level(lit.energy[v.index([12 + d, 12, 12]).unwrap()], 4 << 20))
+                .collect::<Vec<_>>()
+        };
+        let (few, many) = (torch(64), torch(512));
+        // Bright beside it, falling as the square of the distance, about the same either way.
+        assert!((10..=13).contains(&many[1]), "{many:?}");
+        assert!(many[4] <= 4 && many[8] <= 2, "{many:?}");
+        for d in 0..12 {
+            assert!(few[d].abs_diff(many[d]) <= 1, "{few:?} {many:?}");
+        }
+        // One ray alone (one of 128 from a torch): averaged with its neighbours, at most a glimmer.
+        let one = Ray {
+            from: at([2.5, 12.5, 12.5]),
+            dir: [UNIT, 0, 0],
+            energy: (1 << 20) * 14 / 15 * SPREAD as u32 / 128,
+            steps: 14 * (UNIT / STEP) as u32,
+            color: [255; 3],
+        };
+        let lit = smooth(v.size, &trace_cpu(&v, &[one]));
+        assert!(lit.energy.iter().all(|e| level(*e, 4 << 20) <= 1));
+    }
+
+    #[test]
+    fn smoothing_keeps_an_even_field_and_spreads_a_spike() {
+        let size = [4, 3, 5];
+        let mut lit = Lit::new(60);
+        lit.energy.fill(270);
+        lit.rgb.fill([27, 54, 81]);
+        let s = smooth(size, &lit);
+        assert_eq!(s, lit, "an even field, edges and all");
+        let mut spike = Lit::new(60);
+        // Cell (1, 1, 2): x 1, z 2, y 1.
+        spike.energy[1 + 4 * (2 + 5)] = 2700;
+        let s = smooth(size, &spike);
+        assert_eq!(s.energy[1 + 4 * (2 + 5)], 100);
+        assert_eq!(s.energy.iter().filter(|e| **e > 0).count(), 27);
+    }
+
+    #[test]
     fn levels_cap_at_fifteen() {
         assert_eq!(level(0, 100), 0);
-        assert_eq!(level(50, 100), 7);
+        // A quarter the energy, half as bright.
+        assert_eq!(level(25, 100), 7);
+        assert_eq!(level(50, 100), 10);
         assert_eq!(level(1000, 100), 15);
         assert_eq!(tint(0, [0; 3]), [255; 3]);
     }
