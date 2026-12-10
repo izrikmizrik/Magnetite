@@ -88,6 +88,12 @@ pub fn tools() -> Vec<Value> {
             &["pos", "item"],
         ),
         tool(
+            "craft",
+            "Craft something as a player does, through your recipe book: in your inventory's 2x2 grid, or at a              crafting table near you (its pos). You decide what is worth making: tools, a table, torches, food, or              things for the players you help (then drop or give them). You must know the recipe: one is learnt              by getting what it takes.",
+            json!({ "item": { "type": "string" }, "count": { "type": "integer" }, "pos": xyz }),
+            &["item"],
+        ),
+        tool(
             "use_reflex",
             "Do one of your reflexes now, whatever its rules say: fight or retreat from an entity (by id, or the              nearest hostile), dodge what flies at you, block, eat, drink. Or turn one rule of your reflexes off and              on again (by its index in set_reflexes) without setting them all.",
             json!({
@@ -130,11 +136,16 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "set_reflexes",
-            "Replace your reflexes: rules the game runs every tick for you. Each rule: when (hostile_within, \
-             health_below, hunger_below, burning, falling, in_lava), its number, and what to do (fight with crits \
-             and shield, retreat, eat, drink, block, flee_to_water).",
-            json!({ "rules": { "type": "array", "items": { "type": "object" } } }),
-            &["rules"],
+            "Replace your reflexes: rules the game runs every tick for you, the first that fires acting. Each rule: \
+             {\"when\": hostile_within | arrow_incoming (ticks) | health_below | hunger_below | burning | falling | \
+             in_lava, \"value\": its number, \"do\": fight (crits) | retreat | dodge | block | eat | drink | \
+             flee_to_water}. Or a ready set by name, `preset`: survivor (balanced), fighter, builder, miner, explorer, \
+             peaceful (never attacks), guard (fights all it sees); then change it as you like.",
+            json!({
+                "rules": { "type": "array", "items": { "type": "object" } },
+                "preset": { "type": "string", "enum": ["survivor", "fighter", "builder", "miner", "explorer", "peaceful", "guard"] }
+            }),
+            &[],
         ),
     ]
 }
@@ -194,6 +205,14 @@ pub fn action(name: &str, input: &Value) -> Result<Option<Value>, String> {
             json!({ "do": name, "entity": input["entity"].as_i64().ok_or("attack which entity?")? })
         }
         "use_item" | "look" | "build" => json!({ "do": name }),
+        "craft" => {
+            let item = input["item"].as_str().ok_or("craft which item?")?;
+            let mut out = json!({ "do": name, "item": item, "count": input["count"].as_u64().unwrap_or(1).clamp(1, 64) });
+            if input.get("pos").is_some() {
+                out["pos"] = json!(pos()?);
+            }
+            out
+        }
         "use_reflex" => {
             if let Some(rule) = input["rule"].as_u64() {
                 let enabled = input["enabled"]
@@ -233,8 +252,13 @@ pub fn action(name: &str, input: &Value) -> Result<Option<Value>, String> {
             }
             json!({ "do": name, "skin": input })
         }
+        "set_reflexes" if input["preset"].is_string() => {
+            json!({ "do": name, "preset": input["preset"] })
+        }
         "set_reflexes" => {
-            let rules = input["rules"].as_array().ok_or("rules is a list")?;
+            let rules = input["rules"]
+                .as_array()
+                .ok_or("rules is a list, or a preset by name")?;
             if rules.len() > 32 {
                 return Err("32 reflexes at most".into());
             }
