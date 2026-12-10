@@ -8,6 +8,7 @@
 <title>Magnetite server</title>
 <link rel="icon" href="/mark.png">
 <link rel="stylesheet" href="/panel.css">
+<script src="/settings_help.js" defer></script>
 <script src="/panel.js" defer></script>
 </head>
 <body>
@@ -235,12 +236,27 @@
     <!-- Crash reports -->
     <section class="page" data-page="settings" hidden>
       <div class="toolbar">
+        <div class="segmented" id="settings-mode" role="group" aria-label="How settings are shown">
+          <button type="button" data-mode="plain" aria-pressed="true">Plain</button>
+          <button type="button" data-mode="raw" aria-pressed="false">Keys</button>
+          <button type="button" data-mode="file" aria-pressed="false">File</button>
+        </div>
+        <button type="button" class="ghost small" id="settings-lang" title="Language of the plain view">EN</button>
         <span class="faint" id="settings-count"></span>
         <span class="spacer"></span>
-        <button type="button" class="ghost small" id="settings-text">Open server.toml as text</button>
         <button type="button" class="primary small" id="settings-save" disabled>Save</button>
       </div>
       <div id="settings-cards" class="settings-cards"></div>
+      <article class="plate card viewer" id="settings-file" hidden>
+        <header class="card-head">
+          <h2 class="mono">server.toml</h2>
+          <span class="chip" id="settings-file-dirty" hidden>Changed</span>
+          <span class="spacer"></span>
+          <button type="button" class="ghost small" id="settings-file-reload">Reload</button>
+        </header>
+        <p class="file-check" id="settings-file-check" role="status"></p>
+        <textarea class="log editor" id="settings-file-text" spellcheck="false" aria-label="server.toml's text"></textarea>
+      </article>
     </section>
 
     <section class="page" data-page="load" hidden>

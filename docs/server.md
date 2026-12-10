@@ -679,6 +679,21 @@ line), and backups (list, back up now, restore with confirmation), with restart 
 the supervisor, so it is up exactly when the server is: starting a stopped server stays a command (or the
 service manager's job). Whitelist and bans go through the console for now.
 
+**Settings** show three ways, picked at the top of the page (the choice is kept): **Plain**, each setting
+under a plain name with a line on what it does and a tip where one helps, in English or Russian (the browser's
+language, or the EN/RU button; `panel/settings_help.js`), with choices as lists and the settings of sections
+the file doesn't write yet; **Keys**, each `section.key` and its value; **File**, `server.toml` as it is,
+comments and all, in the panel's editor, saved through the files API (checked, the old version kept).
+
+**A window of its own:** the launcher's Servers page opens the panel in `magnetite-panel`, a small Rust program
+beside the launcher that shows it in the system's WebView (WebView2 on Windows, WKWebView on macOS; not a
+browser engine of its own, no Electron), from the same page the server serves, so it looks and works the same.
+Its session cookie is its own (`%LOCALAPPDATA%\magnetite\panel-webview`). Without the program, or on Linux, the
+link opens in the browser.
+
+**Two servers on one computer** both ask for 127.0.0.1:8130: on loopback a panel whose port is taken listens
+on the next free one (up to 32 further) and says where in the log; its login links name the port it got.
+
 **Updates:** when a newer release is out, the panel says so with an Update button, which runs the same
 path as `horizon-server update` (section 7) and then shows how it went.
 
