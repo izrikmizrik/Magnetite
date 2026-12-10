@@ -5,6 +5,7 @@
 //! the CPU path. Backends are loaded from the driver at run time, so nothing
 //! here needs a GPU to build or start. See docs/design/server-content-delivery.md §8.3.
 pub mod aquifer;
+pub mod build;
 pub mod density;
 pub mod hip;
 pub mod noise;
