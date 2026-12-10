@@ -1,0 +1,24 @@
+[package]
+name = "magnetite-panel"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A server's web panel in a window of its own (the system's WebView: WebView2, WKWebView), opened by the launcher"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "magnetite-panel"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+png = "0.18"
+
+# The window: winit (the workspace's) and the system's WebView. On Linux it would need webkit2gtk, so there the
+# panel opens in the browser instead.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+winit = "0.30.13"
+wry = "0.58"
