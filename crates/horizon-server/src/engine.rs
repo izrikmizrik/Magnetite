@@ -317,7 +317,10 @@ impl Control {
 
     /// How long [`Self::ask`] waits for a reply; [`REPLY_TIMEOUT`] unless changed.
     pub fn set_reply_timeout(&self, wait: Duration) -> std::io::Result<()> {
-        self.writer.set_read_timeout(Some(wait))
+        // The reply is read through the reader's handle: a clone of the socket, which on Windows keeps
+        // its own timeout (a 2-million-block build's answer was cut at 30 s).
+        self.writer.set_read_timeout(Some(wait))?;
+        self.reader.get_ref().set_read_timeout(Some(wait))
     }
 
     pub fn ask(&mut self, line: &str) -> std::io::Result<serde_json::Value> {
