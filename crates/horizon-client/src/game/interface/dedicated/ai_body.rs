@@ -109,6 +109,9 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// Ticks each dead AI player has lain dead.
     static DEAD: RefCell<HashMap<u128, u32>> = RefCell::new(HashMap::new());
+    /// Ticks left of a food or a potion it started on: the server finishes the use (32 ticks for most), and
+    /// a use begun again before would start it over.
+    static USING: RefCell<HashMap<u128, u32>> = RefCell::new(HashMap::new());
     /// How its last place_block clicked (the block against, the face, the eye, the slot), for a build's
     /// report of a place that did not take.
     static LAST_PLACE: RefCell<String> = const { RefCell::new(String::new()) };
@@ -847,13 +850,36 @@ impl Game<'_> {
                         g.food,
                         g.dead,
                         g.entity_id,
+                        g.motion.as_ref().map_or(0, |m| m.fire_ticks),
+                        g.inventory.iter().take(9).cloned().collect::<Vec<_>>(),
                     )
                 })
             else {
                 REFLEXES.with_borrow_mut(|m| m.remove(&uuid));
                 continue;
             };
-            let (feet, before, yaw, pitch, on_ground, health, food, dead, own_id) = g;
+            let (
+                feet,
+                before,
+                yaw,
+                pitch,
+                on_ground,
+                health,
+                food,
+                dead,
+                own_id,
+                fire_ticks,
+                hotbar,
+            ) = g;
+            let using = USING.with_borrow_mut(|u| {
+                let left = u.get(&uuid).copied().unwrap_or(0).saturating_sub(1);
+                if left == 0 {
+                    u.remove(&uuid);
+                } else {
+                    u.insert(uuid, left);
+                }
+                left
+            });
             if dead {
                 continue;
             }
@@ -881,8 +907,40 @@ impl Game<'_> {
                 on_ground: on_ground && standing,
                 health: f64::from(health),
                 food: f64::from(food),
-                burning: false,
+                burning: fire_ticks > 0,
                 in_lava,
+                // While it burns: the nearest water within 8 blocks, a level up or down from its feet.
+                water: (fire_ticks > 0)
+                    .then(|| {
+                        let (x, y, z) = (
+                            feet[0].floor() as i32,
+                            feet[1].floor() as i32,
+                            feet[2].floor() as i32,
+                        );
+                        let mut best: Option<(i32, [i32; 3])> = None;
+                        for dx in -8..=8 {
+                            for dz in -8..=8 {
+                                for dy in -1..=1 {
+                                    let d = dx * dx + dz * dz + dy * dy;
+                                    if best.is_some_and(|b| b.0 <= d) {
+                                        continue;
+                                    }
+                                    let b = self.world.block(x + dx, y + dy, z + dz);
+                                    if self.res.facts().get(b).name.ends_with(":water") {
+                                        best = Some((d, [x + dx, y + dy, z + dz]));
+                                    }
+                                }
+                            }
+                        }
+                        best.map(|(_, c)| {
+                            [
+                                f64::from(c[0]) + 0.5,
+                                f64::from(c[1]),
+                                f64::from(c[2]) + 0.5,
+                            ]
+                        })
+                    })
+                    .flatten(),
                 attack_ready: true,
             };
             let behaviours = self.res.behaviours();
@@ -935,8 +993,83 @@ impl Game<'_> {
                         w.entry(uuid).or_default().0 = [dir[0] * WALK, dir[1] * WALK]
                     });
                 }
-                Act::Block | Act::Eat | Act::Drink => {
+                Act::Block => {
                     let _ = self.ai_act(uuid, &json!({ "do": "use_item" }));
+                }
+                Act::Eat | Act::Drink => {
+                    if matches!(act, Act::Drink) && in_lava {
+                        // Out first: toward a cell beside it that is not lava, jumping (a bank is a step up).
+                        let (x, y, z) = (
+                            feet[0].floor() as i32,
+                            feet[1].floor() as i32,
+                            feet[2].floor() as i32,
+                        );
+                        let mut out = None;
+                        for (dx, dz) in [
+                            (1, 0),
+                            (-1, 0),
+                            (0, 1),
+                            (0, -1),
+                            (1, 1),
+                            (1, -1),
+                            (-1, 1),
+                            (-1, -1),
+                        ] {
+                            let lava = |y: i32| {
+                                self.res
+                                    .facts()
+                                    .get(self.world.block(x + dx, y, z + dz))
+                                    .name
+                                    .ends_with("lava")
+                            };
+                            let free = |y: i32| {
+                                !blocks(self.res.behaviours(), self.world.block(x + dx, y, z + dz))
+                            };
+                            if !lava(y) && !lava(y + 1) && free(y + 1) && free(y + 2) {
+                                out = Some((dx, dz));
+                                break;
+                            }
+                        }
+                        if let Some((dx, dz)) = out {
+                            let n = f64::from(dx * dx + dz * dz).sqrt();
+                            WALKS.with_borrow_mut(|w| w.remove(&uuid));
+                            WANT.with_borrow_mut(|w| {
+                                *w.entry(uuid).or_default() =
+                                    ([f64::from(dx) / n * WALK, f64::from(dz) / n * WALK], true)
+                            });
+                        }
+                    }
+                    if using > 0 {
+                        continue;
+                    }
+                    // The food or the potion of its hotbar, in hand, used once: the server finishes it.
+                    let drink = matches!(act, Act::Drink);
+                    let pick = hotbar.iter().flatten().find(|s| {
+                        let potion = s.item.ends_with("potion");
+                        if drink {
+                            potion
+                        } else {
+                            !potion
+                                && !s.item.ends_with("milk_bucket")
+                                && self.consumable(s).is_some()
+                        }
+                    });
+                    let Some(stack) = pick else {
+                        REFLEXES.with_borrow_mut(|m| {
+                            if let Some(s) = m.get_mut(&uuid) {
+                                s.last = Some(format!(
+                                    "{act:?}: nothing to {} in its hotbar",
+                                    if drink { "drink" } else { "eat" }
+                                ));
+                            }
+                        });
+                        continue;
+                    };
+                    let item = stack.item.to_string();
+                    let reply = self.ai_act(uuid, &json!({ "do": "use_item", "item": item }));
+                    if reply.get("error").is_none() {
+                        USING.with_borrow_mut(|u| u.insert(uuid, 34));
+                    }
                 }
                 Act::Wait => {}
             }
