@@ -3579,7 +3579,9 @@ impl LauncherScreen {
                 "launcher/link",
                 "horizon.launcher.server.panel",
                 Action::ServerPanel,
-                server.running,
+                // Always: a server that is off is started by it, one starting waited for, then its panel opens
+                // (launcher_servers::panel_login).
+                true,
             ),
             (
                 "launcher/edit",
