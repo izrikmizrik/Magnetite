@@ -1,36 +1,44 @@
-Выпуск Magnetite 1.0.0 для ПК (Windows x86_64), Android и iOS.
-Magnetite 1.0.0 release for PC (Windows x86_64), Android, and iOS.
+Выпуск Magnetite 1.0.1 для ПК (Windows x86_64), Android и iOS.
+Magnetite 1.0.1 release for PC (Windows x86_64), Android, and iOS.
 
-## Что нового в 1.0.0 (с v0.1.2)
+## Что нового в 1.0.1 (с v1.0.0)
 
-- **Новый дизайн лаунчера (Magnetic Field):** тёмная обсидиановая палитра с индиго-акцентом, обновлённый сайдбар с фирменным знаком **M**, карточкой аккаунта, индикатором статуса и счётчиком активных модов.
-- **Исправлена вёрстка на широких экранах и в полноэкранном режиме:** центрированный интерфейс до `1120 dp` без пустой правой половины, полноширинный разделитель шапки, Hero-блок с водяным знаком и панелью быстрого запуска, 2-колоночная Bento-сетка на Главной и адаптивные 2–3-колоночные сетки для Модов, Профилей, Настроек и Аккаунтов.
-- **Графика, апскейлеры и сглаживание (ПК):** добавлены **AMD FSR 2, FSR 3 и FSR 4** (с загрузчиком ресурсов), выпадающий список сглаживания (AA) с безопасным откатом, исправлен краш **4x MSAA** и стабилизирован raw Vulkan dispatch в FSR 4.
-- **Иконки и брендинг:** новые фирменные иконки Magnetite для всех платформ (отдельно для релизных и CI/dev-сборок), а также знак бренда внутри лаунчера.
-- **Сборка и релизы:** полноценные релизы для `v1.0.0+` (без `Pre-release`), автоматическая нумерация dev-сборок от следующего патча и ускоренная сборка для ПК и iOS.
-- **Основа движка:** единый лаунчер-игра `magnetite.exe`, `horizon-client.exe`, CLI/MCP `horizon-ctl.exe`, вход через Microsoft / Ely.by / офлайн, профили с изолированными настройками и моды (контентные, WebAssembly с `horizon-wasm-std.wasm` и Lua).
+- **Свой сервер из лаунчера:** страница «Серверы» создаёт и запускает сервер на этом компьютере, показывает игроков, файлы (со встроенным редактором) и журнал действий.
+- **Веб-панель сервера** и **отдельное окно панели** (`magnetite-panel.exe`, без браузера): обзор, игроки, мир, консоль, файлы, нагрузка, резервные копии, журнал. Кнопка «Открыть веб-панель» сама запускает выключенный сервер. Занятый порт панели — панель берёт следующий свободный.
+- **Настройки сервера в трёх видах:** простой (по-русски: название, короткое объяснение, совет), ключи (`раздел.ключ` = значение) и файл `server.toml` в редакторе. Владелец сервера меняет любые настройки, включая ИИ-ассистента: провайдер, модель, базовую ссылку и ключ API (ключ хранится на сервере и обратно не показывается).
+- **ИИ на сервере (эксперимент):** ассистент в панели, который управляет сервером через инструменты (опасные действия ждут подтверждения), API для модов (`ask_ai`), фото мира, стройка через API с отменой; **ИИ-игрок** — виртуальный игрок с физикой обычного игрока: ходит, копает, строит, ставит столбы, спасается от падений, огня и лавы, бьёт и отступает.
+- **Стройка без лагов:** большие постройки ставятся по регионам, без ограничения на чанки и блоки; отмена собирается вне тика.
+- **Трассированный свет (эксперимент):** сервер считает освещение лучами от солнца и факелов (на CPU или видеокарте) и присылает его клиентам Magnetite, которые подкрашивают им блоки.
+- **Видеокарта на сервере (эксперимент, AMD HIP):** генерация чанков (шум, плотность, водоносные слои) бит в бит как на CPU, заранее по движению игроков; CPU — запасной путь.
+- **Контент от сервера:** сервер присылает игрокам свои ресурс-паки, 3D-модели (glTF) на сущностях и подписанные WebAssembly-моды; у каждого сервера свой профиль с его модами. Решение — за игроком (настройка «Моды от серверов»).
+- **API сервера:** именованные токены с ролями, MCP по HTTP, файловый API.
+- **Гайд по серверным модам** (`docs/magnetite/server-mods.md`).
 
 ### Установка
-- **Windows (`Magnetite-*-windows-x86_64.zip`):** распакуйте архив и запустите `magnetite.exe` (или `horizon-client.exe` / `horizon-ctl.exe`).
-- **Android (`Magnetite-*-android-arm64.apk`, Android 9+, arm64):** разрешите установку из неизвестных источников и откройте файл. Сборка подписана тестовым ключом проекта: следующие сборки ставятся поверх.
-- **iOS (`Magnetite-*-ios-unsigned.ipa`, iOS 16+):** ставится через SideStore, AltStore или TrollStore. Срок подписи показан в лаунчере.
+- **Windows (`Magnetite-*-windows-x86_64.zip`):** распакуйте архив и запустите `magnetite.exe`. Сервер: `horizon-server.exe`, его окно панели: `magnetite-panel.exe` (нужен WebView2, он есть в Windows 10/11).
+- **Android (`Magnetite-*-android-arm64.apk`, Android 9+, arm64):** разрешите установку из неизвестных источников и откройте файл. Ставится поверх 1.0.0.
+- **iOS (`Magnetite-*-ios-unsigned.ipa`, iOS 16+):** через SideStore, AltStore или TrollStore.
 
 Журнал игры можно отправить прямо из лаунчера («Поделиться журналом»).
 
 ---
 
-## What's New in 1.0.0 (since v0.1.2)
+## What's New in 1.0.1 (since v1.0.0)
 
-- **New Magnetic Field launcher design:** deep obsidian palette with an indigo accent, refreshed sidebar featuring the **M** brand mark, account card with status indicator, and active mod count badge.
-- **Fixed wide-screen and fullscreen layouts:** centered layout scaling up to `1120 dp` (eliminating the empty right-hand void), full-width header dividers, Home Hero card with brand watermark and launch dock, 2-column Bento grid, and responsive 2–3 column grids across Mods, Profiles, Settings, and Accounts.
-- **Graphics, upscalers & AA (PC):** added **AMD FSR 2, FSR 3, and FSR 4** (including asset downloader), anti-aliasing dropdown with safe fallback, fixed the **4x MSAA** crash, and stabilized raw Vulkan dispatch in FSR 4.
-- **Icons & branding:** new Magnetite icons across all platforms with distinct release and CI/dev variants, plus the vector brand mark inside the launcher.
-- **Build & releases:** full GitHub Releases for `v1.0.0+` (no longer marked pre-release), automatic next-patch versioning for dev builds, and faster PC/iOS builds.
-- **Core features:** unified `magnetite.exe`, standalone `horizon-client.exe`, `horizon-ctl.exe` (CLI/MCP), Microsoft / Ely.by / offline sign-in, isolated profiles, and mods (content, WebAssembly with bundled `horizon-wasm-std.wasm`, and Lua).
+- **Your own server from the launcher:** the Servers page creates and runs a server on this computer, with its players, files (built-in text editor) and action journal.
+- **Server web panel** and **a panel window of its own** (`magnetite-panel.exe`, no browser): overview, players, world, console, files, load, backups, journal. "Open web panel" starts a server that is off. A taken panel port moves the panel to the next free one.
+- **Server settings in three views:** plain (a name, a short explanation and a tip, translated), keys (`section.key` = value), and `server.toml` in an editor. The owner may change every setting, the AI assistant's provider, model, base URL and API key included (the key stays on the server and is never shown back).
+- **AI on the server (experiment):** a panel assistant that runs the server through tools (destructive ones wait for approval), a mod API (`ask_ai`), world photos, builds through the API with undo; an **AI player** with a player's physics that walks, mines, builds, pillars up, clutches falls, escapes fire and lava, and fights with hit-and-run.
+- **Lag-free builds:** big builds go region by region with no chunk or block limit; undo is merged off the tick.
+- **Traced light (experiment):** the server traces light from the sun and torches (CPU or GPU) and sends it to Magnetite clients, which tint blocks with it.
+- **GPU on the server (experiment, AMD HIP):** chunk generation (noise, density, aquifers) bit for bit with the CPU, ahead of players' movement; the CPU is the fallback.
+- **Server content:** a server sends its resource packs, glTF models on entities and signed WebAssembly mods; each server gets a profile with its mods. Players decide ("Mods from servers").
+- **Server API:** named tokens with roles, MCP over HTTP, a files API.
+- **Server mods guide** (`docs/magnetite/server-mods.md`).
 
 ### Installation
-- **Windows (`Magnetite-*-windows-x86_64.zip`):** unzip the archive and run `magnetite.exe` (or `horizon-client.exe` / `horizon-ctl.exe`).
-- **Android (`Magnetite-*-android-arm64.apk`, Android 9+, arm64):** allow installs from unknown sources and open the APK. Signed with the project's test key; later builds install over it.
-- **iOS (`Magnetite-*-ios-unsigned.ipa`, iOS 16+):** install through SideStore, AltStore, or TrollStore. The launcher shows when the signature expires.
+- **Windows (`Magnetite-*-windows-x86_64.zip`):** unzip and run `magnetite.exe`. The server is `horizon-server.exe`; its panel window is `magnetite-panel.exe` (needs WebView2, part of Windows 10/11).
+- **Android (`Magnetite-*-android-arm64.apk`, Android 9+, arm64):** allow installs from unknown sources and open the APK. Installs over 1.0.0.
+- **iOS (`Magnetite-*-ios-unsigned.ipa`, iOS 16+):** install through SideStore, AltStore, or TrollStore.
 
 The launcher's "Share the log" sends the game's log if needed.
