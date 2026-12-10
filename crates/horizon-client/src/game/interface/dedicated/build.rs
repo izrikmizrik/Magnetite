@@ -14,11 +14,13 @@
 //! and undos run one after another, in the order they came; each answers when it is done.
 
 use super::{Game, ServerState};
-use crate::game::builder_control::{ServerApply, plan_server_build};
+use crate::game::builder_control::{ServerApply, grid_region_apply, plan_server_build};
+use horizon_client::builder::grid::GridPlan;
 use horizon_client::builder::{self, BuildRequest};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -26,6 +28,8 @@ use std::time::{Duration, Instant};
 const MAX_CHUNKS: i64 = 32 * 32;
 /// The most blocks one build may change.
 pub(super) const MAX_BLOCKS: usize = 1 << 22;
+/// A region of a big build, each way in chunks: what is forced, planned and placed at once.
+const REGION_CHUNKS: i32 = 16;
 /// The game thread's time for builds in one tick: a tick has 50 ms.
 const BUDGET: Duration = Duration::from_millis(5);
 
@@ -40,7 +44,7 @@ enum Kind {
 /// Where a job is.
 enum Phase {
     /// The size of a build's area, on its thread.
-    Sizing(Receiver<Result<(Area, bool), String>>),
+    Sizing(Receiver<Result<(Area, bool, bool), String>>),
     /// The area is known; its chunks are forced and come.
     Waiting {
         until: Instant,
@@ -48,6 +52,33 @@ enum Phase {
     /// A road's or terraforming's ground, read column by column: the chunks left, the heights read.
     Ground(Vec<(i32, i32)>, HashMap<(i32, i32), i32>),
     /// The plan, on its thread.
+    Planning(Receiver<Result<ServerApply, String>>),
+    Applying(ServerApply),
+    /// A big build's grid and its regions, on its thread.
+    RegionPlanning(Receiver<Result<Arc<RegionPlan>, String>>),
+    /// A big build region by region: only the region's chunks forced, its blocks placed, then the next.
+    Region {
+        plan: Arc<RegionPlan>,
+        index: usize,
+        stage: RegionStage,
+        total: ServerApply,
+    },
+}
+
+/// A big build's grid plan, worked out once, and its cells by region.
+struct RegionPlan {
+    request: BuildRequest,
+    grid: GridPlan,
+    cells: Vec<u16>,
+    /// Each region's chunks and the grid cells in it with a block.
+    regions: Vec<(Area, Vec<u32>)>,
+    by: &'static str,
+    ms: f64,
+}
+
+/// Where a region is.
+enum RegionStage {
+    Waiting(Instant),
     Planning(Receiver<Result<ServerApply, String>>),
     Applying(ServerApply),
 }
@@ -78,6 +109,8 @@ impl Phase {
             Phase::Ground(..) => "ground",
             Phase::Planning(_) => "planning",
             Phase::Applying(_) => "applying",
+            Phase::RegionPlanning(_) => "planning regions",
+            Phase::Region { .. } => "region",
         }
     }
 }
@@ -104,6 +137,24 @@ fn follows_ground(request: &Value) -> bool {
 /// height follows the real one. The ground is a checkerboard, so flattening and smoothing change every
 /// column of their area, as they would on real, uneven ground.
 pub(super) fn chunk_area(request: &BuildRequest) -> Result<((i32, i32), (i32, i32)), String> {
+    sized_area(request).map(|(a, _)| a)
+}
+
+/// A request's chunks, and whether it goes region by region: a request the grid plans (boxes, shapes, on
+/// no ground) is sized from its grid's frame and has no limit; any other from its blocks, within
+/// [`MAX_CHUNKS`].
+fn sized_area(request: &BuildRequest) -> Result<(Area, bool), String> {
+    let flat = |_: i32, _: i32| None;
+    if let Some(grid) = horizon_client::builder::grid::grid_plan(request, &flat)
+        && grid.plan.grounds.is_empty()
+    {
+        let (lo, hi) = grid.world_bounds(request)?;
+        return Ok((((lo[0] >> 4, lo[2] >> 4), (hi[0] >> 4, hi[2] >> 4)), true));
+    }
+    blocks_area(request).map(|a| (a, false))
+}
+
+fn blocks_area(request: &BuildRequest) -> Result<Area, String> {
     let ground = |x: i32, z: i32| Some(if (x + z) & 1 == 0 { 60 } else { 70 });
     let intents = builder::rasterize(request, &ground, MAX_BLOCKS)?;
     let mut area: Option<((i32, i32), (i32, i32))> = None;
@@ -160,7 +211,7 @@ impl Game<'_> {
         let (tx, rx) = std::sync::mpsc::channel();
         let sized = request.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(chunk_area(&sized).map(|a| (a, ground)));
+            let _ = tx.send(sized_area(&sized).map(|(a, regions)| (a, ground, regions)));
         });
         self.queue(Kind::Build(Box::new(request)), Phase::Sizing(rx), reply);
         JOBS.with_borrow_mut(|j| {
@@ -289,7 +340,17 @@ impl Game<'_> {
             match &mut job.phase {
                 Phase::Sizing(rx) => match rx.try_recv() {
                     Ok(sized) => {
-                        let (area, ground) = sized?;
+                        let (area, ground, by_region) = sized?;
+                        // A grid build goes region by region whatever its size (one region when small), so it
+                        // has no limit of chunks or blocks.
+                        if by_region && !ground {
+                            let Kind::Build(request) = &job.kind else {
+                                return Err("an undo has no regions".into());
+                            };
+                            job.area = Some(area);
+                            job.phase = plan_regions_on_a_thread(request, area);
+                            continue;
+                        }
                         job.area = Some(area);
                         job.ground = ground;
                         job.forced = self.force_missing(area);
@@ -370,6 +431,90 @@ impl Game<'_> {
                         return Err("the build's planning stopped".into());
                     }
                 },
+                Phase::RegionPlanning(rx) => match rx.try_recv() {
+                    Ok(planned) => {
+                        let plan = planned?;
+                        let total = ServerApply::total(plan.by, plan.ms, plan.request.dry_run);
+                        if plan.regions.is_empty() {
+                            return Ok(Some(self.finish_server_apply(total)));
+                        }
+                        job.forced = self.force_missing(plan.regions[0].0);
+                        job.phase = Phase::Region {
+                            plan,
+                            index: 0,
+                            stage: RegionStage::Waiting(Instant::now() + Duration::from_secs(60)),
+                            total,
+                        };
+                    }
+                    Err(TryRecvError::Empty) => return Ok(None),
+                    Err(TryRecvError::Disconnected) => {
+                        return Err("the build's planning stopped".into());
+                    }
+                },
+                Phase::Region {
+                    plan,
+                    index,
+                    stage,
+                    total,
+                } => match stage {
+                    RegionStage::Waiting(deadline) => {
+                        let ((x0, z0), (x1, z1)) = plan.regions[*index].0;
+                        let loaded = (x0..=x1)
+                            .all(|x| (z0..=z1).all(|z| self.world.chunks.contains_key(&(x, z))));
+                        if !loaded && Instant::now() < *deadline {
+                            return Ok(None);
+                        }
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let (plan, i) = (Arc::clone(plan), *index);
+                        std::thread::spawn(move || {
+                            let _ = tx.send(grid_region_apply(
+                                &plan.request,
+                                &plan.grid,
+                                &plan.cells,
+                                &plan.regions[i].1,
+                            ));
+                        });
+                        *stage = RegionStage::Planning(rx);
+                    }
+                    RegionStage::Planning(rx) => match rx.try_recv() {
+                        Ok(planned) => {
+                            let mut work = planned?;
+                            work.updates = job.updates;
+                            *stage = RegionStage::Applying(work);
+                        }
+                        Err(TryRecvError::Empty) => return Ok(None),
+                        Err(TryRecvError::Disconnected) => {
+                            return Err("the build's region planning stopped".into());
+                        }
+                    },
+                    RegionStage::Applying(work) => {
+                        if !self.apply_server_slice(work, until)? {
+                            return Ok(None);
+                        }
+                        let RegionStage::Applying(done) =
+                            std::mem::replace(stage, RegionStage::Waiting(Instant::now()))
+                        else {
+                            unreachable!("matched above");
+                        };
+                        total.absorb(done);
+                        // This region's chunks go; the next region's come.
+                        for (x, z) in std::mem::take(&mut job.forced) {
+                            self.streaming
+                                .set_forced_area((x, z), (x, z), false, |_, _, _| {});
+                        }
+                        *index += 1;
+                        if *index == plan.regions.len() {
+                            let total = std::mem::take(total);
+                            let mut answer = self.finish_server_apply(total);
+                            if let Some(o) = answer.as_object_mut() {
+                                o.insert("regions".into(), json!(plan.regions.len()));
+                            }
+                            return Ok(Some(answer));
+                        }
+                        job.forced = self.force_missing(plan.regions[*index].0);
+                        *stage = RegionStage::Waiting(Instant::now() + Duration::from_secs(60));
+                    }
+                },
                 Phase::Applying(work) => {
                     if !self.apply_server_slice(work, until)? {
                         return Ok(None);
@@ -387,6 +532,65 @@ impl Game<'_> {
             }
         }
     }
+}
+
+/// Plans a big `request` on a thread of its own: its grid once (on the GPU when it can), then its cells
+/// with a block sorted into regions of [`REGION_CHUNKS`] chunks each way over `area`.
+fn plan_regions_on_a_thread(request: &BuildRequest, area: Area) -> Phase {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let request = request.clone();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let planned = (|| {
+            let flat = |_: i32, _: i32| None;
+            let grid = horizon_client::builder::grid::grid_plan(&request, &flat)
+                .ok_or("the build isn't one the grid plans")?;
+            let (cells, by) = horizon_client::builder::grid::cells(&grid.plan);
+            let rot = horizon_client::builder::normalize_rotation(request.rotation)?;
+            let ((x0, z0), (x1, z1)) = area;
+            let across = ((x1 - x0) / REGION_CHUNKS + 1, (z1 - z0) / REGION_CHUNKS + 1);
+            let mut regions: Vec<(Area, Vec<u32>)> = (0..across.0 * across.1)
+                .map(|r| {
+                    let (rx, rz) = (
+                        x0 + (r % across.0) * REGION_CHUNKS,
+                        z0 + (r / across.0) * REGION_CHUNKS,
+                    );
+                    (
+                        (
+                            (rx, rz),
+                            (
+                                (rx + REGION_CHUNKS - 1).min(x1),
+                                (rz + REGION_CHUNKS - 1).min(z1),
+                            ),
+                        ),
+                        Vec::new(),
+                    )
+                })
+                .collect();
+            for (i, &v) in cells.iter().enumerate() {
+                if v == 0 {
+                    continue;
+                }
+                let p = grid.world_pos(&request, rot, i);
+                let (rx, rz) = (
+                    ((p[0] >> 4) - x0) / REGION_CHUNKS,
+                    ((p[2] >> 4) - z0) / REGION_CHUNKS,
+                );
+                regions[(rx + rz * across.0) as usize].1.push(i as u32);
+            }
+            regions.retain(|r| !r.1.is_empty());
+            Ok(Arc::new(RegionPlan {
+                request,
+                grid,
+                cells,
+                regions,
+                by,
+                ms: started.elapsed().as_secs_f64() * 1000.0,
+            }))
+        })();
+        let _ = tx.send(planned);
+    });
+    Phase::RegionPlanning(rx)
 }
 
 /// Plans `request` on a thread of its own, on the ground read before.
@@ -425,7 +629,14 @@ mod tests {
                     { "op": "box", "from": [0, 64, 1000], "to": [0, 64, 1000], "block": "stone" }]
         }))
         .unwrap();
-        assert!(chunk_area(&huge).is_err());
+        // Boxes the grid plans: sized from its frame, any size (it goes region by region).
+        assert_eq!(sized_area(&huge).unwrap(), (((0, 0), (62, 62)), true));
+        // Blocks the grid doesn't plan (a road) past the limit: refused.
+        let long_road: BuildRequest = serde_json::from_value(json!({
+            "ops": [{ "op": "road", "points": [[0, 0], [1000, 0], [1000, 1000]], "width": 3, "block": "stone" }]
+        }))
+        .unwrap();
+        assert!(chunk_area(&long_road).is_err());
     }
 
     #[test]

@@ -2183,6 +2183,27 @@ pub(in crate::game) struct ServerApply {
 }
 
 impl ServerApply {
+    /// Takes in a region's finished work (a build done region by region): its counts, what it replaced
+    /// (one undo for the whole build) and its bounds.
+    pub(in crate::game) fn absorb(&mut self, done: ServerApply) {
+        self.placed += done.placed;
+        self.skipped += done.skipped;
+        self.previous.extend(done.previous);
+        for p in [done.lo, done.hi].into_iter().flatten() {
+            self.grow(p);
+        }
+    }
+
+    /// An empty total for a build done region by region, planned by `by` in `ms`.
+    pub(in crate::game) fn total(by: &'static str, ms: f64, dry: bool) -> Self {
+        ServerApply {
+            planned_by: by,
+            plan_ms: ms,
+            dry,
+            ..ServerApply::default()
+        }
+    }
+
     fn grow(&mut self, p: [i32; 3]) {
         self.lo = Some(
             self.lo
@@ -2209,6 +2230,41 @@ impl ServerApply {
 /// A dedicated server's build planned off the game thread: `ground` answers the surface height a road or
 /// terraforming follows (snapshotted in the ticks before). Pure: the same request and ground give the same
 /// plan on any thread.
+/// One region's share of a grid plan (`cells`, the GPU's or the CPU's threads'): the blocks of the grid
+/// cells `indices`, as `plan_server_build` would place them.
+pub(in crate::game) fn grid_region_apply(
+    request: &BuildRequest,
+    grid: &horizon_client::builder::grid::GridPlan,
+    cells: &[u16],
+    indices: &[u32],
+) -> std::result::Result<ServerApply, String> {
+    let rotation = normalize_rotation(request.rotation).map_err(|e| e.to_string())?;
+    let transforms = vec![(request.mirror, rotation)];
+    let left = indices
+        .iter()
+        .map(|&i| {
+            let i = i as usize;
+            let intent = horizon_client::builder::VoxelIntent {
+                block: grid.palette[usize::from(cells[i]) - 1].clone(),
+                filter: horizon_client::builder::FilterMode::All,
+                replace: None,
+            };
+            ApplyItem::Place(
+                grid.world_pos(request, rotation, i),
+                StagedIntent {
+                    intent,
+                    transforms: transforms.clone(),
+                },
+            )
+        })
+        .collect();
+    Ok(ServerApply {
+        left,
+        dry: request.dry_run,
+        ..ServerApply::default()
+    })
+}
+
 pub(in crate::game) fn plan_server_build(
     request: &BuildRequest,
     ground: &dyn Fn(i32, i32) -> Option<i32>,
