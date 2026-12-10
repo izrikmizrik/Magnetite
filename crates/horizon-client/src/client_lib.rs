@@ -43,7 +43,6 @@ pub use horizon_client_render::{
     terrain_model, test_block, test_instance_block, testgen, title_edition, touch_icons, trims, ui,
     vault, weather, widgets, world, worldborder, zip,
 };
-#[cfg(feature = "agent-control")]
 pub mod ai_clutch;
 pub mod ai_mining;
 pub mod ai_reflex;

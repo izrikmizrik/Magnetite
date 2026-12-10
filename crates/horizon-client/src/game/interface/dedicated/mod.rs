@@ -40,6 +40,30 @@ use std::{
 };
 
 mod ai_body;
+
+impl crate::game::Game<'_> {
+    /// The top solid block of a column in a loaded chunk (None: its chunk isn't loaded). Builds, the AI
+    /// player and the traced light all ask it, on every build profile.
+    pub(in crate::game) fn surface_y_at(&self, x: i32, z: i32) -> Option<i32> {
+        if !self.world.chunks.contains_key(&(x >> 4, z >> 4)) {
+            return None;
+        }
+        let facts = self.res.facts();
+        let top_above = self.world.world_surface(x, z, |s| facts.is_air(s));
+        Some((top_above - 1).max(self.world.bottom_y()))
+    }
+
+    /// Without Agent Control (the phones' build) there is no script to set a block: the AI player's hands
+    /// must reach it.
+    #[cfg(not(feature = "agent-control"))]
+    pub(in crate::game) fn set_block_by_script(
+        &mut self,
+        _pos: [i32; 3],
+        _state: &str,
+    ) -> std::result::Result<(), String> {
+        Err("this build sets no block by script".into())
+    }
+}
 mod ai_mine;
 mod ai_path;
 mod biome_regions;
