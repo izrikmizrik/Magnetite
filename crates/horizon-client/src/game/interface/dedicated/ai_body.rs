@@ -31,6 +31,12 @@ use std::collections::HashMap;
 const WALK: f64 = 4.317 / 20.0;
 /// The most blocks one hand build may have.
 const HAND_BUILD_BLOCKS: usize = 4096;
+/// Tries of a block the world refuses before a script sets it.
+const PLACE_TRIES: u32 = 3;
+/// Ticks a walk may get no nearer before it is given up.
+const WALK_STALLS: u32 = 40;
+/// Ticks a pillar's jump has to take it a block up (a jump lands in 12).
+const PILLAR_JUMP: u32 = 14;
 /// Ticks a dead AI player waits before it respawns.
 const RESPAWN_AFTER: u32 = 20;
 /// How far it drops to a lower ground on its own.
@@ -55,8 +61,12 @@ struct Building {
     by_script: usize,
     /// It walked toward the block now due and is still far.
     walked: bool,
-    /// The block under its feet as its pillar's jump began.
-    pillar: Option<[i32; 3]>,
+    /// What its hands last got back, placing (for its status).
+    last: Option<String>,
+    /// Tries of the block now due that the world refused (its own body in the way, a mob).
+    fails: u32,
+    /// The block under its feet as its pillar's jump began, and the ticks since.
+    pillar: Option<([i32; 3], u32)>,
 }
 
 /// An AI player's reflexes and what they keep between ticks.
@@ -87,6 +97,8 @@ thread_local! {
     /// How far each AI player has fallen since it last stood, and the water its bucket clutch left (to take
     /// back once it stands).
     pub(super) static FALL: RefCell<HashMap<u128, (f64, Option<[i32; 3]>)>> = RefCell::new(HashMap::new());
+    /// Where each walking AI player was when its walk last got nearer, and the ticks since.
+    static WALK_STALL: RefCell<HashMap<u128, ([f64; 3], f64, u32)>> = RefCell::new(HashMap::new());
     /// Ticks each dead AI player has lain dead.
     static DEAD: RefCell<HashMap<u128, u32>> = RefCell::new(HashMap::new());
 }
@@ -350,6 +362,7 @@ impl Game<'_> {
                         "stuck": b.stuck,
                         "pillared": b.pillared,
                         "set_by_script": b.by_script,
+                        "last": b.last,
                     }))),
                 }),
                 None => json!({ "ok": true, "here": false }),
@@ -387,8 +400,19 @@ impl Game<'_> {
             };
             let (dx, dz) = (target[0] - from[0], target[2] - from[2]);
             let flat = (dx * dx + dz * dz).sqrt();
-            if flat < 0.3 {
+            // A walk that gets no nearer for a while (a wall, a drop it won't take) is given up.
+            let stalled = WALK_STALL.with_borrow_mut(|s| {
+                let e = s.entry(uuid).or_insert((target, flat, 0));
+                if e.0 != target || flat < e.1 - 0.05 {
+                    *e = (target, flat, 0);
+                } else {
+                    e.2 += 1;
+                }
+                e.2 > WALK_STALLS
+            });
+            if flat < 0.3 || stalled {
                 WALKS.with_borrow_mut(|w| w.remove(&uuid));
+                WALK_STALL.with_borrow_mut(|s| s.remove(&uuid));
                 continue;
             }
             let k = WALK.min(flat) / flat;
@@ -914,6 +938,8 @@ impl Game<'_> {
                     by_script: 0,
                     walked: false,
                     pillar: None,
+                    fails: 0,
+                    last: None,
                 },
             )
         });
@@ -979,9 +1005,12 @@ impl Game<'_> {
             });
             if flat > 2.5 && walked == Some(false) {
                 let near = [c[0] + 2.0, c[2]];
+                // The ground there; its own level when that is far off (it is in a cave, a mine).
                 let ground = self
                     .surface_y_at(near[0].floor() as i32, near[1].floor() as i32)
-                    .map_or(feet[1], |y| f64::from(y + 1));
+                    .map(|y| f64::from(y + 1))
+                    .filter(|y| (y - feet[1]).abs() <= 3.0)
+                    .unwrap_or(feet[1]);
                 WALKS.with_borrow_mut(|w| w.insert(uuid, [near[0], ground, near[1]]));
                 return;
             }
@@ -1014,22 +1043,40 @@ impl Game<'_> {
                         feet[2].floor() as i32,
                     ];
                     // The jump, then the block where its feet were, once it is a block up.
-                    let base = BUILDS.with_borrow(|b| b.get(&uuid).and_then(|b| b.pillar));
-                    let Some(base) = base else {
-                        BUILDS
-                            .with_borrow_mut(|b| b.get_mut(&uuid).map(|b| b.pillar = Some(under)));
+                    let base = BUILDS.with_borrow_mut(|b| {
+                        let p = &mut b.get_mut(&uuid)?.pillar;
+                        if let Some((_, ticks)) = p {
+                            *ticks += 1;
+                        }
+                        *p
+                    });
+                    let Some((base, ticks)) = base else {
+                        BUILDS.with_borrow_mut(|b| {
+                            b.get_mut(&uuid).map(|b| b.pillar = Some((under, 0)))
+                        });
                         WANT.with_borrow_mut(|w| w.entry(uuid).or_default().1 = true);
                         return;
                     };
-                    if feet[1] < f64::from(base[1]) + 1.0 {
+                    // A jump that never takes it a block up (a ceiling over it): no pillar here.
+                    let up = feet[1] >= f64::from(base[1]) + 1.0;
+                    if !up && ticks < PILLAR_JUMP {
                         return;
                     }
                     BUILDS.with_borrow_mut(|b| b.get_mut(&uuid).map(|b| b.pillar = None));
                     let under = base;
-                    let reply = self.ai_act(
-                        uuid,
-                        &json!({ "do": "place_block", "pos": under, "item": support }),
-                    );
+                    let reply = if up {
+                        self.ai_act(
+                            uuid,
+                            &json!({ "do": "place_block", "pos": under, "item": support }),
+                        )
+                    } else {
+                        json!({ "error": "no room to jump" })
+                    };
+                    BUILDS.with_borrow_mut(|b| {
+                        if let Some(b) = b.get_mut(&uuid) {
+                            b.last = Some(format!("pillar at {under:?}: {reply}"));
+                        }
+                    });
                     if reply.get("error").is_none() {
                         BUILDS.with_borrow_mut(|b| {
                             if let Some(b) = b.get_mut(&uuid) {
@@ -1042,6 +1089,15 @@ impl Game<'_> {
                 }
             }
             // No way for its hands: a script sets it.
+            BUILDS.with_borrow_mut(|b| {
+                if let Some(b) = b.get_mut(&uuid)
+                    && !b.last.as_deref().is_some_and(|l| l.starts_with("pillar"))
+                {
+                    b.last = Some(format!(
+                        "{block_pos:?}: out of reach ({far:.1}) from {feet:?}"
+                    ));
+                }
+            });
             let set = self.set_block_by_script(block_pos, &block);
             BUILDS.with_borrow_mut(|b| {
                 if let Some(b) = b.get_mut(&uuid) {
@@ -1076,16 +1132,48 @@ impl Game<'_> {
                 &json!({ "do": "place_block", "pos": block_pos, "item": item }),
             )
         };
-        match reply.get("error").and_then(Value::as_str) {
-            Some(e) => stuck(format!("{block} at {block_pos:?}: {e}")),
-            None => BUILDS.with_borrow_mut(|b| {
-                if let Some(b) = b.get_mut(&uuid) {
+        if let Some(e) = reply.get("error").and_then(Value::as_str) {
+            stuck(format!("{block} at {block_pos:?}: {e}"));
+            return;
+        }
+        // The world says whether it took: a use that passed (its own body or a mob in the cell) is tried again
+        // a few times, then the block is set by script.
+        let now = self.world.block(block_pos[0], block_pos[1], block_pos[2]);
+        let placed = *self.res.facts().get(now).name == *item;
+        let fails = BUILDS.with_borrow_mut(|b| {
+            b.get_mut(&uuid).map_or(0, |b| {
+                if placed {
+                    b.fails = 0;
+                } else {
+                    b.fails += 1;
+                }
+                b.fails
+            })
+        });
+        BUILDS.with_borrow_mut(|b| {
+            if let Some(b) = b.get_mut(&uuid) {
+                b.last = Some(format!(
+                    "{block_pos:?}: {reply}{}",
+                    if placed { "" } else { ", not placed" }
+                ));
+            }
+        });
+        let by_script =
+            !placed && fails >= PLACE_TRIES && self.set_block_by_script(block_pos, &block).is_ok();
+        BUILDS.with_borrow_mut(|b| {
+            if let Some(b) = b.get_mut(&uuid) {
+                b.wait = PLACE_EVERY;
+                if placed || by_script {
                     b.next += 1;
                     b.walked = false;
-                    b.wait = PLACE_EVERY;
+                    b.fails = 0;
+                    b.by_script += usize::from(by_script);
+                } else if fails >= PLACE_TRIES {
+                    b.placing = false;
+                    b.stuck = Some(format!("{block} at {block_pos:?}: the world won't take it"));
                 }
-            }),
-        }
+            }
+        });
     }
 
     /// `ai-act`: one thing the AI player's body does.
