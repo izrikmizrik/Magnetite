@@ -67,6 +67,11 @@ struct Building {
     fails: u32,
     /// The block under its feet as its pillar's jump began, and the ticks since.
     pillar: Option<([i32; 3], u32)>,
+    /// A block in the cell now due that a hand cannot place into (leaves, a log) it is breaking first, and
+    /// the ticks left.
+    clearing: Option<([i32; 3], u32)>,
+    /// Blocks it broke out of the way.
+    cleared: usize,
 }
 
 /// An AI player's reflexes and what they keep between ticks.
@@ -104,6 +109,9 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// Ticks each dead AI player has lain dead.
     static DEAD: RefCell<HashMap<u128, u32>> = RefCell::new(HashMap::new());
+    /// How its last place_block clicked (the block against, the face, the eye, the slot), for a build's
+    /// report of a place that did not take.
+    static LAST_PLACE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// The yaw and pitch from `eye` to `at`, vanilla's degrees (yaw 0 is +Z, 90 is -X).
@@ -365,6 +373,7 @@ impl Game<'_> {
                         "stuck": b.stuck,
                         "pillared": b.pillared,
                         "set_by_script": b.by_script,
+                        "cleared": b.cleared,
                         "last": b.last,
                     }))),
                 }),
@@ -996,6 +1005,8 @@ impl Game<'_> {
                     walked: false,
                     pillar: None,
                     fails: 0,
+                    clearing: None,
+                    cleared: 0,
                     last: None,
                 },
             )
@@ -1057,7 +1068,14 @@ impl Game<'_> {
             && feet[2] - 0.3 < f64::from(block_pos[2] + 1)
             && feet[1] + 1.8 > f64::from(block_pos[1])
             && feet[1] < f64::from(block_pos[1] + 1);
-        if far > PLACE_REACH || in_body {
+        // A face it sees to place it against, as a player's click needs.
+        let seen = {
+            let behaviours = self.res.behaviours();
+            let world = &self.world;
+            let solid = |x: i32, y: i32, z: i32| blocks(behaviours, world.block(x, y, z));
+            super::ai_path::visible_support(block_pos, eye, &solid).is_some()
+        };
+        if far > PLACE_REACH || in_body || !seen {
             // Walk to a spot it reaches it from, off the build still to come, once, unless it walks already.
             if WALKS.with_borrow(|w| w.contains_key(&uuid)) {
                 return;
@@ -1221,6 +1239,60 @@ impl Game<'_> {
         } else {
             format!("minecraft:{item}")
         };
+        // What fills the cell (leaves, a log, stone) is broken first, as long as breaking takes, as a player
+        // clears the way: a hand places only into air, a fluid or what is replaceable (grass, snow).
+        let in_way = {
+            let behaviours = self.res.behaviours();
+            *self.res.facts().get(already).name != *item
+                && !behaviours.is_air(already)
+                && !behaviours.is_replaceable(already)
+        };
+        if in_way {
+            let facts = self.res.facts().get(already);
+            let (hardness, what) = (facts.hardness, facts.name.clone());
+            if hardness < 0.0 {
+                stuck(format!("{what} at {block_pos:?} cannot be broken"));
+                return;
+            }
+            let due = BUILDS.with_borrow(|b| {
+                b.get(&uuid)
+                    .and_then(|b| b.clearing)
+                    .filter(|c| c.0 == block_pos)
+                    .map(|c| c.1)
+            });
+            // By hand: what a hand harvests (wood, leaves, dirt) at its pace, the rest at a hand's slow one.
+            let left =
+                due.unwrap_or_else(|| super::ai_mine::dig_ticks(hardness, 1.0, hardness <= 2.0));
+            if left > 0 {
+                BUILDS.with_borrow_mut(|b| {
+                    if let Some(b) = b.get_mut(&uuid) {
+                        b.clearing = Some((block_pos, left - 1));
+                        b.last = Some(format!(
+                            "breaking {what} at {block_pos:?} out of the way, {left} ticks"
+                        ));
+                    }
+                });
+                return;
+            }
+            let reply = self.ai_act(uuid, &json!({ "do": "break_block", "pos": block_pos }));
+            let gone = self.world.block(block_pos[0], block_pos[1], block_pos[2]) != already;
+            BUILDS.with_borrow_mut(|b| {
+                if let Some(b) = b.get_mut(&uuid) {
+                    b.clearing = None;
+                    if gone {
+                        b.cleared += 1;
+                    } else {
+                        b.fails += 1;
+                    }
+                    b.last = Some(format!(
+                        "broke {what} at {block_pos:?} out of the way: {reply}"
+                    ));
+                }
+            });
+            if gone {
+                return;
+            }
+        }
         let reply = if *self.res.facts().get(already).name == *item {
             json!({ "ok": true })
         } else {
@@ -1251,7 +1323,11 @@ impl Game<'_> {
             if let Some(b) = b.get_mut(&uuid) {
                 b.last = Some(format!(
                     "{block_pos:?}: {reply}{}",
-                    if placed { "" } else { ", not placed" }
+                    if placed {
+                        String::new()
+                    } else {
+                        format!(", not placed ({})", LAST_PLACE.with_borrow(String::clone))
+                    }
                 ));
             }
         });
@@ -1493,35 +1569,45 @@ impl Game<'_> {
                 {
                     host.hub.guests.update(i, |g| g.selected = slot);
                 }
-                // Placed as a player clicks: on the face toward p of a solid neighbour, the one behind p as
-                // the eye sees it first, the one toward the eye last (none: against the one behind all the same).
+                // Placed as a player clicks: on the face toward p of a solid neighbour whose face the eye sees
+                // (a face turned away is one the server's reach check refuses: "Passed", nothing placed); with
+                // none, the one behind p first, then any (none: against the one behind all the same).
                 let behaviours = self.res.behaviours();
                 let f = {
+                    let solid =
+                        |x: i32, y: i32, z: i32| blocks(behaviours, self.world.block(x, y, z));
                     let toward = face_toward(p);
                     let behind = [-toward[0], -toward[1], -toward[2]];
-                    let mut sides = vec![behind];
-                    for k in 0..3 {
-                        for s in [-1, 1] {
-                            let mut d = [0; 3];
-                            d[k] = s;
-                            if d != toward && d != behind {
-                                sides.push(d);
-                            }
-                        }
-                    }
-                    sides.push(toward);
-                    sides
-                        .into_iter()
-                        .find(|d| {
-                            blocks(
-                                behaviours,
-                                self.world.block(p[0] + d[0], p[1] + d[1], p[2] + d[2]),
-                            )
+                    super::ai_path::visible_support(p, eye, &solid)
+                        .or_else(|| {
+                            [
+                                behind,
+                                [0, -1, 0],
+                                [0, 1, 0],
+                                [1, 0, 0],
+                                [-1, 0, 0],
+                                [0, 0, 1],
+                                [0, 0, -1],
+                            ]
+                            .into_iter()
+                            .find(|d| solid(p[0] + d[0], p[1] + d[1], p[2] + d[2]))
                         })
                         .unwrap_or(behind)
                 };
                 let against = [p[0] + f[0], p[1] + f[1], p[2] + f[2]];
                 let back = [-f[0], -f[1], -f[2]];
+                let against_name = self
+                    .res
+                    .facts()
+                    .get(self.world.block(against[0], against[1], against[2]))
+                    .name
+                    .clone();
+                LAST_PLACE.with_borrow_mut(|l| {
+                    *l = format!(
+                        "against {against:?} {against_name} face {back:?} eye [{:.2}, {:.2}, {:.2}] slot {slot}",
+                        eye[0], eye[1], eye[2]
+                    );
+                });
                 let c = center(against);
                 let point = [
                     c[0] + f64::from(back[0]) * 0.5,
