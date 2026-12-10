@@ -212,8 +212,8 @@ pub fn run(dir: &Path) -> Result<(), String> {
     crate::rcon::start(shared.clone())?;
     crate::query::start(shared.clone())?;
     match config.panel.address() {
-        Ok(Some(address)) => match crate::panel::start(shared.clone(), address) {
-            Ok(()) => note(
+        Ok(Some(asked)) => match crate::panel::start(shared.clone(), asked) {
+            Ok(address) => note(
                 &shared,
                 "INFO",
                 &format!(
@@ -223,7 +223,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
             Err(e) => note(
                 &shared,
                 "WARN",
-                &format!("The web panel can't listen on {address}: {e}"),
+                &format!("The web panel can't listen on {asked}: {e}"),
             ),
         },
         Ok(None) => {}

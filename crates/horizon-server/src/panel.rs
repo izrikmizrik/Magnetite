@@ -30,6 +30,8 @@ const SESSIONS: usize = 32;
 
 const PAGE: &str = include_str!("../panel/index.html");
 const SCRIPT: &str = include_str!("../panel/panel.js");
+/// The Settings page's plain names, explanations and tips (English and Russian).
+const SETTINGS_HELP: &str = include_str!("../panel/settings_help.js");
 const STYLE: &str = include_str!("../panel/panel.css");
 
 /// The fonts and the mark the page uses, from horizon-theme (Geist and Bricolage Grotesque, SIL OFL).
@@ -81,6 +83,8 @@ fn asset(content_type: &'static str, body: &'static [u8]) -> Response {
 #[derive(Default)]
 pub struct Auth {
     address: Option<SocketAddr>,
+    /// Why the panel isn't up though `[panel] bind` names an address (it couldn't listen).
+    pub trouble: Option<String>,
     codes: Vec<(String, Instant)>,
     sessions: VecDeque<String>,
     failures: VecDeque<Instant>,
@@ -243,6 +247,9 @@ fn handle(shared: &Arc<Shared>, address: SocketAddr, request: &Request) -> Respo
         ("GET", "/panel.js") => {
             return Response::text(200, "text/javascript; charset=utf-8", SCRIPT);
         }
+        ("GET", "/settings_help.js") => {
+            return Response::text(200, "text/javascript; charset=utf-8", SETTINGS_HELP);
+        }
         ("GET", "/panel.css") => return Response::text(200, "text/css; charset=utf-8", STYLE),
         ("GET", _) if let Some((_, kind, body)) = ASSETS.iter().find(|(p, _, _)| *p == path) => {
             return asset(kind, body);
@@ -286,20 +293,63 @@ fn handle(shared: &Arc<Shared>, address: SocketAddr, request: &Request) -> Respo
     api::route(shared, request)
 }
 
-/// Starts the panel on `address`.
-pub fn start(shared: Arc<Shared>, address: SocketAddr) -> Result<(), String> {
-    let listener = TcpListener::bind(address).map_err(|e| e.to_string())?;
+/// How many ports after a busy loopback one the panel tries: two servers on one computer (the
+/// launcher's) both ask for 8130, and the second takes 8131.
+const NEXT_PORTS: u16 = 32;
+
+/// A listener on `address`, or on loopback the next free port after it when it is taken; the address it got.
+pub fn listen(address: SocketAddr) -> Result<(TcpListener, SocketAddr), String> {
+    match TcpListener::bind(address) {
+        Ok(l) => {
+            // The port it got (port 0 asks for any).
+            let got = l.local_addr().unwrap_or(address);
+            Ok((l, got))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && address.ip().is_loopback() => {
+            for port in (1..=NEXT_PORTS).filter_map(|n| address.port().checked_add(n)) {
+                let next = SocketAddr::new(address.ip(), port);
+                if let Ok(l) = TcpListener::bind(next) {
+                    return Ok((l, next));
+                }
+            }
+            Err(format!(
+                "{address} and the {NEXT_PORTS} ports after it are taken"
+            ))
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Starts the panel on `address` (the next free port when it is taken, on loopback): the address it is on.
+pub fn start(shared: Arc<Shared>, address: SocketAddr) -> Result<SocketAddr, String> {
+    let (listener, address) = match listen(address) {
+        Ok(got) => got,
+        Err(e) => {
+            shared.panel.lock().unwrap().trouble = Some(e.clone());
+            return Err(e);
+        }
+    };
     shared.panel.lock().unwrap().address = Some(address);
     http::serve(listener, move |request| {
         secure(handle(&shared, address, request))
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(address)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn a_taken_loopback_port_moves_the_panel_to_the_next_free_one() {
+        let (first, at) = listen("127.0.0.1:0".parse().unwrap()).unwrap();
+        let (_second, moved) = listen(at).unwrap();
+        assert_ne!(moved, at);
+        assert!(moved.port() > at.port() && moved.port() <= at.port() + NEXT_PORTS);
+        drop(first);
+    }
 
     /// docs/server.md section 6: a login link's code is "good for 10 minutes", and wrong codes are counted
     /// over a minute ("after 10 failed logins in a minute, logins are refused for a while").
