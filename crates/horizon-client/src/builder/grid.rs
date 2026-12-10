@@ -65,6 +65,42 @@ impl GridPlan {
         }
         Ok(out)
     }
+
+    /// The world position of grid cell `i` (`rot` from the request's rotation).
+    pub fn world_pos(&self, request: &BuildRequest, rot: i32, i: usize) -> [i32; 3] {
+        let t = transform_local(self.plan.position(i), request.mirror, rot);
+        [
+            request.origin[0] + t[0],
+            request.origin[1] + t[1],
+            request.origin[2] + t[2],
+        ]
+    }
+
+    /// The world box the grid's frame covers, lowest corner and highest: a quarter turn or a mirror keeps a
+    /// box a box, so its corners say.
+    pub fn world_bounds(&self, request: &BuildRequest) -> Result<([i32; 3], [i32; 3]), String> {
+        let rot = normalize_rotation(request.rotation)?;
+        let lo = self.plan.origin;
+        let hi = [0, 1, 2].map(|k| lo[k] + self.plan.size[k] as i32 - 1);
+        let mut out: Option<([i32; 3], [i32; 3])> = None;
+        for corner in 0..8 {
+            let p = [0, 1, 2].map(|k| if corner >> k & 1 == 0 { lo[k] } else { hi[k] });
+            let t = transform_local(p, request.mirror, rot);
+            let w = [
+                request.origin[0] + t[0],
+                request.origin[1] + t[1],
+                request.origin[2] + t[2],
+            ];
+            out = Some(match out {
+                None => (w, w),
+                Some((a, b)) => (
+                    [0, 1, 2].map(|k| a[k].min(w[k])),
+                    [0, 1, 2].map(|k| b[k].max(w[k])),
+                ),
+            });
+        }
+        out.ok_or_else(|| "an empty frame".to_owned())
+    }
 }
 
 fn single(spec: &BlockSpec) -> Option<&str> {
