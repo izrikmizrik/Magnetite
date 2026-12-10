@@ -851,6 +851,12 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   see entities through no wall and carry a small error that grows with distance, so a dodge or a crit sometimes
   fails as a player's does. The model may force one at once or turn one off (`use_reflex`). It decides what to
   craft (`craft`): through its recipe book, in its inventory or at a crafting table, for itself or for others.
+  A fall it would be hurt by it saves itself as a player does, from what its hotbar holds: water under it (taken
+  back once it stands), a wind charge, a cobweb, slime, a boat or hay, on the last tick its reach allows. It mines
+  (`mine`): a staircase down to a level or a branch mine with torches, each block at its pickaxe's real speed; it
+  knows only what its tunnel uncovers, digs out the ores it finds within reach, and stops before lava, water or
+  falling gravel. Each turn the model reads its sight in a few lines: what is near and which way, a projectile
+  coming at it, a drop ahead.
 - **MCP over HTTP** (`POST /api/v1/mcp`). The same tools for an agent on another computer: give it the API's
   address and token (`.horizon/api.json`, or `[api] bind` and `token` for a fixed one) as an HTTP MCP server
   with the header `Authorization: Bearer <token>`. Claude Code: `claude mcp add --transport http magnetite

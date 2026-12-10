@@ -94,6 +94,20 @@ pub fn tools() -> Vec<Value> {
             &["item"],
         ),
         tool(
+            "mine",
+            "Mine as a player does, from where you stand: `staircase` digs a stair down to `level` (walk it back              up), `branch` a branch mine at your level (a 1x2 tunnel `length` long, side branches `branch` long every              `spacing` blocks, a torch every `torch_every` if you have torches). It digs with your best pickaxe at              its real speed, digs out the ores it uncovers within reach, and stops by itself before lava, water or              falling gravel (your status says why). Underground you only know what you uncovered. `stop` stops it.              Diamonds are best near level -58, iron near 16, coal high up.",
+            json!({
+                "plan": { "type": "string", "enum": ["staircase", "branch", "stop"] },
+                "heading": { "type": "string", "enum": ["north", "south", "east", "west"] },
+                "level": { "type": "integer" },
+                "length": { "type": "integer" },
+                "spacing": { "type": "integer" },
+                "branch": { "type": "integer" },
+                "torch_every": { "type": "integer" }
+            }),
+            &["plan"],
+        ),
+        tool(
             "use_reflex",
             "Do one of your reflexes now, whatever its rules say: fight or retreat from an entity (by id, or the              nearest hostile), dodge what flies at you, block, eat, drink. Or turn one rule of your reflexes off and              on again (by its index in set_reflexes) without setting them all.",
             json!({
@@ -130,8 +144,11 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "use_item",
-            "Use the item in your hand (eat, drink, throw, shoot).",
-            json!({}),
+            "Use an item (eat, drink, throw, shoot, pour a bucket): the one in your hand, or `item` of your              hotbar taken in hand first; looking at the point `at` ([x, y, z]) first, if given.",
+            json!({
+                "item": { "type": "string" },
+                "at": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+            }),
             &[],
         ),
         tool(
@@ -204,7 +221,32 @@ pub fn action(name: &str, input: &Value) -> Result<Option<Value>, String> {
         "attack" => {
             json!({ "do": name, "entity": input["entity"].as_i64().ok_or("attack which entity?")? })
         }
-        "use_item" | "look" | "build" => json!({ "do": name }),
+        "use_item" => {
+            let mut out = json!({ "do": name });
+            for key in ["item", "at"] {
+                if let Some(v) = input.get(key) {
+                    out[key] = v.clone();
+                }
+            }
+            out
+        }
+        "look" | "build" => json!({ "do": name }),
+        "mine" => {
+            let mut out = json!({ "do": name, "plan": input["plan"].as_str().ok_or("mine how: staircase, branch or stop?")? });
+            for key in [
+                "heading",
+                "level",
+                "length",
+                "spacing",
+                "branch",
+                "torch_every",
+            ] {
+                if let Some(v) = input.get(key) {
+                    out[key] = v.clone();
+                }
+            }
+            out
+        }
         "craft" => {
             let item = input["item"].as_str().ok_or("craft which item?")?;
             let mut out = json!({ "do": name, "item": item, "count": input["count"].as_u64().unwrap_or(1).clamp(1, 64) });
@@ -292,8 +334,23 @@ pub fn news(events: &[Value], sees: &Value) -> String {
             out.push('\n');
         }
     }
+    // Its sight in lines, then the rest of its state as it is.
+    let mut state = sees.clone();
+    let lines = state
+        .as_object_mut()
+        .and_then(|o| o.remove("sees"))
+        .and_then(|s| s.as_array().cloned())
+        .unwrap_or_default();
+    if !lines.is_empty() {
+        out.push_str("Around you:\n");
+        for l in lines.iter().filter_map(Value::as_str) {
+            out.push_str("- ");
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
     out.push_str("You see now: ");
-    out.push_str(&sees.to_string());
+    out.push_str(&state.to_string());
     out
 }
 
@@ -398,5 +455,15 @@ mod tests {
         assert!(text.contains("<Alex> hi AI"));
         assert!(text.contains("[hurt] zombie, -4"));
         assert!(text.ends_with("You see now: {\"health\":16}"));
+        let text = news(
+            &[],
+            &json!({ "health": 16, "sees": ["zombie (id 7) 4 blocks ahead", "a drop of 6 blocks ahead"] }),
+        );
+        assert!(
+            text.ends_with(
+                "Around you:\n- zombie (id 7) 4 blocks ahead\n- a drop of 6 blocks ahead\nYou see now: {\"health\":16}"
+            ),
+            "{text}"
+        );
     }
 }
