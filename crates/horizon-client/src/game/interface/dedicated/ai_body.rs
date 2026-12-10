@@ -1077,7 +1077,14 @@ impl Game<'_> {
         }
     }
 
+    /// `plan_build` without Agent Control (the phones' build): no build planner there.
+    #[cfg(not(feature = "agent-control"))]
+    fn ai_plan_build(&mut self, _uuid: u128, _input: &Value) -> Value {
+        json!({ "error": "this build has no build planner" })
+    }
+
     /// `plan_build`: lays a build out in layers for its hands and says what it takes.
+    #[cfg(feature = "agent-control")]
     fn ai_plan_build(&mut self, uuid: u128, input: &Value) -> Value {
         use horizon_client::builder::layers::{Direction, layered};
         let direction = match input["direction"].as_str().map(Direction::parse) {
