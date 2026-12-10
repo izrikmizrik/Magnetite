@@ -1855,7 +1855,14 @@ impl Boot {
         };
         let (note, link) = servers.take();
         if let Some(url) = link {
-            (self.open_link)(&url);
+            // The panel in a window of its own (magnetite-panel); the browser when it isn't installed.
+            let name = self
+                .server_open
+                .as_ref()
+                .and_then(|d| d.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            horizon_client::launcher_servers::open_panel(&url, &name, &self.open_link);
         }
         let Some(note) = note else {
             return;
