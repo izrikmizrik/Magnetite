@@ -354,6 +354,10 @@ canvas.tall { width: 100%; height: 160px; display: block; }
 .toolbar .spacer { flex: 1; }
 .settings-cards { display: flex; flex-direction: column; gap: 20px; }
 .settings-cards .rows li { gap: 16px; flex-wrap: wrap; }
+.settings-cards .plain .row-main small { white-space: normal; }
+.settings-cards .plain .row-main .tip { color: var(--ink); opacity: 0.75; }
+.settings-cards .plain .row-main .tip::before { content: "💡 "; }
+.settings-cards .plain .row-main .key { font-size: 11px; color: var(--ink-60); }
 .settings-cards .field { width: min(280px, 100%); }
 .settings-cards input[type="number"] { width: 120px; }
 .experiments { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-soft) 40%, transparent); }

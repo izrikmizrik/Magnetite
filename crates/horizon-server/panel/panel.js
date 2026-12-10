@@ -196,7 +196,7 @@ function route() {
   if (page === "files" && !files.loaded) openFolder("");
   if (page === "load") refreshMinutes().then(renderLoad);
   if (page === "assistant") aboutAssistant();
-  if (page === "settings" && !Object.keys(settings.changes).length) renderSettings();
+  if (page === "settings" && !Object.keys(settings.changes).length && !(settings.mode === "file" && $("settings-file-text").value !== settings.file.saved)) renderSettings();
   if (state.status) renderUpdate(state.status.update);
   renderCharts();
 }
@@ -680,19 +680,65 @@ function renderLoad() {
 const LOCKED = ["engine", "panel", "api", "discord"];
 /// Settings that change how the game behaves: shown apart, off by default.
 const EXPERIMENTS = ["gpu.", "engine.parallel_tick", "entities.dab"];
-const settings = { changes: {} };
+const settings = {
+  changes: {},
+  /// plain: names, explanations and tips; raw: keys and values; file: server.toml in an editor.
+  mode: ["plain", "raw", "file"].includes(localStorage.getItem("settingsMode")) ? localStorage.getItem("settingsMode") : "plain",
+  /// The plain view's language: the browser's (Russian or Ukrainian: Russian), or the one picked.
+  lang: localStorage.getItem("settingsLang") || (/^(ru|uk)/.test(navigator.language || "") ? "ru" : "en"),
+  file: { saved: "", modified: 0 },
+};
+const HELP = typeof SETTINGS_HELP === "object" ? SETTINGS_HELP : { sections: {}, keys: {} };
+
+/// Words of the plain view in its language.
+const SETTINGS_WORDS = {
+  en: { changed: "changed", locked: "change it in server.toml on the server", asText: "edit in the File view", experiments: "Experiments", expNote: "change how the game behaves · off by default" },
+  ru: { changed: "изменено", locked: "меняется только в server.toml на сервере", asText: "правится в режиме «Файл»", experiments: "Эксперименты", expNote: "меняют поведение игры · выключены по умолчанию" },
+};
+const words = () => SETTINGS_WORDS[settings.lang] || SETTINGS_WORDS.en;
+
+/// A setting's plain name, explanation and tip; a setting the help doesn't know: its key in words.
+function helpFor(key) {
+  const entry = HELP.keys[key];
+  const text = entry && (entry[settings.lang] || entry.en);
+  if (text) return { name: text[0], about: text[1], tip: text[2], choices: entry.choices };
+  const name = key.split(".").pop().replace(/[_-]+/g, " ");
+  return { name: cap(name), about: "", tip: "", choices: entry && entry.choices };
+}
+
+function sectionName(section) {
+  const entry = HELP.sections[section];
+  return (entry && (entry[settings.lang] || entry.en)) || cap(section.replace(/_/g, " "));
+}
+
+function settingsCount() {
+  const n = Object.keys(settings.changes).length;
+  $("settings-save").disabled = !n;
+  $("settings-count").textContent = n ? `${n} ${settings.mode === "plain" ? words().changed : "changed"}` : "";
+}
 
 function isExperiment(key) {
   return EXPERIMENTS.some((e) => (e.endsWith(".") ? key.startsWith(e) : key.startsWith(e)));
 }
 
-function settingInput(key, value, locked) {
+function settingInput(key, value, locked, choices) {
   const onChange = (v) => {
     if (v === value) delete settings.changes[key];
     else settings.changes[key] = v;
-    $("settings-save").disabled = !Object.keys(settings.changes).length;
-    $("settings-count").textContent = Object.keys(settings.changes).length ? `${Object.keys(settings.changes).length} changed` : "";
+    settingsCount();
   };
+  if (choices && typeof value === "string") {
+    const select = h("select", { class: "field", "aria-label": key, disabled: locked });
+    const names = Object.entries(choices);
+    if (!choices[value]) names.unshift([value, { en: value, ru: value }]);
+    for (const [v, label] of names) {
+      const option = h("option", { value: v }, label[settings.lang] || label.en || v);
+      option.selected = v === value;
+      select.append(option);
+    }
+    select.addEventListener("change", () => onChange(select.value));
+    return select;
+  }
   if (typeof value === "boolean") {
     const input = h("input", { type: "checkbox", role: "switch", class: "switch", "aria-label": key, disabled: locked });
     input.checked = value;
@@ -711,15 +757,127 @@ function settingInput(key, value, locked) {
     input.addEventListener("input", () => onChange(input.value));
     return input;
   }
-  return h("span", { class: "faint" }, "edit server.toml as text");
+  return h("span", { class: "faint" }, settings.mode === "plain" ? words().asText : "edit server.toml as text");
 }
 
 function renderSettings() {
+  for (const b of $("settings-mode").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.mode === settings.mode));
+  $("settings-lang").textContent = settings.lang.toUpperCase();
+  $("settings-lang").hidden = settings.mode !== "plain";
+  $("settings-cards").hidden = settings.mode === "file";
+  $("settings-file").hidden = settings.mode !== "file";
+  settings.changes = {};
+  settingsCount();
+  if (settings.mode === "file") return loadSettingsFile();
+  if (settings.mode === "plain") return renderPlainSettings();
+  renderRawSettings();
+}
+
+/// Every setting the file has, and those the help knows a default for that it doesn't (a section isn't
+/// written while all of it is default): section, key, value.
+function settingRows() {
+  const config = state.config || {};
+  const rows = [];
+  const seen = new Set();
+  for (const [section, values] of Object.entries(config)) {
+    if (!values || typeof values !== "object" || Array.isArray(values)) continue;
+    for (const [name, value] of Object.entries(values)) {
+      if (value && typeof value === "object") continue;
+      const key = `${section}.${name}`;
+      seen.add(key);
+      rows.push([section, key, value]);
+    }
+  }
+  for (const [key, entry] of Object.entries(HELP.keys)) {
+    if (seen.has(key) || entry.def === undefined) continue;
+    rows.push([key.split(".")[0], key, entry.def]);
+  }
+  return rows;
+}
+
+function renderPlainSettings() {
+  if (!state.config) return;
+  const bySection = new Map(), experiments = [];
+  for (const [section, key, value] of settingRows()) {
+    const locked = LOCKED.includes(section);
+    const help = helpFor(key);
+    const row = h(
+      "li", {},
+      h("span", { class: "row-main" },
+        h("b", {}, help.name),
+        help.about && h("small", {}, help.about),
+        help.tip && h("small", { class: "tip" }, help.tip),
+        locked && h("small", {}, words().locked),
+        h("small", { class: "key mono" }, key)),
+      settingInput(key, value, locked, help.choices),
+    );
+    if (isExperiment(key)) experiments.push(row);
+    else {
+      if (!bySection.has(section)) bySection.set(section, []);
+      bySection.get(section).push(row);
+    }
+  }
+  const cards = [];
+  // The order the help lists the sections in (server and world first); others after, as they come.
+  const order = Object.keys(HELP.sections);
+  const rank = (s) => (order.includes(s) ? order.indexOf(s) : order.length);
+  const sorted = [...bySection].sort((a, b) => rank(a[0]) - rank(b[0]));
+  for (const [section, rows] of sorted) {
+    cards.push(h("article", { class: "plate card plain" }, h("header", { class: "card-head" }, h("h2", {}, sectionName(section))), h("ul", { class: "rows" }, rows)));
+  }
+  if (experiments.length) {
+    cards.push(h("article", { class: "plate card plain experiments" },
+      h("header", { class: "card-head" }, h("h2", {}, words().experiments), h("span", { class: "chip" }, words().expNote)),
+      h("ul", { class: "rows" }, experiments)));
+  }
+  $("settings-cards").replaceChildren(...cards);
+}
+
+// The file view: server.toml as it is, comments and all, in the panel's editor; saved through the files API, so
+// the server checks it and keeps the old version.
+async function loadSettingsFile() {
+  try {
+    const file = await api("GET", "/api/v1/files/read?path=server.toml");
+    settings.file = { saved: file.text, modified: file.modified };
+    $("settings-file-text").value = file.text;
+    $("settings-file-text").readOnly = !file.editable;
+    settingsFileCheck(file.editable ? "" : "Read only here.", true);
+    settingsFileChanged();
+  } catch (e) {
+    if (e instanceof SignedOut) show("signed-out");
+    settingsFileCheck(e.message, false);
+  }
+}
+
+function settingsFileCheck(text, ok) {
+  $("settings-file-check").textContent = text;
+  $("settings-file-check").className = "file-check " + (ok ? "ok" : "bad");
+}
+
+function settingsFileChanged() {
+  const dirty = $("settings-file-text").value !== settings.file.saved;
+  $("settings-file-dirty").hidden = !dirty;
+  $("settings-save").disabled = !dirty;
+}
+
+async function saveSettingsFile() {
+  const text = $("settings-file-text").value;
+  try {
+    const reply = await api("POST", "/api/v1/files/write", { path: "server.toml", text, modified: settings.file.modified });
+    settings.file = { saved: text, modified: reply.modified };
+    settingsFileCheck(reply.check + (reply.restart ? " · applies after a restart" : ""), true);
+    toast("Saved server.toml.");
+    settingsFileChanged();
+    await loadConfig();
+  } catch (e) {
+    if (e instanceof SignedOut) show("signed-out");
+    settingsFileCheck(e.message, false);
+  }
+}
+
+function renderRawSettings() {
   const config = state.config;
   if (!config) return;
-  settings.changes = {};
-  $("settings-save").disabled = true;
-  $("settings-count").textContent = "";
   const plain = [], experiments = [];
   for (const [section, values] of Object.entries(config)) {
     if (!values || typeof values !== "object" || Array.isArray(values)) continue;
@@ -752,6 +910,7 @@ function renderSettings() {
 }
 
 async function saveSettings() {
+  if (settings.mode === "file") return saveSettingsFile();
   const changes = { ...settings.changes };
   const reply = await act("PATCH", "/api/v1/config", { changes }, "Saved.");
   if (!reply) return;
@@ -1083,10 +1242,23 @@ function setUp() {
     });
   }
   $("settings-save").addEventListener("click", saveSettings);
-  $("settings-text").addEventListener("click", () => {
-    location.hash = "#files";
-    openFile("server.toml");
+  for (const b of $("settings-mode").querySelectorAll("button")) {
+    b.addEventListener("click", async () => {
+      if (b.dataset.mode === settings.mode) return;
+      const dirty = settings.mode === "file" ? $("settings-file-text").value !== settings.file.saved : Object.keys(settings.changes).length > 0;
+      if (dirty && !(await ask({ title: "Discard the changes?", text: "They aren't saved.", ok: "Discard", danger: true }))) return;
+      settings.mode = b.dataset.mode;
+      localStorage.setItem("settingsMode", settings.mode);
+      renderSettings();
+    });
+  }
+  $("settings-lang").addEventListener("click", () => {
+    settings.lang = settings.lang === "ru" ? "en" : "ru";
+    localStorage.setItem("settingsLang", settings.lang);
+    renderSettings();
   });
+  $("settings-file-text").addEventListener("input", settingsFileChanged);
+  $("settings-file-reload").addEventListener("click", loadSettingsFile);
   $("files-up").addEventListener("click", () => openFolder(files.folder.split("/").slice(0, -1).join("/")));
   $("file-text").addEventListener("input", fileChanged);
   $("file-save").addEventListener("click", saveFile);
