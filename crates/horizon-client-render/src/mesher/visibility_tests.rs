@@ -105,6 +105,7 @@ fn fixture(mut opaque: impl FnMut(i32, i32, i32) -> bool) -> Padded {
     let mut pad = Padded {
         blocks: vec![1; P * P * P],
         light: Vec::new(),
+        tint: Vec::new(),
     };
     for y in 0..16 {
         for z in 0..16 {
