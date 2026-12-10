@@ -984,6 +984,9 @@ pub fn allowed(role: &str, method: &str, path: &str) -> bool {
     }
 }
 
+/// How long a build or an undo may take: millions of blocks go a few milliseconds a tick.
+const BUILD_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 /// The API's routes, for the CLI (with the token) and the panel (with a session). Changes to players, the
 /// lists and the world go to the journal (`audit`).
 pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
@@ -1116,8 +1119,8 @@ fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
                 return Response::error(409, "the game isn't running right now");
             }
             match engine::Control::connect(&shared.dir).and_then(|mut c| {
-                // A big plan takes the game a while: it runs between ticks.
-                c.set_reply_timeout(std::time::Duration::from_secs(120))?;
+                // A big plan takes the game a while: it goes a slice a tick, so the server keeps its pace.
+                c.set_reply_timeout(BUILD_WAIT)?;
                 c.ask(&format!("build {plan}"))
             }) {
                 Ok(reply) if reply.get("error").is_some() => Response::json(422, &reply),
@@ -1134,7 +1137,7 @@ fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
                 return Response::error(409, "the game isn't running right now");
             }
             match engine::Control::connect(&shared.dir).and_then(|mut c| {
-                c.set_reply_timeout(std::time::Duration::from_secs(120))?;
+                c.set_reply_timeout(BUILD_WAIT)?;
                 c.ask(&format!("build-undo {steps}"))
             }) {
                 Ok(reply) if reply.get("error").is_some() => Response::json(422, &reply),

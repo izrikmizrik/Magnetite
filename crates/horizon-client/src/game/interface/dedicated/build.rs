@@ -2,43 +2,102 @@
 //! (`horizon_client::builder`, the same JSON as `horizon-ctl build`) for a dedicated server, so an agent
 //! builds through `POST /api/v1/world/build` or the server's MCP without a player in the world. It is the
 //! game's own build (`runtime/builder_control.rs`) run in the overworld as an operator: roads and
-//! terraforming read the ground, stairs and doors turn with a rotated build, a chunk that isn't loaded is
-//! skipped and counted, and the blocks a build replaced go on an undo stack (30 builds) until the server
-//! stops. Survival's item checks don't apply: the console builds.
+//! terraforming read the ground, stairs and doors turn with a rotated build, and the blocks a build replaced
+//! go on an undo stack (30 builds) until the server stops. Survival's item checks don't apply: the console
+//! builds.
 //!
-//! A server nobody plays on keeps no chunk loaded, so a build first forces the chunks of its area that
-//! aren't (as `/forceload add` does), waits for them over the next ticks (a minute at most), builds and lets
-//! them go again; the reply comes then. Chunks someone else forced stay forced.
+//! A build never stops the server for long, however big: the work that needs no world (the size of its
+//! area, its plan) runs on a thread of its own, and what reads or changes the world (the ground's height,
+//! the blocks) is done a slice at a time, [`BUDGET`] a tick at most. A server nobody plays on keeps no chunk
+//! loaded, so a build first forces the chunks of its area that aren't (as `/forceload add` does), waits for
+//! them (a minute at most) and lets them go once it is done; chunks someone else forced stay forced. Builds
+//! and undos run one after another, in the order they came; each answers when it is done.
 
 use super::{Game, ServerState};
-use horizon_client::builder::{self, BuildRequest, MAX_BUILD_BLOCKS};
+use crate::game::builder_control::{ServerApply, plan_server_build};
+use horizon_client::builder::{self, BuildRequest};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::sync::mpsc::Sender;
+use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-/// The most chunks one build may wait for.
+/// The most chunks one build may span.
 const MAX_CHUNKS: i64 = 32 * 32;
+/// The most blocks one build may change.
+pub(super) const MAX_BLOCKS: usize = 1 << 22;
+/// The game thread's time for builds in one tick: a tick has 50 ms.
+const BUDGET: Duration = Duration::from_millis(5);
 
-/// What waits for its chunks.
-enum Job {
-    Build(BuildRequest),
-    /// Undoing the last builds: the chunks they changed may have gone since.
+type Area = ((i32, i32), (i32, i32));
+
+/// What a job does.
+enum Kind {
+    Build(Box<BuildRequest>),
     Undo(usize),
 }
 
-/// A build or an undo waiting for its chunks.
-struct Waiting {
-    job: Job,
+/// Where a job is.
+enum Phase {
+    /// The size of a build's area, on its thread.
+    Sizing(Receiver<Result<(Area, bool), String>>),
+    /// The area is known; its chunks are forced and come.
+    Waiting {
+        until: Instant,
+    },
+    /// A road's or terraforming's ground, read column by column: the chunks left, the heights read.
+    Ground(Vec<(i32, i32)>, HashMap<(i32, i32), i32>),
+    /// The plan, on its thread.
+    Planning(Receiver<Result<ServerApply, String>>),
+    Applying(ServerApply),
+}
+
+struct Job {
+    kind: Kind,
     reply: Sender<String>,
-    /// The chunks this build forced, to let go of after.
+    phase: Phase,
+    area: Option<Area>,
+    ground: bool,
+    /// Block by block with every update (`"updates": true`), or whole sections at once (the default).
+    updates: bool,
+    /// The chunks this job forced, to let go of after.
     forced: Vec<(i32, i32)>,
-    area: ((i32, i32), (i32, i32)),
-    until: Instant,
+    started: Instant,
+    /// The game thread's longest slice for this job, and the ticks it took.
+    longest: Duration,
+    /// The phase the longest slice began in.
+    slowest: &'static str,
+    ticks: u32,
+}
+
+impl Phase {
+    fn name(&self) -> &'static str {
+        match self {
+            Phase::Sizing(_) => "sizing",
+            Phase::Waiting { .. } => "waiting",
+            Phase::Ground(..) => "ground",
+            Phase::Planning(_) => "planning",
+            Phase::Applying(_) => "applying",
+        }
+    }
 }
 
 thread_local! {
-    static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
+    static JOBS: RefCell<VecDeque<Job>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// Whether a request's ops follow the ground: a road or terraforming, at any depth.
+fn follows_ground(request: &Value) -> bool {
+    match request {
+        Value::Object(m) => {
+            matches!(
+                m.get("op").and_then(Value::as_str),
+                Some("road" | "terraform")
+            ) || m.values().any(follows_ground)
+        }
+        Value::Array(a) => a.iter().any(follows_ground),
+        _ => false,
+    }
 }
 
 /// The chunks a request touches, `(x0, z0)..=(x1, z1)`: its shapes on a made-up ground, since only their
@@ -46,7 +105,7 @@ thread_local! {
 /// column of their area, as they would on real, uneven ground.
 pub(super) fn chunk_area(request: &BuildRequest) -> Result<((i32, i32), (i32, i32)), String> {
     let ground = |x: i32, z: i32| Some(if (x + z) & 1 == 0 { 60 } else { 70 });
-    let intents = builder::rasterize(request, &ground, MAX_BUILD_BLOCKS)?;
+    let intents = builder::rasterize(request, &ground, MAX_BLOCKS)?;
     let mut area: Option<((i32, i32), (i32, i32))> = None;
     for pos in intents.keys() {
         let (cx, cz) = (pos[0] >> 4, pos[2] >> 4);
@@ -78,51 +137,76 @@ pub(super) fn undo_steps(text: &str) -> Result<usize, String> {
 }
 
 impl Game<'_> {
-    /// `build JSON`: the build, or with `dry_run` what it would place. Answers now when its chunks are
-    /// loaded, else once they are ([`Self::tick_builds`]).
+    /// `build JSON`: queued; it answers once done ([`Self::tick_builds`]).
     pub(super) fn build(&mut self, _state: &mut ServerState, text: &str, reply: Sender<String>) {
-        let answer = |v: Value| {
-            let _ = reply.send(v.to_string());
+        let value: Value = match serde_json::from_str(text.trim()) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ =
+                    reply.send(json!({ "error": format!("invalid build JSON: {e}") }).to_string());
+                return;
+            }
         };
-        let request: BuildRequest = match serde_json::from_str(text.trim()) {
+        let ground = follows_ground(&value);
+        let updates = value["updates"].as_bool().unwrap_or(false);
+        let request: BuildRequest = match serde_json::from_value(value) {
             Ok(r) => r,
-            Err(e) => return answer(json!({ "error": format!("invalid build JSON: {e}") })),
+            Err(e) => {
+                let _ =
+                    reply.send(json!({ "error": format!("invalid build JSON: {e}") }).to_string());
+                return;
+            }
         };
-        let area = match chunk_area(&request) {
-            Ok(a) => a,
-            Err(e) => return answer(json!({ "error": e })),
-        };
-        self.when_loaded(Job::Build(request), area, reply);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sized = request.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(chunk_area(&sized).map(|a| (a, ground)));
+        });
+        self.queue(Kind::Build(Box::new(request)), Phase::Sizing(rx), reply);
+        JOBS.with_borrow_mut(|j| {
+            if let Some(job) = j.back_mut() {
+                job.updates = updates;
+            }
+        });
     }
 
-    /// Runs `job` now when `area` is loaded, else forces its missing chunks and runs it once they came.
-    fn when_loaded(&mut self, job: Job, area: ((i32, i32), (i32, i32)), reply: Sender<String>) {
-        let forced = self.as_console_in_overworld(|g| g.force_missing(area));
-        if forced.is_empty() {
-            let _ = reply.send(self.run_job(job).to_string());
-            return;
-        }
-        WAITING.with_borrow_mut(|w| {
-            w.push(Waiting {
-                job,
+    /// `build-undo [STEPS]`: queued after the builds before it; it puts back what the last builds replaced,
+    /// once the chunks they changed are loaded again (a build lets go of the chunks it forced).
+    pub(super) fn build_undo(&mut self, text: &str, reply: Sender<String>) {
+        match undo_steps(text) {
+            Ok(steps) => self.queue(
+                Kind::Undo(steps),
+                Phase::Waiting {
+                    until: Instant::now(),
+                },
                 reply,
-                forced,
-                area,
-                until: Instant::now() + Duration::from_secs(60),
+            ),
+            Err(e) => {
+                let _ = reply.send(json!({ "error": e }).to_string());
+            }
+        }
+    }
+
+    fn queue(&mut self, kind: Kind, phase: Phase, reply: Sender<String>) {
+        JOBS.with_borrow_mut(|j| {
+            j.push_back(Job {
+                kind,
+                reply,
+                phase,
+                area: None,
+                ground: false,
+                updates: false,
+                forced: Vec::new(),
+                started: Instant::now(),
+                longest: Duration::ZERO,
+                slowest: "",
+                ticks: 0,
             })
         });
     }
 
-    fn run_job(&mut self, job: Job) -> Value {
-        let done = match job {
-            Job::Build(request) => self.as_console_in_overworld(|g| g.build_on_server(request)),
-            Job::Undo(steps) => self.as_console_in_overworld(|g| g.undo_on_server(steps)),
-        };
-        done.unwrap_or_else(|e| json!({ "error": e }))
-    }
-
     /// Forces the chunks of `area` that aren't loaded: the ones it forced.
-    fn force_missing(&mut self, ((x0, z0), (x1, z1)): ((i32, i32), (i32, i32))) -> Vec<(i32, i32)> {
+    fn force_missing(&mut self, ((x0, z0), (x1, z1)): Area) -> Vec<(i32, i32)> {
         let mut forced = Vec::new();
         for x in x0..=x1 {
             for z in z0..=z1 {
@@ -142,58 +226,178 @@ impl Game<'_> {
         forced
     }
 
-    /// Once a tick: the builds whose chunks came (or whose minute is up) run, answer, and let go of the
-    /// chunks they forced.
+    /// Once a tick: the first job goes on for at most [`BUDGET`] of the game thread, then the next if time
+    /// is left. A job answers when it is done.
     pub(super) fn tick_builds(&mut self) {
-        let all: Vec<Waiting> = WAITING.with_borrow_mut(std::mem::take);
-        if all.is_empty() {
+        let Some(mut job) = JOBS.with_borrow_mut(VecDeque::pop_front) else {
             return;
-        }
-        let now = Instant::now();
-        let mut due = Vec::new();
-        let mut wait = Vec::new();
-        for b in all {
-            let ((x0, z0), (x1, z1)) = b.area;
-            let loaded = self.as_console_in_overworld(|g| {
-                (x0..=x1).all(|x| (z0..=z1).all(|z| g.world.chunks.contains_key(&(x, z))))
-            });
-            if loaded || now > b.until {
-                due.push(b);
-            } else {
-                wait.push(b);
+        };
+        let until = Instant::now() + BUDGET;
+        loop {
+            let slice = Instant::now();
+            let phase = job.phase.name();
+            let step = self.as_console_in_overworld(|g| g.step_job(&mut job, until));
+            if slice.elapsed() > job.longest {
+                job.longest = slice.elapsed();
+                job.slowest = phase;
             }
-        }
-        WAITING.with_borrow_mut(|w| w.extend(wait));
-        for b in due {
-            let reply = self.run_job(b.job);
-            self.as_console_in_overworld(|g| {
-                for (x, z) in &b.forced {
-                    g.streaming
-                        .set_forced_area((*x, *z), (*x, *z), false, |_, _, _| {});
+            job.ticks += 1;
+            let finished = match step {
+                Ok(None) => {
+                    JOBS.with_borrow_mut(|j| j.push_front(job));
+                    return;
                 }
-            });
-            let _ = b.reply.send(reply.to_string());
+                Ok(Some(answer)) => answer,
+                Err(e) => json!({ "error": e }),
+            };
+            self.end_job(job, finished);
+            if Instant::now() >= until {
+                return;
+            }
+            match JOBS.with_borrow_mut(VecDeque::pop_front) {
+                Some(next) => job = next,
+                None => return,
+            }
         }
     }
 
-    /// `build-undo [STEPS]`: puts back what the last builds replaced, once the chunks they changed are
-    /// loaded again (a build lets go of the chunks it forced).
-    pub(super) fn build_undo(&mut self, text: &str, reply: Sender<String>) {
-        let steps = match undo_steps(text) {
-            Ok(n) => n,
-            Err(e) => {
-                let _ = reply.send(json!({ "error": e }).to_string());
-                return;
+    /// Lets go of the chunks a job forced and answers.
+    fn end_job(&mut self, job: Job, mut answer: Value) {
+        self.as_console_in_overworld(|g| {
+            for &(x, z) in &job.forced {
+                g.streaming
+                    .set_forced_area((x, z), (x, z), false, |_, _, _| {});
             }
-        };
-        match self.as_console_in_overworld(|g| g.undo_area(steps)) {
-            Some(area) => self.when_loaded(Job::Undo(steps), area, reply),
-            // Nothing to undo, or only blocks it didn't change: it says which.
-            None => {
-                let _ = reply.send(self.run_job(Job::Undo(steps)).to_string());
+        });
+        if let Some(o) = answer.as_object_mut()
+            && !o.contains_key("error")
+        {
+            o.insert("ticks".into(), json!(job.ticks));
+            o.insert(
+                "longest_slice_ms".into(),
+                json!(job.longest.as_secs_f64() * 1000.0),
+            );
+            o.insert("longest_slice_from".into(), json!(job.slowest));
+            o.insert("seconds".into(), json!(job.started.elapsed().as_secs_f64()));
+        }
+        let _ = job.reply.send(answer.to_string());
+    }
+
+    /// Takes `job` as far as it goes before `until`: its answer once done, None while it isn't.
+    fn step_job(&mut self, job: &mut Job, until: Instant) -> Result<Option<Value>, String> {
+        loop {
+            match &mut job.phase {
+                Phase::Sizing(rx) => match rx.try_recv() {
+                    Ok(sized) => {
+                        let (area, ground) = sized?;
+                        job.area = Some(area);
+                        job.ground = ground;
+                        job.forced = self.force_missing(area);
+                        job.phase = Phase::Waiting {
+                            until: Instant::now() + Duration::from_secs(60),
+                        };
+                    }
+                    Err(TryRecvError::Empty) => return Ok(None),
+                    Err(TryRecvError::Disconnected) => {
+                        return Err("the build's sizing stopped".into());
+                    }
+                },
+                Phase::Waiting { until: deadline } => {
+                    if job.area.is_none() {
+                        // An undo: its area is the builds it undoes, known now that the jobs before are done.
+                        let Kind::Undo(steps) = job.kind else {
+                            return Err("a build without its area".into());
+                        };
+                        let Some(area) = self.undo_area(steps) else {
+                            return Err("nothing to undo".into());
+                        };
+                        job.area = Some(area);
+                        job.forced = self.force_missing(area);
+                        *deadline = Instant::now() + Duration::from_secs(60);
+                    }
+                    let ((x0, z0), (x1, z1)) = job.area.expect("set above");
+                    let loaded = (x0..=x1)
+                        .all(|x| (z0..=z1).all(|z| self.world.chunks.contains_key(&(x, z))));
+                    if !loaded && Instant::now() < *deadline {
+                        return Ok(None);
+                    }
+                    job.phase = match &job.kind {
+                        Kind::Undo(steps) => {
+                            // The merge of millions of blocks goes off the tick, as a plan does.
+                            let popped = self.pop_undo(*steps)?;
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ =
+                                    tx.send(Ok(crate::game::builder_control::merge_undo(popped)));
+                            });
+                            Phase::Planning(rx)
+                        }
+                        Kind::Build(_) if job.ground => {
+                            let chunks = (x0..=x1)
+                                .flat_map(|x| (z0..=z1).map(move |z| (x, z)))
+                                .collect();
+                            Phase::Ground(chunks, HashMap::new())
+                        }
+                        Kind::Build(request) => plan_on_a_thread(request, HashMap::new()),
+                    };
+                }
+                Phase::Ground(chunks, heights) => {
+                    while let Some((cx, cz)) = chunks.pop() {
+                        for x in cx * 16..cx * 16 + 16 {
+                            for z in cz * 16..cz * 16 + 16 {
+                                if let Some(y) = self.surface_y_at(x, z) {
+                                    heights.insert((x, z), y);
+                                }
+                            }
+                        }
+                        if Instant::now() >= until {
+                            return Ok(None);
+                        }
+                    }
+                    let Kind::Build(request) = &job.kind else {
+                        return Err("an undo reads no ground".into());
+                    };
+                    job.phase = plan_on_a_thread(request, std::mem::take(heights));
+                }
+                Phase::Planning(rx) => match rx.try_recv() {
+                    Ok(planned) => {
+                        let mut work = planned?;
+                        work.updates = job.updates;
+                        job.phase = Phase::Applying(work);
+                    }
+                    Err(TryRecvError::Empty) => return Ok(None),
+                    Err(TryRecvError::Disconnected) => {
+                        return Err("the build's planning stopped".into());
+                    }
+                },
+                Phase::Applying(work) => {
+                    if !self.apply_server_slice(work, until)? {
+                        return Ok(None);
+                    }
+                    let Phase::Applying(work) =
+                        std::mem::replace(&mut job.phase, Phase::Waiting { until })
+                    else {
+                        unreachable!("matched above");
+                    };
+                    return Ok(Some(self.finish_server_apply(work)));
+                }
+            }
+            if Instant::now() >= until {
+                return Ok(None);
             }
         }
     }
+}
+
+/// Plans `request` on a thread of its own, on the ground read before.
+fn plan_on_a_thread(request: &BuildRequest, heights: HashMap<(i32, i32), i32>) -> Phase {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let request = request.clone();
+    std::thread::spawn(move || {
+        let ground = |x: i32, z: i32| heights.get(&(x, z)).copied();
+        let _ = tx.send(plan_server_build(&request, &ground, MAX_BLOCKS));
+    });
+    Phase::Planning(rx)
 }
 
 #[cfg(test)]
@@ -222,6 +426,58 @@ mod tests {
         }))
         .unwrap();
         assert!(chunk_area(&huge).is_err());
+    }
+
+    #[test]
+    fn a_plan_on_its_thread_is_the_plan_here() {
+        let request: BuildRequest = serde_json::from_value(json!({
+            "origin": [3, 0, -7], "rotation": 90,
+            "ops": [
+                { "op": "road", "points": [[0, 0], [30, 12]], "width": 3, "block": "stone" },
+                { "op": "sphere", "center": [5, 80, 5], "radius": 6, "block": "glass" },
+                { "op": "set", "pos": [1, 70, 1], "block": "oak_stairs[facing=north]" }
+            ]
+        }))
+        .unwrap();
+        let heights: HashMap<(i32, i32), i32> = (-40i32..60)
+            .flat_map(|x| (-40i32..60).map(move |z| ((x, z), 60 + (x * 7 + z * 3).rem_euclid(9))))
+            .collect();
+        let here =
+            plan_server_build(&request, &|x, z| heights.get(&(x, z)).copied(), MAX_BLOCKS).unwrap();
+        let Phase::Planning(rx) = plan_on_a_thread(&request, heights.clone()) else {
+            panic!("a plan goes to its thread");
+        };
+        let there = rx.recv().unwrap().unwrap();
+        assert!(!here.outline().is_empty());
+        assert_eq!(here.outline(), there.outline());
+    }
+
+    #[test]
+    fn roads_and_terraforming_read_the_ground() {
+        assert!(follows_ground(&json!({ "ops": [{ "op": "road" }] })));
+        assert!(follows_ground(
+            &json!({ "ops": [{ "op": "repeat", "ops": [{ "op": "terraform" }] }] })
+        ));
+        assert!(!follows_ground(
+            &json!({ "ops": [{ "op": "box", "block": "road" }] })
+        ));
+    }
+
+    #[test]
+    fn an_undo_puts_back_what_the_oldest_build_found() {
+        use crate::game::builder_control::merge_undo;
+        let stone = |p: [i32; 3]| (p, "minecraft:stone".to_owned());
+        let one = merge_undo(vec![vec![stone([0, 0, 0]), stone([1, 0, 0])]]);
+        assert_eq!(one.restores(), [stone([0, 0, 0]), stone([1, 0, 0])]);
+        // Newest first: the older build found dirt at [0, 0, 0] before the newer one put stone there.
+        let two = merge_undo(vec![
+            vec![([0, 0, 0], "minecraft:stone".to_owned())],
+            vec![([0, 0, 0], "minecraft:dirt".to_owned()), stone([5, 0, 0])],
+        ]);
+        assert_eq!(
+            two.restores(),
+            [([0, 0, 0], "minecraft:dirt".to_owned()), stone([5, 0, 0])]
+        );
     }
 
     #[test]
