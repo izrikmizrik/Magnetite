@@ -941,7 +941,8 @@ impl Game<'_> {
                         })
                     })
                     .flatten(),
-                attack_ready: true,
+                // Its weapon charged again (vanilla's cooldown): a hit before is weak.
+                attack_ready: self.guest_attack_scale(uuid).is_none_or(|s| s >= 0.95),
             };
             let behaviours = self.res.behaviours();
             let world = &self.world;
@@ -1254,6 +1255,37 @@ impl Game<'_> {
                     });
                     return;
                 }
+                // Too high to reach from any ground: to the ground beside under it, to pillar up from there.
+                if c[1] > eye[1] && flat > 2.5 {
+                    let low = [block_pos[0], feet[1].floor() as i32 + 1, block_pos[2]];
+                    if let Some(spot) = super::ai_path::build_spot(
+                        low,
+                        feet,
+                        2.5,
+                        &|p| to_come.contains(&p),
+                        &solid,
+                    ) {
+                        BUILDS.with_borrow_mut(|b| {
+                            if let Some(b) = b.get_mut(&uuid) {
+                                b.walked = false;
+                                b.last = Some(format!(
+                                    "{block_pos:?} is high: going under it to pillar up"
+                                ));
+                            }
+                        });
+                        WALKS.with_borrow_mut(|w| {
+                            w.insert(
+                                uuid,
+                                [
+                                    f64::from(spot[0]) + 0.5,
+                                    f64::from(spot[1]),
+                                    f64::from(spot[2]) + 0.5,
+                                ],
+                            )
+                        });
+                        return;
+                    }
+                }
             }
             // Never set into its own body.
             if in_body {
@@ -1263,7 +1295,7 @@ impl Game<'_> {
                 return;
             }
             // Up to it: a pillar under its feet, if it has what to stand on.
-            if c[1] > eye[1] && flat <= 2.5 {
+            if c[1] > eye[1] && flat <= 3.0 {
                 let hotbar: Vec<String> = self
                     .lan
                     .as_ref()

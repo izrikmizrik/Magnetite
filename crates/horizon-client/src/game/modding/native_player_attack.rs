@@ -40,6 +40,24 @@ impl Game<'_> {
     }
 }
 
+impl Game<'_> {
+    /// The attack charge (`getAttackStrengthScale(0.5)`, 0 to 1) of the online guest `uuid` between its
+    /// turns, as the server's AI player's reflexes wait for a full one; None for no such guest.
+    pub(in crate::game) fn guest_attack_scale(&self, uuid: u128) -> Option<f32> {
+        if self.legacy_rules() {
+            return Some(1.0);
+        }
+        let host = self.lan.as_ref()?;
+        let guest = host.hub.guests.iter().find(|g| g.uuid == uuid)?;
+        let (ticks, item) = host
+            .play
+            .get(&guest.conn)
+            .map_or((0, None), |play| (play.attack_ticks(), play.attack_item()));
+        let speed = guest_attack_speed(self, guest, item);
+        Some(((ticks as f32 + 0.5) / delay(speed)).clamp(0.0, 1.0))
+    }
+}
+
 /// `Game.main_hand_attack_speed` for a guest between turns: its saved body's
 /// attack speed base, the main-hand item of its last tick, and its effects'
 /// modifiers.
