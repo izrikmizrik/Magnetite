@@ -258,6 +258,22 @@ pub fn apply(
 
 /// The settings the control API may change: none of `[engine]` (which program runs), `[panel]` and `[api]`
 /// (who can reach the server), `[discord]` (its webhook is a secret), nor the vanilla keys that open another remote console.
+/// Whether the server's owner may change `key` from the panel or with the main token: any setting, the ones that
+/// say who reaches the server and what program it runs too (the owner could write the file anyway); only a key
+/// that would be written as another (a space or a control character in it) is refused.
+pub fn changeable_by_owner(key: &str) -> bool {
+    !key.is_empty() && !key.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Whether `key` may be changed by `owner` (see [`changeable_by_owner`]) or by anyone else the API lets in.
+pub fn changeable(key: &str, owner: bool) -> bool {
+    if owner {
+        changeable_by_owner(key)
+    } else {
+        changeable_remotely(key)
+    }
+}
+
 pub fn changeable_remotely(key: &str) -> bool {
     // Checked as written, but applied trimmed (parse_change): a key with any space in it,
     // " engine.path" for one, would pass here as another section and be written as itself.
@@ -316,6 +332,18 @@ mod tests {
         assert!(changeable_remotely("properties.motd"));
         assert!(changeable_remotely("chat_filter.enabled"));
         assert!(changeable_remotely("anticheat.alerts"));
+        // The owner (the panel, the main token) may change those too, but not a key written as another.
+        for key in [
+            "engine.path",
+            "api.allow_public",
+            "discord.webhook",
+            "ai.url",
+            "panel.bind",
+        ] {
+            assert!(changeable(key, true) && !changeable(key, false), "{key}");
+        }
+        assert!(!changeable(" engine.path", true));
+        assert!(!changeable("panel\n.allow_public", true));
     }
 
     #[test]

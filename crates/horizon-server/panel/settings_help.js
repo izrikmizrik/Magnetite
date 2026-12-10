@@ -301,24 +301,39 @@ const SETTINGS_HELP = {
       def: false,
     },
     "ai.provider": {
-      en: ["Assistant model", "\"anthropic\" or \"openai\" (any compatible address). Empty turns the assistant off.", "The key goes in .horizon/ai-key, never in this file."],
-      ru: ["Модель ассистента", "«anthropic» или «openai» (любой совместимый адрес). Пусто — ассистент выключен.", "Ключ кладётся в .horizon/ai-key, не в этот файл."],
+      en: ["Assistant", "Which API the assistant talks to. Off turns it off.", "The key is set below and kept in .horizon/ai-key, never in server.toml."],
+      ru: ["Ассистент", "К какому API обращается ассистент. «Выключен» — ассистента нет.", "Ключ задаётся ниже и хранится в .horizon/ai-key, не в server.toml."],
+      choices: {
+        "": { en: "Off", ru: "Выключен" },
+        anthropic: { en: "Claude API (Anthropic)", ru: "Claude API (Anthropic)" },
+        openai: { en: "OpenAI-compatible", ru: "Совместимый с OpenAI" },
+      },
+      def: "",
     },
     "ai.model": {
-      en: ["Model name", "The provider's model; empty: its default.", ""],
-      ru: ["Название модели", "Модель провайдера; пусто — его модель по умолчанию.", ""],
+      en: ["Model", "The provider's model name; empty: its default.", ""],
+      ru: ["Модель", "Название модели у провайдера; пусто — модель по умолчанию.", ""],
+      def: "",
     },
     "ai.url": {
-      en: ["Model address", "Overrides the provider's address (a local Ollama, LM Studio…).", ""],
-      ru: ["Адрес модели", "Свой адрес провайдера (локальный Ollama, LM Studio…).", ""],
+      en: ["Base URL", "The API's base address, instead of the provider's own: a local Ollama, LM Studio, llama.cpp or another cloud.", "For example http://127.0.0.1:11434/v1 for Ollama. Empty: the provider's."],
+      ru: ["Базовая ссылка", "Базовый адрес API вместо адреса провайдера: локальный Ollama, LM Studio, llama.cpp или другое облако.", "Например http://127.0.0.1:11434/v1 для Ollama. Пусто — адрес провайдера."],
+      def: "",
     },
     "ai.max_steps": {
-      en: ["Steps per request", "The most tool calls one request may make.", ""],
-      ru: ["Шагов на запрос", "Сколько вызовов инструментов может сделать один запрос.", ""],
+      en: ["Steps per request", "The most tool calls one request may make. 0: the default.", ""],
+      ru: ["Шагов на запрос", "Сколько вызовов инструментов может сделать один запрос. 0 — по умолчанию.", ""],
+      def: 0,
     },
     "ai.web": {
       en: ["Web access", "The assistant may read pages and download into downloads/.", ""],
       ru: ["Доступ в интернет", "Ассистент может читать страницы и скачивать в downloads/.", ""],
+      def: false,
+    },
+    "ai.mods": {
+      en: ["Mods may ask it", "Mods may ask the model a question (an NPC's words), no tools.", "An experiment."],
+      ru: ["Моды могут спрашивать", "Моды могут задавать модели вопросы (реплики NPC), без инструментов.", "Эксперимент."],
+      def: false,
     },
     "missing_mods.allow": {
       en: ["Open worlds with missing mods", "Open a world saved with mods that aren't loaded now instead of refusing it.", "Make a backup first."],

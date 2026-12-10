@@ -522,8 +522,11 @@ token = "b0t-0nly-2f9c41a7d8e35b60"   # 16 characters or more, no spaces
 ```
 
 The same rules as the panel's hold: a tailnet or loopback address, unless `allow_public = true` (the token is then
-all that guards the server, and it warns at every start). The API can't change `[engine]`, `[panel]`, `[api]` or
-`[discord]`, nor turn on RCON or another remote console.
+all that guards the server, and it warns at every start). The server's owner (the panel, signed in with a link from
+the server folder, or the main token in `.horizon/api.json`) may change every setting, and set the assistant's key
+(`POST /api/v1/ai/key`, kept in `.horizon/ai-key`, never served back). Anyone else the API lets in (a named token
+below, the assistant or MCP acting for someone) can't change `[engine]`, `[panel]`, `[api]`, `[discord]` or `[ai]`,
+nor turn on RCON or another remote console: what they read mustn't be able to change the program the server runs.
 
 A bot or a helper that shouldn't hold the whole server gets a token of its own, with a role:
 
