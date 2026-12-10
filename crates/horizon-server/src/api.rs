@@ -934,12 +934,18 @@ pub fn start(shared: Arc<Shared>) -> Result<Endpoint, String> {
             return Response::error(403, "wrong Host");
         }
         if (request.method.as_str(), request.path.as_str()) == ("POST", "/api/v1/panel/login") {
-            return match shared.panel.lock().unwrap().login_link() {
+            let mut panel = shared.panel.lock().unwrap();
+            return match panel.login_link() {
                 Some(url) => Response::json(200, &json!({ "url": url })),
-                None => Response::error(
-                    409,
-                    "the panel is off: set [panel] bind in server.toml and restart",
-                ),
+                None => match &panel.trouble {
+                    Some(why) => {
+                        Response::error(409, &format!("the web panel couldn't start: {why}"))
+                    }
+                    None => Response::error(
+                        409,
+                        "the panel is off: set [panel] bind in server.toml and restart",
+                    ),
+                },
             };
         }
         route(&shared, request)
