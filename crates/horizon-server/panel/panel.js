@@ -676,8 +676,9 @@ function renderLoad() {
 
 // --- Settings -------------------------------------------------------------------------------------------
 
-/// Sections the panel can't change (who runs and who reaches the server): shown, not edited.
-const LOCKED = ["engine", "panel", "api", "discord"];
+/// Sections the panel can't change: none. The panel is the server's owner (signed in with a link from the
+/// server folder), and the server lets its owner change every setting (settings::changeable_by_owner).
+const LOCKED = [];
 /// Settings that change how the game behaves: shown apart, off by default.
 const EXPERIMENTS = ["gpu.", "engine.parallel_tick", "entities.dab"];
 const settings = {
@@ -692,8 +693,8 @@ const HELP = typeof SETTINGS_HELP === "object" ? SETTINGS_HELP : { sections: {},
 
 /// Words of the plain view in its language.
 const SETTINGS_WORDS = {
-  en: { changed: "changed", locked: "change it in server.toml on the server", asText: "edit in the File view", experiments: "Experiments", expNote: "change how the game behaves · off by default" },
-  ru: { changed: "изменено", locked: "меняется только в server.toml на сервере", asText: "правится в режиме «Файл»", experiments: "Эксперименты", expNote: "меняют поведение игры · выключены по умолчанию" },
+  en: { aiKey: "API key", aiKeyAbout: "The assistant's key. Kept in .horizon/ai-key on the server, never shown back.", aiKeySet: "set", aiKeyNone: "not set", aiKeySave: "Save key", aiKeyClear: "Remove", aiKeyPlaceholder: "paste the key", aiKeySaved: "Key saved.", aiKeyCleared: "Key removed.", changed: "changed", locked: "change it in server.toml on the server", asText: "edit in the File view", experiments: "Experiments", expNote: "change how the game behaves · off by default" },
+  ru: { aiKey: "Ключ API", aiKeyAbout: "Ключ ассистента. Хранится в .horizon/ai-key на сервере и обратно не показывается.", aiKeySet: "задан", aiKeyNone: "не задан", aiKeySave: "Сохранить ключ", aiKeyClear: "Удалить", aiKeyPlaceholder: "вставьте ключ", aiKeySaved: "Ключ сохранён.", aiKeyCleared: "Ключ удалён.", changed: "изменено", locked: "меняется только в server.toml на сервере", asText: "правится в режиме «Файл»", experiments: "Эксперименты", expNote: "меняют поведение игры · выключены по умолчанию" },
 };
 const words = () => SETTINGS_WORDS[settings.lang] || SETTINGS_WORDS.en;
 
@@ -795,6 +796,31 @@ function settingRows() {
   return rows;
 }
 
+/// The assistant's key: a field to paste it in (sent once, kept on the server, never read back) and whether one is set.
+function aiKeyRow() {
+  const w = words();
+  const status = h("small", { class: "faint" }, "…");
+  api("GET", "/api/v1/ai").then((a) => { status.textContent = a.key ? w.aiKeySet : w.aiKeyNone; }).catch(() => { status.textContent = ""; });
+  const input = h("input", { type: "password", class: "field mono", autocomplete: "off", spellcheck: "false", placeholder: w.aiKeyPlaceholder, "aria-label": w.aiKey });
+  const send = async (key, done) => {
+    try {
+      await api("POST", "/api/v1/ai/key", { key });
+      input.value = "";
+      status.textContent = key ? w.aiKeySet : w.aiKeyNone;
+      toast(done);
+    } catch (e) {
+      if (e instanceof SignedOut) show("signed-out");
+      toast(e.message, true);
+    }
+  };
+  return h("li", {},
+    h("span", { class: "row-main" }, h("b", {}, w.aiKey), h("small", {}, w.aiKeyAbout), status, h("small", { class: "key mono" }, ".horizon/ai-key")),
+    h("span", { class: "row-actions", style: "opacity:1" },
+      input,
+      button(w.aiKeySave, () => input.value.trim() && send(input.value.trim(), w.aiKeySaved), { kind: "primary" }),
+      button(w.aiKeyClear, () => send("", w.aiKeyCleared), { kind: "ghost" })));
+}
+
 function renderPlainSettings() {
   if (!state.config) return;
   const bySection = new Map(), experiments = [];
@@ -817,6 +843,8 @@ function renderPlainSettings() {
       bySection.get(section).push(row);
     }
   }
+  if (!bySection.has("ai")) bySection.set("ai", []);
+  bySection.get("ai").push(aiKeyRow());
   const cards = [];
   // The order the help lists the sections in (server and world first); others after, as they come.
   const order = Object.keys(HELP.sections);
@@ -879,19 +907,15 @@ function renderRawSettings() {
   const config = state.config;
   if (!config) return;
   const plain = [], experiments = [];
-  for (const [section, values] of Object.entries(config)) {
-    if (!values || typeof values !== "object" || Array.isArray(values)) continue;
+  for (const [section, key, value] of settingRows()) {
     const locked = LOCKED.includes(section);
-    for (const [name, value] of Object.entries(values)) {
-      if (value && typeof value === "object") continue;
-      const key = `${section}.${name}`;
-      const row = h(
-        "li", {}, h("span", { class: "row-main" }, h("b", { class: "mono" }, key), locked && h("small", {}, "edit server.toml on the server")),
-        settingInput(key, value, locked),
-      );
-      (isExperiment(key) ? experiments : plain).push([section, row]);
-    }
+    const row = h(
+      "li", {}, h("span", { class: "row-main" }, h("b", { class: "mono" }, key), locked && h("small", {}, "edit server.toml on the server")),
+      settingInput(key, value, locked, HELP.keys[key] && HELP.keys[key].choices),
+    );
+    (isExperiment(key) ? experiments : plain).push([section, row]);
   }
+  plain.push(["ai", aiKeyRow()]);
   const cards = [];
   if (experiments.length) {
     cards.push(h("article", { class: "plate card experiments" },

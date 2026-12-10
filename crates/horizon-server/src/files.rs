@@ -69,7 +69,7 @@ pub fn download(dir: &Path, request: &Request) -> Response {
 }
 
 /// The API's limit on `server.toml`: the keys a write changes must be ones `PATCH /api/v1/config` may.
-fn guard(rel: &str, old: Option<&str>, text: &str) -> Result<(), String> {
+fn guard(rel: &str, old: Option<&str>, text: &str, owner: bool) -> Result<(), String> {
     if rel != "server.toml" {
         return Ok(());
     }
@@ -78,7 +78,7 @@ fn guard(rel: &str, old: Option<&str>, text: &str) -> Result<(), String> {
     };
     let new = horizon_server_launch::config::Config::parse(text)?;
     for key in changed_keys(&old, &new)? {
-        if !crate::settings::changeable_remotely(&key) {
+        if !crate::settings::changeable(&key, owner) {
             return Err(format!(
                 "{key} can't be changed from the panel or the API: edit server.toml on the server"
             ));
@@ -123,7 +123,7 @@ fn changed_keys(
 }
 
 /// `POST /api/v1/files/write` `{"path", "text", "modified"}`: saves a text file, keeping the old one.
-pub fn write(dir: &Path, request: &Request) -> Response {
+pub fn write(dir: &Path, request: &Request, owner: bool) -> Response {
     let body: Value = match serde_json::from_slice(&request.body) {
         Ok(v) => v,
         Err(e) => return Response::error(400, &format!("the body isn't JSON: {e}")),
@@ -131,7 +131,8 @@ pub fn write(dir: &Path, request: &Request) -> Response {
     let (Some(rel), Some(text)) = (body["path"].as_str(), body["text"].as_str()) else {
         return Response::error(400, "send {\"path\", \"text\", \"modified\"}");
     };
-    match core::write(dir, rel, text, body["modified"].as_u64(), guard) {
+    let checked = |rel: &str, old: Option<&str>, text: &str| guard(rel, old, text, owner);
+    match core::write(dir, rel, text, body["modified"].as_u64(), checked) {
         Ok(s) => Response::json(
             200,
             &json!({ "path": s.rel, "modified": s.modified, "check": s.check, "restart": s.restart }),
@@ -177,14 +178,12 @@ mod tests {
     #[test]
     fn server_toml_keeps_the_guards_of_the_config_api() {
         let old = "[gpu]\nenabled = false\n";
-        assert!(guard("server.toml", Some(old), "[gpu]\nenabled = true\n").is_ok());
-        let e = guard(
-            "server.toml",
-            Some(old),
-            "[gpu]\nenabled = false\n[api]\nallow_public = true\n",
-        )
-        .unwrap_err();
+        assert!(guard("server.toml", Some(old), "[gpu]\nenabled = true\n", false).is_ok());
+        let public = "[gpu]\nenabled = false\n[api]\nallow_public = true\n";
+        let e = guard("server.toml", Some(old), public, false).unwrap_err();
         assert!(e.contains("api.allow_public"), "{e}");
+        // The owner (the panel, the main token) may.
+        assert!(guard("server.toml", Some(old), public, true).is_ok());
     }
 
     #[test]
@@ -205,6 +204,7 @@ mod tests {
                 "",
                 json!({ "path": "мой файл.txt", "text": "пока", "modified": read_back["modified"] }),
             ),
+            true,
         );
         assert_eq!(saved.status, 200, "{}", saved.body);
         let versions: Value =
