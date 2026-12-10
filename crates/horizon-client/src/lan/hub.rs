@@ -381,6 +381,9 @@ pub struct Hub {
     /// Players `refresh_player` hid from everyone: the level a mod hid them
     /// at before (`hidden`), and the tick it began.
     refreshing: Vec<(u128, u64)>,
+    /// The AI player's joins and leaves (`ai_join`, `ai_leave`), for the next tick to make as a network
+    /// player's are made: `admit`, then `HostEvent::Joined`; `remove_guest`, then `HostEvent::Left`.
+    ai_queue: Vec<AiChange>,
     pub lan: Lan,
     pub config: HubConfig,
     /// What the hooks fired inside a click or a name format are given; the
@@ -873,6 +876,7 @@ impl Hub {
             pong_listened: false,
             hidden: Default::default(),
             refreshing: Vec::new(),
+            ai_queue: Vec::new(),
             teams: Vec::new(),
             nicknames: std::collections::HashMap::new(),
             list_names: std::collections::HashMap::new(),
@@ -2388,6 +2392,7 @@ impl Hub {
         let mut events = self.begin_payload_poll();
         self.finish_fake_kicks(&mut events);
         self.expire_arrivals(&mut events);
+        self.apply_ai_changes(ctx, &mut events);
         let mut credits = Vec::new();
         for receipt in self.lan.poll() {
             let (event, credit) = receipt.into_parts();
@@ -4915,6 +4920,167 @@ impl Hub {
     /// their Tab lists and worlds (`sync_hidden`, the entity tracker), the one
     /// after brings them back with their profile as it is then. A level a mod
     /// hid them at is kept.
+    /// The AI player joins at the next tick, as a network player with no connection would
+    /// (`GuestKind::Ai`). False when a player of that uuid or name is here already.
+    pub fn ai_join(
+        &mut self,
+        uuid: u128,
+        name: String,
+        properties: Vec<horizon_protocol::packets::login::Property>,
+    ) -> bool {
+        if !super::conn::valid_name(&name)
+            || self
+                .guests
+                .iter()
+                .any(|g| g.uuid == uuid || g.name.eq_ignore_ascii_case(&name))
+            || self
+                .ai_queue
+                .iter()
+                .any(|c| matches!(c, AiChange::Join { uuid: u, .. } if *u == uuid))
+        {
+            return false;
+        }
+        self.ai_queue.push(AiChange::Join {
+            uuid,
+            name,
+            properties,
+        });
+        true
+    }
+
+    /// The AI player leaves at the next tick, saved as a leaving player is. False when it isn't here.
+    pub fn ai_leave(&mut self, uuid: u128) -> bool {
+        if !self.guests.iter().any(|g| g.uuid == uuid && g.is_ai()) {
+            return false;
+        }
+        self.ai_queue.push(AiChange::Leave(uuid));
+        true
+    }
+
+    /// The AI player moves to `to` facing `rot` at the next tick, as a move packet of a player's is taken
+    /// (`position_change`: its checks, its fall, its chunks). False when it isn't here.
+    pub fn ai_move(&mut self, uuid: u128, to: [f64; 3], rot: (f32, f32), on_ground: bool) -> bool {
+        if !to.iter().all(|v| v.is_finite())
+            || !self.guests.iter().any(|g| g.uuid == uuid && g.is_ai())
+        {
+            return false;
+        }
+        // One step a tick: a later one in the same tick takes its place.
+        self.ai_queue
+            .retain(|c| !matches!(c, AiChange::Move { uuid: u, .. } if *u == uuid));
+        self.ai_queue.push(AiChange::Move {
+            uuid,
+            to,
+            rot,
+            on_ground,
+        });
+        true
+    }
+
+    fn apply_ai_changes(&mut self, ctx: &mut TickCtx, events: &mut Vec<HostEvent>) {
+        // The AI player has no client to accept a teleport (a respawn, a command's): it is where it was sent.
+        for i in 0..self.guests.len() {
+            if self.guests[i].is_ai() && self.guests[i].awaiting_teleport.is_some() {
+                self.guests.update(i, |g| g.awaiting_teleport = None);
+            }
+        }
+        for change in std::mem::take(&mut self.ai_queue) {
+            match change {
+                AiChange::Join {
+                    uuid,
+                    name,
+                    properties,
+                } => {
+                    if self.guests.iter().any(|g| g.uuid == uuid) {
+                        continue;
+                    }
+                    // A connection number no one holds (a test's guests may hold ones the counter never gave).
+                    let Some(conn) = std::iter::from_fn(|| self.lan.shared.next_id())
+                        .take(64)
+                        .find(|c| !self.guests.iter().any(|g| g.conn == *c))
+                    else {
+                        continue;
+                    };
+                    let joined = super::Joined {
+                        conn,
+                        uuid,
+                        name,
+                        properties,
+                        info: horizon_protocol::packets::configuration::ClientInformation::new(
+                            self.config.view_distance.clamp(2, 32) as i8,
+                        ),
+                        brand: "horizon-ai".into(),
+                        sender: super::PlayerSender::disabled(),
+                        latency: Arc::default(),
+                        address: ([127, 0, 0, 1], 0).into(),
+                        expected: false,
+                    };
+                    let conn = self.admit(joined, ctx);
+                    if let Some(i) = self.guests.iter().position(|g| g.uuid == uuid) {
+                        self.guests.update(i, |g| {
+                            g.kind = super::guest::GuestKind::Ai;
+                            // No client ever reports the world loaded (as `Guest::connectionless`).
+                            g.loaded = true;
+                            g.loading = false;
+                            g.load_timeout = 0;
+                        });
+                    }
+                    events.push(HostEvent::Joined(conn));
+                }
+                AiChange::Move {
+                    uuid,
+                    to,
+                    rot,
+                    on_ground,
+                } => {
+                    if let Some(i) = self.guests.iter().position(|g| g.uuid == uuid && g.is_ai())
+                        && self.guests[i].placed
+                        && !self.guests[i].dead
+                    {
+                        self.guests.update(i, |g| g.position_this_tick = false);
+                        let flags = u8::from(on_ground);
+                        self.position_change(i, to, rot, flags, Hearing::Heard, ctx, events);
+                    }
+                }
+                AiChange::Leave(uuid) => {
+                    if let Some(i) = self.guests.iter().position(|g| g.uuid == uuid && g.is_ai()) {
+                        let g = self.remove_guest(i, "AI player left");
+                        events.push(HostEvent::Left(Box::new(g)));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Changes the AI player's name and profile properties (its skin) on the fly: the guest's record now,
+    /// then every other player is sent it again as SkinsRestorer's refresh does (`refresh_player`). False
+    /// when `uuid` isn't the AI player.
+    pub fn set_ai_profile(
+        &mut self,
+        uuid: u128,
+        name: Option<String>,
+        properties: Option<Vec<horizon_protocol::packets::login::Property>>,
+    ) -> bool {
+        let Some(i) = self.guests.iter().position(|g| g.uuid == uuid && g.is_ai()) else {
+            return false;
+        };
+        if name.as_deref().is_some_and(|n| !super::conn::valid_name(n)) {
+            return false;
+        }
+        self.guests.update(i, |g| {
+            if let Some(name) = name {
+                g.name = name;
+            }
+            if let Some(properties) = properties {
+                g.properties = properties;
+            }
+        });
+        if self.guests[i].placed {
+            self.refresh_player(uuid);
+        }
+        true
+    }
+
     pub fn refresh_player(&mut self, uuid: u128) {
         if let Some(pending) = self.refreshing.iter_mut().find(|r| r.0 == uuid) {
             pending.1 = self.ticks;
@@ -5586,6 +5752,7 @@ fn neighbours_ready(
 
 #[cfg(test)]
 mod tests {
+    mod ai_player_tests;
     mod bundle_sound_tests;
     mod cave_air_tests;
     mod chunk_ready_tests;
@@ -8769,4 +8936,21 @@ mod tests {
         hub.guests.update(0, |g| g.watching = false);
         assert_eq!(hub.guests[0].ticket_chunk(), left);
     }
+}
+
+/// A change `Hub::ai_join` or `Hub::ai_leave` asked for.
+enum AiChange {
+    Join {
+        uuid: u128,
+        name: String,
+        properties: Vec<horizon_protocol::packets::login::Property>,
+    },
+    Leave(u128),
+    /// A step of its own (`Hub::ai_move`).
+    Move {
+        uuid: u128,
+        to: [f64; 3],
+        rot: (f32, f32),
+        on_ground: bool,
+    },
 }

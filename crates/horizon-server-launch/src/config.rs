@@ -236,6 +236,9 @@ pub struct Config {
     /// `[ai]` (docs/server.md): the panel's assistant; written only when it isn't the default.
     #[serde(default, skip_serializing_if = "Ai::is_default")]
     pub ai: Ai,
+    /// `[ai_player]` (docs/server.md): the AI player; written only when it isn't the default.
+    #[serde(default, skip_serializing_if = "AiPlayer::is_default")]
+    pub ai_player: AiPlayer,
 }
 
 /// `[gpu]`: `enabled = true` computes the terrain's density and aquifer on an AMD GPU (HIP) ahead of the players
@@ -276,6 +279,26 @@ pub struct Ai {
     pub mod_questions_per_minute: u32,
 }
 impl Ai {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `[ai_player]`: `enabled = true` lets `[ai]`'s model play on the server as a player of its own (`name`, 3 to 16
+/// letters, digits or _; "Claude" when empty). `skin` is a default skin (`"alex"`, `"steve:slim"`...: alex, ari,
+/// efe, kai, makena, noor, steve, sunny or zuri, `:slim` for slim arms), or a player's (`"mojang:Name"`,
+/// `"ely:Name"`); the model may change it and its name while it plays. It takes a turn when something happens
+/// near it or after `idle_seconds` (0: 60) of nothing, at most `turns_per_minute` (0: 6).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiPlayer {
+    pub enabled: bool,
+    pub name: String,
+    pub skin: String,
+    pub idle_seconds: u32,
+    pub turns_per_minute: u32,
+}
+impl AiPlayer {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }

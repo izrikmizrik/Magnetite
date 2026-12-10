@@ -39,6 +39,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod ai_body;
 mod biome_regions;
 #[cfg(feature = "agent-control")]
 mod build;
