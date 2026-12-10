@@ -131,7 +131,9 @@ pub fn fetch(source: &Source) -> Result<Vec<Value>, String> {
     let Some((lookup, textures_url)) = lookup_urls(source) else {
         return Ok(Vec::new());
     };
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(15))
+        .build();
     let get = |url: &str| -> Result<Value, String> {
         match agent.get(url).call() {
             Ok(r) => r
@@ -145,7 +147,10 @@ pub fn fetch(source: &Source) -> Result<Vec<Value>, String> {
     };
     let url = match lookup {
         Some(lookup) => {
-            let id = get(&lookup)?["id"].as_str().ok_or("no player of that name")?.to_owned();
+            let id = get(&lookup)?["id"]
+                .as_str()
+                .ok_or("no player of that name")?
+                .to_owned();
             textures_url.replace("{id}", &id)
         }
         None => textures_url,
@@ -155,7 +160,10 @@ pub fn fetch(source: &Source) -> Result<Vec<Value>, String> {
 
 /// The game's `ai-join` request: the AI player of `uuid` joins as `name` with `properties`.
 pub fn join_request(uuid: u128, name: &str, properties: &[Value]) -> String {
-    format!("ai-join {}", json!({ "uuid": format!("{uuid:032x}"), "name": name, "properties": properties }))
+    format!(
+        "ai-join {}",
+        json!({ "uuid": format!("{uuid:032x}"), "name": name, "properties": properties })
+    )
 }
 
 /// The game's `ai-profile` request: a new skin, a new name, or both, on the fly.
@@ -242,11 +250,21 @@ mod tests {
         assert!(join.starts_with("ai-join {"));
         let v: Value = serde_json::from_str(&join["ai-join ".len()..]).unwrap();
         assert_eq!(v["uuid"], "000000000000000000000000000000ab");
-        let profile = profile_request(0xAB, None, Some(&[json!({ "name": "textures", "value": "e30=" })]));
+        let profile = profile_request(
+            0xAB,
+            None,
+            Some(&[json!({ "name": "textures", "value": "e30=" })]),
+        );
         let v: Value = serde_json::from_str(&profile["ai-profile ".len()..]).unwrap();
         assert!(v.get("name").is_none() && v["properties"][0]["name"] == "textures");
         // A default skin needs nothing fetched.
-        assert_eq!(fetch(&Source::Default { person: "kai".into(), slim: true }), Ok(Vec::new()));
+        assert_eq!(
+            fetch(&Source::Default {
+                person: "kai".into(),
+                slim: true
+            }),
+            Ok(Vec::new())
+        );
     }
 
     #[test]

@@ -872,15 +872,6 @@ impl Game<'_> {
         })
     }
 
-    pub(in crate::game) fn surface_y_at(&self, x: i32, z: i32) -> Option<i32> {
-        if !self.world.chunks.contains_key(&(x >> 4, z >> 4)) {
-            return None;
-        }
-        let facts = self.res.facts();
-        let top_above = self.world.world_surface(x, z, |s| facts.is_air(s));
-        Some((top_above - 1).max(self.world.bottom_y()))
-    }
-
     fn resolve_transformed_state(
         &self,
         raw: &str,
