@@ -52,7 +52,7 @@ pub struct Route {
 }
 
 /// Every endpoint `start` and [`route`] answer; a test checks the two agree.
-pub const ROUTES: [Route; 61] = [
+pub const ROUTES: [Route; 62] = [
     Route {
         method: "GET",
         path: "/api/v1/status",
@@ -409,6 +409,13 @@ pub const ROUTES: [Route; 61] = [
         takes: "nothing",
         answers: "`on`, and `provider`, `model`, `local`, `key` (whether one is set), or `why` it is off",
         what: "Whether the panel's assistant is on ([ai] in server.toml) and which model it uses",
+    },
+    Route {
+        method: "POST",
+        path: "/api/v1/ai/key",
+        takes: "`key` (one line; empty removes it)",
+        answers: "`ok`, `set`",
+        what: "The assistant's key, written to `.horizon/ai-key` (never served back); the owner's only (the panel, the main token)",
     },
     Route {
         method: "POST",
@@ -959,6 +966,48 @@ pub const ROLE: &str = "x-horizon-role";
 /// The header that names a `[[api.tokens]]` token, for the journal.
 pub const TOKEN_NAME: &str = "x-horizon-token-name";
 
+/// Whether `request` comes from the server's owner: the panel (signed in with a link from the server folder) or
+/// the main token (`.horizon/api.json`). Not a named token, nor the assistant or MCP acting for someone: what
+/// they read (a page, a player's chat) mustn't be able to change the program the server runs.
+pub fn owner(request: &Request) -> bool {
+    request.header(ROLE).unwrap_or("admin") == "admin"
+        && request.header(TOKEN_NAME).is_none()
+        && !matches!(request.header("x-horizon-actor"), Some("agent" | "mcp"))
+}
+
+/// `POST /api/v1/ai/key {"key": "..."}`: the assistant's key, written to `.horizon/ai-key` (only this user may
+/// read it; never served back); an empty key removes it. The owner's only.
+fn set_ai_key(shared: &Shared, request: &Request) -> Response {
+    if !owner(request) {
+        return Response::error(403, "only the server's owner sets the assistant's key");
+    }
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    let Some(key) = body["key"].as_str().map(str::trim) else {
+        return Response::error(400, "send {\"key\": \"...\"}");
+    };
+    if key.contains(['\n', '\r']) || key.len() > 4096 {
+        return Response::error(400, "a key is one line");
+    }
+    let path = shared.dir.join(".horizon/ai-key");
+    let done = if key.is_empty() {
+        std::fs::remove_file(&path)
+            .or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })
+            .map_err(|e| e.to_string())
+    } else {
+        write_private(&path, key.as_bytes()).map_err(|e| e.to_string())
+    };
+    match done {
+        Ok(()) => Response::json(200, &json!({ "ok": true, "set": !key.is_empty() })),
+        Err(e) => Response::error(500, &format!("the key wasn't saved: {e}")),
+    }
+}
+
 /// Whether `role` may call `method path`. `read` sees the server's state but no file, backup or
 /// console; `moderate` also acts on players, the lists, time and weather; `admin` does everything.
 pub fn allowed(role: &str, method: &str, path: &str) -> bool {
@@ -1353,7 +1402,7 @@ fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
             Ok(config) => Response::json(200, &json!({ "config": config })),
             Err(e) => Response::error(409, &e),
         },
-        ("PATCH", "/api/v1/config") => patch_config(shared, &request.body),
+        ("PATCH", "/api/v1/config") => patch_config(shared, &request.body, owner(request)),
         ("POST", "/api/v1/web/fetch") => web(shared, request, |_, body| crate::web::fetch(body)),
         ("POST", "/api/v1/web/download") => web(shared, request, crate::web::download),
         ("GET", "/api/v1/ai") => crate::ai::about(shared),
@@ -1362,7 +1411,10 @@ fn answer(shared: &Arc<Shared>, request: &Request) -> Response {
         ("POST", "/api/v1/mcp") => crate::mcp::over_http(shared, request),
         ("GET", "/api/v1/files") => crate::files::list(&shared.dir, request),
         ("GET", "/api/v1/files/read") => crate::files::read(&shared.dir, request),
-        ("POST", "/api/v1/files/write") => crate::files::write(&shared.dir, request),
+        ("POST", "/api/v1/files/write") => {
+            crate::files::write(&shared.dir, request, owner(request))
+        }
+        ("POST", "/api/v1/ai/key") => set_ai_key(shared, request),
         ("GET", "/api/v1/files/history") => crate::files::list_history(&shared.dir, request),
         ("GET", "/api/v1/files/download") => crate::files::download(&shared.dir, request),
         (_, path) if ROUTES.iter().any(|r| r.path == path) => Response::error(405, "wrong method"),
@@ -1391,7 +1443,7 @@ fn crash_reports(dir: &std::path::Path) -> Vec<(String, u64)> {
 
 /// `PATCH /api/v1/config`: `config set` for a program, without the settings that change who can reach the
 /// server or what program it runs.
-fn patch_config(shared: &Shared, body: &[u8]) -> Response {
+fn patch_config(shared: &Shared, body: &[u8], owner: bool) -> Response {
     let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let Some(changes) = body["changes"].as_object().filter(|c| !c.is_empty()) else {
         return Response::error(
@@ -1401,7 +1453,7 @@ fn patch_config(shared: &Shared, body: &[u8]) -> Response {
     };
     let mut lines = Vec::new();
     for (key, value) in changes {
-        if !settings::changeable_remotely(key) {
+        if !settings::changeable(key, owner) {
             return Response::error(403, &format!("{key} can only be changed in server.toml"));
         }
         let text = match value {
@@ -2205,7 +2257,8 @@ mod tests {
                     method: method.into(),
                     path: path.into(),
                     query: query.into(),
-                    headers: Vec::new(),
+                    // A named token: not the owner, who may change every key (`owner`).
+                    headers: vec![(TOKEN_NAME.into(), "bot".into())],
                     body: body.to_string().into_bytes(),
                 },
             );
@@ -2487,7 +2540,8 @@ mod tests {
                     method: method.into(),
                     path: "/api/v1/config".into(),
                     query: String::new(),
-                    headers: Vec::new(),
+                    // A named token: not the owner, who may change every key (`owner`).
+                    headers: vec![(TOKEN_NAME.into(), "bot".into())],
                     body: body.to_vec(),
                 },
             ))
