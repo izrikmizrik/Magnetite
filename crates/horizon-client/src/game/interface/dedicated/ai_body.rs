@@ -801,10 +801,17 @@ impl Game<'_> {
             Clutch::Wait(_) | Clutch::EnderPearl | Clutch::None => return,
         };
         // What is in the cell it lands in now: the clutch's block, or not.
-        let landed_in = self.res.facts().get(self.world.block(on_top[0], on_top[1], on_top[2])).name.clone();
+        let landed_in = self
+            .res
+            .facts()
+            .get(self.world.block(on_top[0], on_top[1], on_top[2]))
+            .name
+            .clone();
         REFLEXES.with_borrow_mut(|m| {
             if let Some(s) = m.get_mut(&uuid) {
-                s.last = Some(format!("clutch at {height:.1} over {floor}: {reply}, {on_top:?} is {landed_in}"));
+                s.last = Some(format!(
+                    "clutch at {height:.1} over {floor}: {reply}, {on_top:?} is {landed_in}"
+                ));
             }
         });
     }
