@@ -65,6 +65,34 @@ impl Game<'_> {
             },
         );
         self.world.watched = watched;
+        Ok(self.settle_edit(out))
+    }
+
+    /// A server build's resolved `runs`, made at once as a mod's bulk edit is (no filter): how many blocks
+    /// changed (`builder_control`'s apply without block updates).
+    pub(in crate::game) fn make_runs(&mut self, runs: &[Run]) -> u64 {
+        self.ensure_stateful_entity_table();
+        let stateful = self.world.block_entities.stateful_entities();
+        let facts = self.res.facts();
+        let watched = std::mem::take(&mut self.world.watched);
+        let out = self.world.edit_runs(
+            runs,
+            |_, _| true,
+            |s| {
+                let f = facts.get(BlockStateId(s));
+                watched.get(s as usize).copied().unwrap_or(false)
+                    || f.block_entity
+                    || stateful.get(s as usize).copied().unwrap_or(false)
+                    || BlockEntity::for_block(&f.name).is_some()
+            },
+        );
+        self.world.watched = watched;
+        self.settle_edit(out)
+    }
+
+    /// What `fill ... strict` does after a bulk edit for each block it changed: the block entities its new
+    /// blocks bring, the old ones gone; how many blocks changed.
+    fn settle_edit(&mut self, out: horizon_client::block_edit::Outcome) -> u64 {
         // The block entities the new blocks bring, as `native_set_block` makes them (a mod block's own,
         // included), in the order `replace_block_entities` takes them: the positions needing a fresh entity.
         let name = |s: u32| self.res.facts().get(BlockStateId(s)).name.clone();
@@ -94,7 +122,7 @@ impl Game<'_> {
         for pos in removed {
             self.jukebox_removed(pos);
         }
-        Ok(out.changed)
+        out.changed
     }
 
     /// Each column's height on `h` as `edit_height` reads it, none where its chunk is not loaded.
@@ -423,6 +451,71 @@ mod tests {
     use super::*;
     use horizon_client::chunk::Chunk;
     use mod_api::BlockRun;
+
+    /// A build's blocks made at once (`make_runs`, no updates) are those made one by one (`put_block`): the
+    /// same states, and the same block entities (a chest's) where they are.
+    #[test]
+    fn a_build_at_once_makes_the_blocks_one_by_one_does() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            for cx in 0..2 {
+                game.world
+                    .chunks
+                    .insert((cx, 0), std::sync::Arc::new(Chunk::empty(cx, 0)));
+            }
+            let registry = game.pack.assets.registry;
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            let chest = registry.default_state("minecraft:chest").unwrap();
+            let mut blocks = Vec::new();
+            for x in 10..20 {
+                for y in 60..70 {
+                    for z in 2..6 {
+                        blocks.push((
+                            [x, y, z],
+                            if (x, y, z) == (15, 65, 3) {
+                                chest
+                            } else {
+                                stone
+                            },
+                        ));
+                    }
+                }
+            }
+            let runs: Vec<Run> = blocks
+                .iter()
+                .map(|&(p, s)| Run {
+                    x: p[0],
+                    z: p[2],
+                    y0: p[1],
+                    y1: p[1],
+                    state: s.0,
+                    only: None,
+                })
+                .collect();
+            assert_eq!(game.make_runs(&runs), blocks.len() as u64);
+            let at_once: Vec<_> = blocks
+                .iter()
+                .map(|(p, _)| game.world.block(p[0], p[1], p[2]))
+                .collect();
+            let chest_at_once = game.world.block_entities.get(&(15, 65, 3)).is_some();
+            // Again, one by one, over air.
+            for cx in 0..2 {
+                game.world
+                    .chunks
+                    .insert((cx, 0), std::sync::Arc::new(Chunk::empty(cx, 0)));
+            }
+            game.world.block_entities.remove(&(15, 65, 3));
+            for &(p, s) in &blocks {
+                game.put_block(p, s).unwrap();
+            }
+            let one_by_one: Vec<_> = blocks
+                .iter()
+                .map(|(p, _)| game.world.block(p[0], p[1], p[2]))
+                .collect();
+            assert_eq!(at_once, one_by_one);
+            assert!(chest_at_once, "the chest has its block entity");
+            assert!(game.world.block_entities.get(&(15, 65, 3)).is_some());
+        });
+    }
 
     #[test]
     #[ignore = "daily"]

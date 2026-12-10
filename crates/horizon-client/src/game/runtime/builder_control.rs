@@ -80,7 +80,7 @@ struct RemoteBuildJob {
 }
 
 #[derive(Clone)]
-struct StagedIntent {
+pub(in crate::game) struct StagedIntent {
     intent: VoxelIntent,
     transforms: Vec<(MirrorMode, i32)>,
 }
@@ -872,7 +872,7 @@ impl Game<'_> {
         })
     }
 
-    fn surface_y_at(&self, x: i32, z: i32) -> Option<i32> {
+    pub(in crate::game) fn surface_y_at(&self, x: i32, z: i32) -> Option<i32> {
         if !self.world.chunks.contains_key(&(x >> 4, z >> 4)) {
             return None;
         }
@@ -1820,55 +1820,7 @@ impl Game<'_> {
     /// A dedicated server's `build` (`POST /api/v1/world/build`): the game's own build, run in the level
     /// this game is in (the console's, the overworld), as an operator. The ground under roads and
     /// terraforming is read, stairs and doors turn with a rotated build, and the blocks it replaced go on
-    /// this server's undo stack ([`Self::undo_on_server`]).
-    pub(in crate::game) fn build_on_server(
-        &mut self,
-        req: BuildRequest,
-    ) -> std::result::Result<Value, String> {
-        let dry_run = req.dry_run;
-        let mirror = req.mirror;
-        let rotation = normalize_rotation(req.rotation).map_err(|e| e.to_string())?;
-        let intents = builder::rasterize(&req, &|x, z| self.surface_y_at(x, z), MAX_BUILD_BLOCKS)?;
-        let staged: BTreeMap<[i32; 3], StagedIntent> = intents
-            .into_iter()
-            .map(|(p, intent)| {
-                (
-                    p,
-                    StagedIntent {
-                        intent,
-                        transforms: vec![(mirror, rotation)],
-                    },
-                )
-            })
-            .collect();
-        let (placements, undo, skipped_unloaded, _) = self
-            .prepare_from_staged(staged, true, &BTreeMap::new())
-            .map_err(|e| e.to_string())?;
-        let bounds = compute_bounds(placements.iter().map(|p| p.pos));
-        let placed = placements.len();
-        if dry_run {
-            return Ok(json!({
-                "ok": true,
-                "dry_run": true,
-                "blocks": placed,
-                "skipped_unloaded": skipped_unloaded,
-                "bounds": bounds,
-            }));
-        }
-        for p in &placements {
-            self.put_block(p.pos, p.target_state)
-                .map_err(|e| e.to_string())?;
-        }
-        self.push_undo(undo);
-        Ok(json!({
-            "ok": true,
-            "placed": placed,
-            "skipped_unloaded": skipped_unloaded,
-            "bounds": bounds,
-            "undo_depth": self.builder.undo_stack.len(),
-        }))
-    }
-
+    /// this server's undo stack ([`Self::pop_undo`], [`merge_undo`]).
     /// The chunks the last `steps` builds changed, `(x0, z0)..=(x1, z1)`; None with nothing to undo.
     pub(in crate::game) fn undo_area(&self, steps: usize) -> Option<((i32, i32), (i32, i32))> {
         let mut area: Option<((i32, i32), (i32, i32))> = None;
@@ -1886,41 +1838,133 @@ impl Game<'_> {
         area
     }
 
-    /// A dedicated server's `build-undo`: puts back what the last `steps` builds replaced.
-    pub(in crate::game) fn undo_on_server(
+    /// A dedicated server's undo: the last `steps` builds come off the stack now, newest first (moves, no
+    /// copies); [`merge_undo`] makes them a [`ServerApply`] off the tick, their blocks going back over ticks.
+    pub(in crate::game) fn pop_undo(
         &mut self,
         steps: usize,
-    ) -> std::result::Result<Value, String> {
+    ) -> std::result::Result<Vec<Vec<([i32; 3], String)>>, String> {
         if self.builder.undo_stack.is_empty() {
             return Err("nothing to undo".into());
         }
-        let mut restore: BTreeMap<[i32; 3], String> = BTreeMap::new();
-        let mut popped = 0usize;
+        let mut popped = Vec::new();
         for _ in 0..steps.max(1) {
             let Some(entry) = self.builder.undo_stack.pop() else {
                 break;
             };
-            popped += 1;
-            // An older build's block wins: it is what was there before all of them.
-            restore.extend(entry.previous);
+            popped.push(entry.previous);
         }
-        let restored = restore.len();
-        for (pos, state_str) in restore {
-            let parsed = parse_state(&state_str).map_err(|e| e.to_string())?;
-            let sid = self
-                .pack
-                .assets
-                .registry
-                .resolve(&parsed)
-                .map_err(|e| e.to_string())?;
-            self.put_block(pos, sid).map_err(|e| e.to_string())?;
+        Ok(popped)
+    }
+
+    /// Applies `work` until it is done or `until` passes, at least [`SLICE`] items: true once done. A build
+    /// reads what is there just before it places (as one that placed at once would have read it), so a
+    /// block the slices before changed counts as it is now.
+    pub(in crate::game) fn apply_server_slice(
+        &mut self,
+        work: &mut ServerApply,
+        until: std::time::Instant,
+    ) -> std::result::Result<bool, String> {
+        loop {
+            if work.left.is_empty() {
+                return Ok(true);
+            }
+            let take = if work.updates { SLICE } else { FAST_SLICE }.min(work.left.len());
+            let mut staged = BTreeMap::new();
+            let mut restores = Vec::new();
+            for item in work.left.drain(..take) {
+                match item {
+                    ApplyItem::Place(pos, intent) => {
+                        staged.insert(pos, intent);
+                    }
+                    ApplyItem::Restore(pos, state) => restores.push((pos, state)),
+                }
+            }
+            if !staged.is_empty() {
+                let (placements, undo, skipped, _) = self
+                    .prepare_from_staged(staged, true, &BTreeMap::new())
+                    .map_err(|e| e.to_string())?;
+                work.skipped += skipped;
+                let mut runs = Vec::new();
+                for p in &placements {
+                    work.grow(p.pos);
+                    if work.dry {
+                        continue;
+                    }
+                    if work.updates {
+                        self.put_block(p.pos, p.target_state)
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        runs.push(one_block_run(p.pos, p.target_state));
+                    }
+                }
+                if !runs.is_empty() {
+                    self.make_runs(&runs);
+                }
+                work.placed += placements.len();
+                work.previous.extend(undo.previous);
+            }
+            let mut runs = Vec::new();
+            for (pos, state) in restores {
+                let parsed = parse_state(&state).map_err(|e| e.to_string())?;
+                let sid = self
+                    .pack
+                    .assets
+                    .registry
+                    .resolve(&parsed)
+                    .map_err(|e| e.to_string())?;
+                if work.updates {
+                    self.put_block(pos, sid).map_err(|e| e.to_string())?;
+                } else {
+                    runs.push(one_block_run(pos, sid));
+                }
+                work.placed += 1;
+            }
+            if !runs.is_empty() {
+                self.make_runs(&runs);
+            }
+            if std::time::Instant::now() >= until {
+                return Ok(work.left.is_empty());
+            }
         }
-        Ok(json!({
+    }
+
+    /// The answer for finished `work`; a build's replaced blocks go on the undo stack.
+    pub(in crate::game) fn finish_server_apply(&mut self, work: ServerApply) -> Value {
+        let bounds = match (work.lo, work.hi) {
+            (Some(lo), Some(hi)) => json!([lo, hi]),
+            _ => Value::Null,
+        };
+        if let Some(steps) = work.undo_steps {
+            return json!({
+                "ok": true,
+                "undone_steps": steps,
+                "restored_blocks": work.placed,
+                "undo_depth": self.builder.undo_stack.len(),
+            });
+        }
+        if work.dry {
+            return json!({
+                "ok": true,
+                "dry_run": true,
+                "blocks": work.placed,
+                "skipped_unloaded": work.skipped,
+                "bounds": bounds,
+            });
+        }
+        self.push_undo(UndoEntry {
+            previous: work.previous,
+            consumed: BTreeMap::new(),
+        });
+        json!({
             "ok": true,
-            "undone_steps": popped,
-            "restored_blocks": restored,
+            "placed": work.placed,
+            "skipped_unloaded": work.skipped,
+            "bounds": bounds,
             "undo_depth": self.builder.undo_stack.len(),
-        }))
+            "planned_by": work.planned_by,
+            "plan_ms": work.plan_ms,
+        })
     }
 
     fn execute_build_undo(&mut self, steps: usize, reply: &Sender<String>) -> Result<Handled> {
@@ -2091,6 +2135,214 @@ impl Game<'_> {
                 });
             }
         }
+    }
+}
+
+/// Items a dedicated server's build applies in one go before it looks at the clock.
+const SLICE: usize = 256;
+/// A slice without block updates: the sections are written at once, so more blocks fit a tick's budget.
+const FAST_SLICE: usize = 8192;
+
+/// One block as a bulk edit's run (`World::edit_runs`).
+fn one_block_run(pos: [i32; 3], state: BlockStateId) -> horizon_client::block_edit::Run {
+    horizon_client::block_edit::Run {
+        x: pos[0],
+        z: pos[2],
+        y0: pos[1],
+        y1: pos[1],
+        state: state.0,
+        only: None,
+    }
+}
+
+/// One block of a dedicated server's build or undo.
+pub(in crate::game) enum ApplyItem {
+    Place([i32; 3], StagedIntent),
+    Restore([i32; 3], String),
+}
+
+/// A dedicated server's build or undo applied over ticks (`apply_server_slice`).
+#[derive(Default)]
+pub(in crate::game) struct ServerApply {
+    left: VecDeque<ApplyItem>,
+    dry: bool,
+    /// An undo of this many builds.
+    undo_steps: Option<usize>,
+    placed: usize,
+    skipped: usize,
+    previous: Vec<([i32; 3], String)>,
+    lo: Option<[i32; 3]>,
+    hi: Option<[i32; 3]>,
+    /// Who worked the plan out (gpu, cpu, rasterize) and how long it took.
+    planned_by: &'static str,
+    plan_ms: f64,
+    /// Block by block as a player's (`Level.setBlock` with every update: sand falls, water flows, redstone
+    /// reacts), when true; else whole sections at once with nothing round them told, as `fill ... strict` and
+    /// WorldEdit's fast mode do, the light worked out again per chunk and the chunks sent whole.
+    pub(in crate::game) updates: bool,
+}
+
+impl ServerApply {
+    fn grow(&mut self, p: [i32; 3]) {
+        self.lo = Some(
+            self.lo
+                .map_or(p, |l| [l[0].min(p[0]), l[1].min(p[1]), l[2].min(p[2])]),
+        );
+        self.hi = Some(
+            self.hi
+                .map_or(p, |h| [h[0].max(p[0]), h[1].max(p[1]), h[2].max(p[2])]),
+        );
+    }
+
+    /// The blocks left to apply and what goes there, in order: what a comparison of plans compares.
+    pub(in crate::game) fn outline(&self) -> Vec<([i32; 3], String)> {
+        self.left
+            .iter()
+            .map(|item| match item {
+                ApplyItem::Place(pos, staged) => (*pos, format!("{:?}", staged.intent)),
+                ApplyItem::Restore(pos, state) => (*pos, state.clone()),
+            })
+            .collect()
+    }
+}
+
+/// A dedicated server's build planned off the game thread: `ground` answers the surface height a road or
+/// terraforming follows (snapshotted in the ticks before). Pure: the same request and ground give the same
+/// plan on any thread.
+pub(in crate::game) fn plan_server_build(
+    request: &BuildRequest,
+    ground: &dyn Fn(i32, i32) -> Option<i32>,
+    max_blocks: usize,
+) -> std::result::Result<ServerApply, String> {
+    let rotation = normalize_rotation(request.rotation).map_err(|e| e.to_string())?;
+    let transforms = vec![(request.mirror, rotation)];
+    let started = std::time::Instant::now();
+    // A plan of boxes, shapes and flattening is a grid the GPU (or the CPU's threads) fills at once.
+    if let Some(grid) = horizon_client::builder::grid::grid_plan(request, ground) {
+        let (cells, by) = horizon_client::builder::grid::cells(&grid.plan);
+        let blocks = grid.blocks(request, &cells)?;
+        if blocks.len() > max_blocks {
+            return Err(format!(
+                "build exceeds limit of {max_blocks} blocks per request"
+            ));
+        }
+        let left = blocks
+            .into_iter()
+            .map(|(pos, block)| {
+                let intent = horizon_client::builder::VoxelIntent {
+                    block: block.to_owned(),
+                    filter: horizon_client::builder::FilterMode::All,
+                    replace: None,
+                };
+                ApplyItem::Place(
+                    pos,
+                    StagedIntent {
+                        intent,
+                        transforms: transforms.clone(),
+                    },
+                )
+            })
+            .collect();
+        return Ok(ServerApply {
+            left,
+            dry: request.dry_run,
+            planned_by: by,
+            plan_ms: started.elapsed().as_secs_f64() * 1000.0,
+            ..ServerApply::default()
+        });
+    }
+    let intents = horizon_client::builder::rasterize(request, ground, max_blocks)?;
+    Ok(ServerApply {
+        planned_by: "rasterize",
+        plan_ms: started.elapsed().as_secs_f64() * 1000.0,
+        left: intents
+            .into_iter()
+            .map(|(pos, intent)| {
+                ApplyItem::Place(
+                    pos,
+                    StagedIntent {
+                        intent,
+                        transforms: transforms.clone(),
+                    },
+                )
+            })
+            .collect(),
+        dry: request.dry_run,
+        ..ServerApply::default()
+    })
+}
+
+impl Game<'_> {
+    /// Sets one block by its state's text, as a script does (an AI player's last resort for a block its
+    /// hands can't reach at all).
+    pub(in crate::game) fn set_block_by_script(
+        &mut self,
+        pos: [i32; 3],
+        state: &str,
+    ) -> std::result::Result<(), String> {
+        let parsed = parse_state(state).map_err(|e| e.to_string())?;
+        let sid = self
+            .pack
+            .assets
+            .registry
+            .resolve(&parsed)
+            .map_err(|e| e.to_string())?;
+        self.put_block(pos, sid).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+/// The undo of builds popped newest first: each block back as the oldest of them found it (it is what was
+/// there before all of them). Millions of blocks for a big build: run it off the tick.
+pub(in crate::game) fn merge_undo(popped: Vec<Vec<([i32; 3], String)>>) -> ServerApply {
+    let steps = popped.len();
+    let left: VecDeque<ApplyItem> = if steps == 1 {
+        // One build: its blocks are already each once.
+        popped
+            .into_iter()
+            .flatten()
+            .map(|(pos, state)| ApplyItem::Restore(pos, state))
+            .collect()
+    } else {
+        let mut restore: BTreeMap<[i32; 3], String> = BTreeMap::new();
+        for previous in popped {
+            restore.extend(previous);
+        }
+        restore
+            .into_iter()
+            .map(|(pos, state)| ApplyItem::Restore(pos, state))
+            .collect()
+    };
+    ServerApply {
+        left,
+        dry: false,
+        undo_steps: Some(steps),
+        ..ServerApply::default()
+    }
+}
+
+impl ServerApply {
+    /// The blocks an undo puts back, in order.
+    #[cfg(test)]
+    pub(in crate::game) fn restores(&self) -> Vec<([i32; 3], String)> {
+        self.left
+            .iter()
+            .filter_map(|item| match item {
+                ApplyItem::Restore(pos, state) => Some((*pos, state.clone())),
+                ApplyItem::Place(..) => None,
+            })
+            .collect()
+    }
+
+    /// The plan's blocks and what goes there, as planned (an AI player's hands place them itself).
+    pub(in crate::game) fn planned_blocks(&self) -> Vec<([i32; 3], String)> {
+        self.left
+            .iter()
+            .filter_map(|item| match item {
+                ApplyItem::Place(pos, staged) => Some((*pos, staged.intent.block.clone())),
+                ApplyItem::Restore(..) => None,
+            })
+            .collect()
     }
 }
 
