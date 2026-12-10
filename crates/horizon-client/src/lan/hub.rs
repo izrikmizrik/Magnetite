@@ -4985,6 +4985,9 @@ impl Hub {
             if self.guests[i].is_ai() {
                 self.guests.update(i, |g| {
                     g.awaiting_teleport = None;
+                    // It has no client to load the world: loaded at once, after a respawn too (a waiting one
+                    // ignores its moves and takes no damage).
+                    g.load_timeout = 0;
                     g.first_good = g.position;
                     g.known_moves = g.received_moves;
                 });

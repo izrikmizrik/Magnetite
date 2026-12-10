@@ -79,11 +79,14 @@ thread_local! {
     static REFLEXES: RefCell<HashMap<u128, Reflexes>> = RefCell::new(HashMap::new());
     static BUILDS: RefCell<HashMap<u128, Building>> = RefCell::new(HashMap::new());
     /// Where each AI player walks to (by uuid).
-    static WALKS: RefCell<HashMap<u128, [f64; 3]>> = RefCell::new(HashMap::new());
+    pub(super) static WALKS: RefCell<HashMap<u128, [f64; 3]>> = RefCell::new(HashMap::new());
     /// Each AI player's speed up and whether it stands, kept between ticks as a client keeps them.
     static PHYS: RefCell<HashMap<u128, (f64, bool)>> = RefCell::new(HashMap::new());
     /// What its walk, reflexes and hands want of its body this tick: a walk and a jump.
     static WANT: RefCell<HashMap<u128, ([f64; 2], bool)>> = RefCell::new(HashMap::new());
+    /// How far each AI player has fallen since it last stood, and the water its bucket clutch left (to take
+    /// back once it stands).
+    pub(super) static FALL: RefCell<HashMap<u128, (f64, Option<[i32; 3]>)>> = RefCell::new(HashMap::new());
     /// Ticks each dead AI player has lain dead.
     static DEAD: RefCell<HashMap<u128, u32>> = RefCell::new(HashMap::new());
 }
@@ -109,6 +112,26 @@ pub(super) fn physics(
     jump: bool,
     solid: &dyn Fn(i32, i32, i32) -> bool,
 ) -> ([f64; 3], f64, bool) {
+    physics_in(at, vy, on_ground, want, jump, false, solid)
+}
+
+/// [`physics`], `in_web` when its body is in a cobweb: `WebBlock.entityInside`'s `makeStuckInBlock`, the move
+/// a quarter across and a twentieth down, its speed gone after.
+pub(super) fn physics_in(
+    at: [f64; 3],
+    vy: f64,
+    on_ground: bool,
+    want: [f64; 2],
+    jump: bool,
+    in_web: bool,
+    solid: &dyn Fn(i32, i32, i32) -> bool,
+) -> ([f64; 3], f64, bool) {
+    let want = if in_web {
+        [want[0] * 0.25, want[1] * 0.25]
+    } else {
+        want
+    };
+    let vy = if in_web { vy * f64::from(0.05_f32) } else { vy };
     const HALF: f64 = 0.3;
     const HEIGHT: f64 = 1.8;
     let (mut p, mut vy, mut ground) = (at, vy, on_ground);
@@ -188,6 +211,25 @@ pub(super) fn physics(
     (p, vy, ground)
 }
 
+/// A walk of `by` (blocks) this tick for its body, a walk's pace at most.
+pub(super) fn want_walk(uuid: u128, by: [f64; 2]) {
+    let flat = (by[0] * by[0] + by[1] * by[1]).sqrt();
+    let k = if flat > WALK { WALK / flat } else { 1.0 };
+    WANT.with_borrow_mut(|w| w.entry(uuid).or_default().0 = [by[0] * k, by[1] * k]);
+}
+
+/// Whether a block stops a body: it has a collision shape (a cobweb, grass or a torch has none); one whose
+/// shape depends on the world (a fence, a wall) by its solid flag.
+pub(super) fn blocks(
+    behaviours: &horizon_world::level::Behaviours,
+    state: horizon_world::registry::BlockStateId,
+) -> bool {
+    match behaviours.collision_shape(state) {
+        Some(shape) => !shape.is_empty(),
+        None => behaviours.is_solid(state),
+    }
+}
+
 /// A uuid as the server writes it: 32 hex digits, dashes or not.
 pub(super) fn parse_uuid(text: &str) -> Option<u128> {
     let hex: String = text.chars().filter(|c| *c != '-').collect();
@@ -228,6 +270,13 @@ impl Game<'_> {
         let Some(uuid) = input["uuid"].as_str().and_then(parse_uuid) else {
             return json!({ "error": "no uuid" });
         };
+        if verb == "ai-status" {
+            let mut status = self.ai_request("ai-status-body", rest);
+            if status["placed"] == true && status["dead"] == false {
+                status["sees"] = json!(self.ai_sees(uuid));
+            }
+            return status;
+        }
         let Some(host) = self.lan.as_mut() else {
             return json!({ "error": "the server isn't open" });
         };
@@ -273,7 +322,7 @@ impl Game<'_> {
                 }
             }
             "ai-act" => return self.ai_act(uuid, &input),
-            "ai-status" => match hub.guests.iter().find(|g| g.uuid == uuid && g.is_ai()) {
+            "ai-status-body" => match hub.guests.iter().find(|g| g.uuid == uuid && g.is_ai()) {
                 Some(g) => json!({
                     "ok": true,
                     "name": g.name,
@@ -291,6 +340,7 @@ impl Game<'_> {
                         "off": s.off.iter().collect::<Vec<_>>(),
                         "last": s.last,
                     }))),
+                    "mine": Self::ai_mine_status(uuid),
                     "build": BUILDS.with_borrow(|b| b.get(&uuid).map(|b| json!({
                         "placing": b.placing,
                         "layer": b.layer,
@@ -313,6 +363,7 @@ impl Game<'_> {
     /// Walks the AI players a step each (`poll_server_control`, every tick).
     pub(super) fn tick_ai_bodies(&mut self) {
         self.tick_ai_reflexes();
+        self.tick_ai_mines();
         let builders: Vec<u128> = BUILDS.with_borrow(|b| {
             b.iter()
                 .filter(|(_, b)| b.placing)
@@ -393,9 +444,23 @@ impl Game<'_> {
                 .unwrap_or((0.0, on_ground));
             let behaviours = self.res.behaviours();
             let world = &self.world;
-            let solid = |x: i32, y: i32, z: i32| behaviours.is_solid(world.block(x, y, z));
-            let (next, vy, ground) = physics(at, vy, ground, want, jump, &solid);
+            let solid = |x: i32, y: i32, z: i32| blocks(behaviours, world.block(x, y, z));
+            let vy_before = vy;
+            let facts = self.res.facts();
+            let in_web = (0..2).any(|dy| {
+                let b = world.block(
+                    at[0].floor() as i32,
+                    (at[1] + 0.9 * f64::from(dy)).floor() as i32,
+                    at[2].floor() as i32,
+                );
+                &*facts.get(b).name == "minecraft:cobweb"
+            });
+            let (next, mut vy, ground) = physics_in(at, vy, ground, want, jump, in_web, &solid);
+            if in_web {
+                vy = 0.0;
+            }
             PHYS.with_borrow_mut(|m| m.insert(uuid, (vy, ground)));
+            self.tick_ai_clutch(uuid, at, next, vy_before, ground);
             if next == at && ground == on_ground {
                 continue;
             }
@@ -411,11 +476,270 @@ impl Game<'_> {
         }
     }
 
+    /// The mobs and flying projectiles within its reaction range of `eye`, as its reaction rays may see them.
+    fn ai_seen(&self, eye: [f64; 3], own_id: i32) -> Vec<horizon_client::ai_vision::Seen> {
+        use horizon_client::ai_vision::Seen;
+        let mut seen = Vec::new();
+        for m in self
+            .mobs
+            .iter()
+            .filter(|m| !m.removed && m.id as i32 != own_id)
+        {
+            let p = [m.position.x, m.position.y, m.position.z];
+            if (0..3).any(|k| (p[k] - eye[k]).abs() > REACT_RANGE) {
+                continue;
+            }
+            let (w, h) = (f64::from(m.width()) / 2.0, f64::from(m.height()));
+            seen.push(Seen {
+                id: m.id as i32,
+                kind: m.kind.id.to_string(),
+                lo: [p[0] - w, p[1], p[2] - w],
+                hi: [p[0] + w, p[1] + h, p[2] + w],
+                velocity: [m.velocity.x, m.velocity.y, m.velocity.z],
+            });
+        }
+        // The other players, by name.
+        for g in self.lan.iter().flat_map(|h| h.hub.guests.iter()) {
+            if !g.placed || g.dead || g.entity_id == own_id || g.spectator() {
+                continue;
+            }
+            let p = g.position;
+            if (0..3).any(|k| (p[k] - eye[k]).abs() > REACT_RANGE) {
+                continue;
+            }
+            seen.push(Seen {
+                id: g.entity_id,
+                kind: format!("player {}", g.name),
+                lo: [p[0] - 0.3, p[1], p[2] - 0.3],
+                hi: [p[0] + 0.3, p[1] + 1.8, p[2] + 0.3],
+                velocity: [
+                    p[0] - g.previous_position[0],
+                    p[1] - g.previous_position[1],
+                    p[2] - g.previous_position[2],
+                ],
+            });
+        }
+        for pr in self.creatures.projectiles.iter().filter(|p| !p.stuck) {
+            let p = [pr.position.x, pr.position.y, pr.position.z];
+            if (0..3).any(|k| (p[k] - eye[k]).abs() > REACT_RANGE) {
+                continue;
+            }
+            seen.push(Seen {
+                id: pr.id as i32,
+                kind: pr.entity_type().to_owned(),
+                lo: [p[0] - 0.25, p[1], p[2] - 0.25],
+                hi: [p[0] + 0.25, p[1] + 0.5, p[2] + 0.25],
+                velocity: [pr.velocity.x, pr.velocity.y, pr.velocity.z],
+            });
+        }
+        seen
+    }
+
+    /// Its sight in words for the model's turn: what its rays see near (a projectile coming at it first),
+    /// and the ground a few blocks ahead.
+    fn ai_sees(&self, uuid: u128) -> Vec<String> {
+        use horizon_client::ai_sight_summary::{ground_ahead, summary};
+        use horizon_client::ai_vision::{Noise, grid, react, sphere};
+        let Some((feet, yaw, pitch, own_id)) = self
+            .lan
+            .as_ref()
+            .and_then(|h| h.hub.guests.iter().find(|g| g.uuid == uuid && g.is_ai()))
+            .map(|g| (g.position, g.yaw, g.pitch, g.entity_id))
+        else {
+            return Vec::new();
+        };
+        let eye = [feet[0], feet[1] + 1.62, feet[2]];
+        let seen = self.ai_seen(eye, own_id);
+        let behaviours = self.res.behaviours();
+        let world = &self.world;
+        let solid = |x: i32, y: i32, z: i32| blocks(behaviours, world.block(x, y, z));
+        let mut rays = grid(
+            f64::from(yaw),
+            f64::from(pitch),
+            90.0,
+            16,
+            9,
+            &[(REACT_RANGE, 1)],
+        );
+        rays.extend(sphere(64, REACT_RANGE));
+        let sightings = react(eye, &rays, &seen, &solid, 1.0, &mut Noise::new(uuid as u64));
+        // Coming at it: a projectile whose way passes within a body's width of its eye, and when.
+        let incoming: Vec<(i32, f64)> = sightings
+            .iter()
+            .filter(|s| {
+                s.kind.contains("arrow")
+                    || s.kind.contains("ball")
+                    || s.kind.contains("trident")
+                    || s.kind.contains("charge")
+            })
+            .filter_map(|s| {
+                let v = s.velocity;
+                let speed2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+                if speed2 < 1e-4 {
+                    return None;
+                }
+                let d = [
+                    eye[0] - s.center[0],
+                    eye[1] - s.center[1],
+                    eye[2] - s.center[2],
+                ];
+                let t = (d[0] * v[0] + d[1] * v[1] + d[2] * v[2]) / speed2;
+                let miss2 = (0..3).map(|k| (d[k] - v[k] * t).powi(2)).sum::<f64>();
+                (t > 0.0 && miss2 < 1.0).then_some((s.id, t))
+            })
+            .collect();
+        let mut lines = summary(eye, f64::from(yaw), &sightings, &incoming, 8);
+        // The ground three blocks ahead.
+        let rad = f64::from(yaw).to_radians();
+        let (x, z) = (
+            (feet[0] - rad.sin() * 3.0).floor() as i32,
+            (feet[2] + rad.cos() * 3.0).floor() as i32,
+        );
+        let top = feet[1].floor() as i32;
+        let facts = self.res.facts();
+        let mut drop = None;
+        let mut liquid: Option<String> = None;
+        for d in 0..24 {
+            let b = world.block(x, top - 1 - d, z);
+            let name = facts.get(b).name.clone();
+            if name.ends_with("water") || name.ends_with("lava") {
+                drop = Some(f64::from(d));
+                liquid = Some(name.to_string());
+                break;
+            }
+            if blocks(behaviours, b) {
+                drop = Some(f64::from(d));
+                break;
+            }
+        }
+        lines.extend(ground_ahead(drop, liquid.as_deref()));
+        lines
+    }
+
+    /// Its fall, a tick of it: how far it has come, and the clutch that saves it (water, a wind charge, a
+    /// cobweb, slime, a boat or hay under it, at the last tick its reach allows); its water back once it
+    /// stands.
+    fn tick_ai_clutch(&mut self, uuid: u128, at: [f64; 3], next: [f64; 3], vy: f64, ground: bool) {
+        use horizon_client::ai_clutch::{Clutch, Ground, Kit, clutch};
+        let (fallen, water) = FALL
+            .with_borrow(|f| f.get(&uuid).copied())
+            .unwrap_or((0.0, None));
+        if ground && next[1] >= at[1] {
+            // Standing: its fall over, its bucket back from the water it stands in.
+            if FALL.with_borrow_mut(|f| f.remove(&uuid)).is_some()
+                && let Some(cell) = water
+            {
+                let _ = self.ai_act(
+                    uuid,
+                    &json!({ "do": "use_item", "item": "minecraft:bucket", "at": [
+                        f64::from(cell[0]) + 0.5, f64::from(cell[1]) + 0.1, f64::from(cell[2]) + 0.5
+                    ] }),
+                );
+            }
+            return;
+        }
+        FALL.with_borrow_mut(|f| f.insert(uuid, (fallen + (at[1] - next[1]).max(0.0), water)));
+        // `vy` is its speed down this tick (it landed at its end, maybe: its hands act first all the same).
+        if vy >= 0.0 || water.is_some() {
+            return;
+        }
+        // The ground below, as far as its sight reaches down; from where the server has it now (its move this
+        // tick comes after its hands, as a client clicks and then moves).
+        let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
+        let top = (at[1] - 1e-6).floor() as i32;
+        let behaviours = self.res.behaviours();
+        let facts = self.res.facts();
+        let found = (0..64).map(|d| top - d).find_map(|y| {
+            let b = self.world.block(x, y, z);
+            let name = facts.get(b).name.clone();
+            if name.ends_with("water") {
+                Some((y, Ground::Water))
+            } else if name.ends_with("lava") {
+                Some((y, Ground::Lava))
+            } else if blocks(behaviours, b) {
+                Some((y, Ground::Solid))
+            } else {
+                None
+            }
+        });
+        let (floor, kind) = found.unwrap_or((top - 64, Ground::Unseen));
+        let height = at[1] - f64::from(floor + 1);
+        let hotbar: Vec<String> = self
+            .lan
+            .as_ref()
+            .and_then(|h| h.hub.guests.iter().find(|g| g.uuid == uuid))
+            .map(|g| {
+                g.inventory
+                    .iter()
+                    .take(9)
+                    .flatten()
+                    .map(|s| s.item.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has = |name: &str| hotbar.iter().any(|h| h == name);
+        let boat = hotbar
+            .iter()
+            .find(|h| h.ends_with("_boat") || h.ends_with("_raft"))
+            .cloned();
+        let kit = Kit {
+            water_bucket: has("minecraft:water_bucket"),
+            wind_charge: has("minecraft:wind_charge"),
+            cobweb: has("minecraft:cobweb"),
+            hay: has("minecraft:hay_block"),
+            slime: has("minecraft:slime_block"),
+            boat: boat.is_some(),
+            ender_pearl: false,
+            mace: has("minecraft:mace"),
+        };
+        let below = [at[0], f64::from(floor) + 1.0, at[2]];
+        let on_top = [x, floor + 1, z];
+        let reply = match clutch(fallen, height, vy, kind, kit) {
+            Clutch::WaterBucket => {
+                let reply = self.ai_act(
+                    uuid,
+                    &json!({ "do": "use_item", "item": "minecraft:water_bucket", "at": below }),
+                );
+                if reply.get("error").is_none() {
+                    FALL.with_borrow_mut(|f| {
+                        f.entry(uuid).or_insert((fallen, None)).1 = Some(on_top);
+                    });
+                }
+                reply
+            }
+            Clutch::WindCharge => self.ai_act(
+                uuid,
+                &json!({ "do": "use_item", "item": "minecraft:wind_charge", "at": below }),
+            ),
+            Clutch::PlaceBoat => self.ai_act(
+                uuid,
+                &json!({ "do": "use_item", "item": boat, "at": below }),
+            ),
+            Clutch::PlaceCobweb | Clutch::PlaceSlime | Clutch::PlaceHay => {
+                let item = match clutch(fallen, height, vy, kind, kit) {
+                    Clutch::PlaceCobweb => "minecraft:cobweb",
+                    Clutch::PlaceSlime => "minecraft:slime_block",
+                    _ => "minecraft:hay_block",
+                };
+                self.ai_act(
+                    uuid,
+                    &json!({ "do": "place_block", "pos": on_top, "item": item }),
+                )
+            }
+            Clutch::Wait(_) | Clutch::EnderPearl | Clutch::None => return,
+        };
+        REFLEXES.with_borrow_mut(|m| {
+            if let Some(s) = m.get_mut(&uuid) {
+                s.last = Some(format!("clutch at {height:.1} over {floor}: {reply}"));
+            }
+        });
+    }
+
     /// Runs the AI players' reflexes once: a pass of their reaction rays, the first rule that fires (or the
     /// one the model forced), done through its body.
     fn tick_ai_reflexes(&mut self) {
         use horizon_client::ai_reflex::{Act, Body, decide, forced};
-        use horizon_client::ai_vision::{Seen, grid, react, sphere};
+        use horizon_client::ai_vision::{grid, react, sphere};
         let ids: Vec<u128> = REFLEXES.with_borrow(|m| m.keys().copied().collect());
         for uuid in ids {
             let Some(g) = self
@@ -450,38 +774,7 @@ impl Game<'_> {
                 feet[1] - before[1],
                 feet[2] - before[2],
             ];
-            let mut seen = Vec::new();
-            for m in self
-                .mobs
-                .iter()
-                .filter(|m| !m.removed && m.id as i32 != own_id)
-            {
-                let p = [m.position.x, m.position.y, m.position.z];
-                if (0..3).any(|k| (p[k] - eye[k]).abs() > REACT_RANGE) {
-                    continue;
-                }
-                let (w, h) = (f64::from(m.width()) / 2.0, f64::from(m.height()));
-                seen.push(Seen {
-                    id: m.id as i32,
-                    kind: m.kind.id.to_string(),
-                    lo: [p[0] - w, p[1], p[2] - w],
-                    hi: [p[0] + w, p[1] + h, p[2] + w],
-                    velocity: [m.velocity.x, m.velocity.y, m.velocity.z],
-                });
-            }
-            for pr in self.creatures.projectiles.iter().filter(|p| !p.stuck) {
-                let p = [pr.position.x, pr.position.y, pr.position.z];
-                if (0..3).any(|k| (p[k] - eye[k]).abs() > REACT_RANGE) {
-                    continue;
-                }
-                seen.push(Seen {
-                    id: pr.id as i32,
-                    kind: pr.entity_type().to_owned(),
-                    lo: [p[0] - 0.25, p[1], p[2] - 0.25],
-                    hi: [p[0] + 0.25, p[1] + 0.5, p[2] + 0.25],
-                    velocity: [pr.velocity.x, pr.velocity.y, pr.velocity.z],
-                });
-            }
+            let seen = self.ai_seen(eye, own_id);
             let in_lava = {
                 let b = self.world.block(
                     feet[0].floor() as i32,
@@ -504,7 +797,7 @@ impl Game<'_> {
             };
             let behaviours = self.res.behaviours();
             let world = &self.world;
-            let solid = |x: i32, y: i32, z: i32| behaviours.is_solid(world.block(x, y, z));
+            let solid = |x: i32, y: i32, z: i32| blocks(behaviours, world.block(x, y, z));
             let mut rays = grid(
                 f64::from(yaw),
                 f64::from(pitch),
@@ -596,7 +889,7 @@ impl Game<'_> {
         };
         let behaviours = self.res.behaviours();
         let world = &self.world;
-        let solid = |x: i32, y: i32, z: i32| behaviours.is_solid(world.block(x, y, z));
+        let solid = |x: i32, y: i32, z: i32| blocks(behaviours, world.block(x, y, z));
         let built = match layered(&planned, direction, &solid) {
             Ok(b) => b,
             Err(e) => return json!({ "error": e }),
@@ -796,7 +1089,7 @@ impl Game<'_> {
     }
 
     /// `ai-act`: one thing the AI player's body does.
-    fn ai_act(&mut self, uuid: u128, input: &Value) -> Value {
+    pub(super) fn ai_act(&mut self, uuid: u128, input: &Value) -> Value {
         let Some((entity_id, eye, yaw, pitch, items)) = self.lan.as_ref().and_then(|h| {
             h.hub
                 .guests
@@ -883,6 +1176,7 @@ impl Game<'_> {
             }
             "stop" => {
                 WALKS.with_borrow_mut(|w| w.remove(&uuid));
+                super::ai_mine::MINES.with_borrow_mut(|m| m.remove(&uuid));
                 BUILDS.with_borrow_mut(|b| {
                     if let Some(b) = b.get_mut(&uuid) {
                         b.placing = false;
@@ -891,6 +1185,10 @@ impl Game<'_> {
                 return json!({ "ok": true });
             }
             "plan_build" => return self.ai_plan_build(uuid, input),
+            "mine" => {
+                let feet = [eye[0], eye[1] - 1.62, eye[2]];
+                return self.ai_mine(uuid, feet, input);
+            }
             "craft" => {
                 let Some(item) = input["item"].as_str() else {
                     return json!({ "error": "craft which item?" });
@@ -1010,8 +1308,33 @@ impl Game<'_> {
                 {
                     host.hub.guests.update(i, |g| g.selected = slot);
                 }
-                // Placed against the neighbour on the side toward the eye, on its face toward p.
-                let f = face_toward(p);
+                // Placed as a player clicks: on the face toward p of a solid neighbour, the one behind p as
+                // the eye sees it first, the one toward the eye last (none: against the one behind all the same).
+                let behaviours = self.res.behaviours();
+                let f = {
+                    let toward = face_toward(p);
+                    let behind = [-toward[0], -toward[1], -toward[2]];
+                    let mut sides = vec![behind];
+                    for k in 0..3 {
+                        for s in [-1, 1] {
+                            let mut d = [0; 3];
+                            d[k] = s;
+                            if d != toward && d != behind {
+                                sides.push(d);
+                            }
+                        }
+                    }
+                    sides.push(toward);
+                    sides
+                        .into_iter()
+                        .find(|d| {
+                            blocks(
+                                behaviours,
+                                self.world.block(p[0] + d[0], p[1] + d[1], p[2] + d[2]),
+                            )
+                        })
+                        .unwrap_or(behind)
+                };
                 let against = [p[0] + f[0], p[1] + f[1], p[2] + f[2]];
                 let back = [-f[0], -f[1], -f[2]];
                 let c = center(against);
@@ -1035,9 +1358,36 @@ impl Game<'_> {
                     target: mod_api::EntityRef::new(epoch, id),
                 }
             }
-            "use_item" => mod_api::PlayerAction::UseItem {
-                hand: mod_api::Hand::Main,
-            },
+            "use_item" => {
+                // With an item of its hotbar in hand, and looking at a point, if it says so.
+                if let Some(wanted) = input["item"].as_str() {
+                    let wanted = if wanted.contains(':') {
+                        wanted.to_owned()
+                    } else {
+                        format!("minecraft:{wanted}")
+                    };
+                    let Some(slot) = items
+                        .iter()
+                        .position(|s| s.as_deref() == Some(wanted.as_str()))
+                    else {
+                        return json!({ "error": format!("no {wanted} in your hotbar") });
+                    };
+                    if let Some(host) = self.lan.as_mut()
+                        && let Some(i) = host.hub.guests.iter().position(|g| g.uuid == uuid)
+                    {
+                        host.hub.guests.update(i, |g| g.selected = slot);
+                    }
+                }
+                if let Some(at) = input["at"].as_array() {
+                    let at: Vec<f64> = at.iter().filter_map(Value::as_f64).collect();
+                    if let Ok(at) = <[f64; 3]>::try_from(at) {
+                        turn(self, at);
+                    }
+                }
+                mod_api::PlayerAction::UseItem {
+                    hand: mod_api::Hand::Main,
+                }
+            }
             other => return json!({ "error": format!("the body can't {other:?}") }),
         };
         let _ = (yaw, pitch);
@@ -1109,6 +1459,35 @@ mod tests {
         );
         let (down, standing) = *walk([0.5, 64.0, 0.5], 40, &cliff(2)).last().unwrap();
         assert!(down[0] > 4.0 && down[1] == 62.0 && standing, "{down:?}");
+    }
+
+    #[test]
+    fn a_cobweb_holds_it() {
+        let ground = |_x: i32, y: i32, _z: i32| y <= 63;
+        // A quarter of a walk across; falling in it, a twentieth of its speed down.
+        let (p, _, _) = physics_in(
+            [0.5, 64.0, 0.5],
+            0.0,
+            true,
+            [WALK, 0.0],
+            false,
+            true,
+            &ground,
+        );
+        assert!((p[0] - 0.5 - WALK * 0.25).abs() < 1e-9, "{p:?}");
+        let (p, _, on) = physics_in(
+            [0.5, 70.0, 0.5],
+            -3.0,
+            false,
+            [0.0, 0.0],
+            false,
+            true,
+            &ground,
+        );
+        assert!(
+            !on && (70.0 - p[1] - 3.0 * f64::from(0.05_f32)).abs() < 1e-6,
+            "{p:?}"
+        );
     }
 
     #[test]

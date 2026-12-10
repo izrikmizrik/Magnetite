@@ -15,8 +15,9 @@ const GRAVITY: f64 = 0.08;
 const DRAG: f64 = 0.98;
 /// Blocks a player falls without damage.
 pub const SAFE_FALL: f64 = 3.0;
-/// The reach of a placed bucket or block.
-const REACH: f64 = 4.5;
+/// How high its feet may be over the ground for its hand to reach it: a player's block reach (4.5) from its
+/// eye (1.62 over its feet).
+const REACH: f64 = 4.5 - 1.62;
 
 /// The damage of a fall of `distance` blocks on plain ground (no armour, no effects).
 pub fn fall_damage(distance: f64) -> f64 {
@@ -204,11 +205,11 @@ mod tests {
         };
         assert_eq!(
             clutch(10.0, 20.0, -1.0, Ground::Solid, kit),
-            Clutch::Wait(12),
+            Clutch::Wait(13),
             "wait till in reach"
         );
         assert_eq!(
-            clutch(26.0, 4.0, -2.0, Ground::Solid, kit),
+            clutch(26.0, 2.5, -2.0, Ground::Solid, kit),
             Clutch::WaterBucket
         );
         assert_eq!(
@@ -248,7 +249,7 @@ mod tests {
             ..Kit::default()
         };
         assert_eq!(
-            clutch(30.0, 3.0, -2.0, Ground::Solid, hay),
+            clutch(30.0, 2.5, -2.0, Ground::Solid, hay),
             Clutch::PlaceHay
         );
         assert_eq!(damage_after(Clutch::PlaceHay, 33.0), 6.0, "a fifth");
