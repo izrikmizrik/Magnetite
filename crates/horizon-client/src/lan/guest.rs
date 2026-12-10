@@ -120,7 +120,12 @@ pub const CLIENT_LOADED_TIMEOUT: u8 = 60;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuestKind {
     Network,
+    /// A mod's bot (`Host::fake_player`): no one sees it, mobs and spawning leave it be.
     Fake,
+    /// The server's own AI player: a player like a network one to everyone else (the Tab list, its
+    /// entity, chat, mobs, spawning, its saved file), with no connection; it acts as a fake does
+    /// (`perform_action`), and its skin and name change on the fly (`Hub::set_ai_profile`).
+    Ai,
 }
 
 struct GuestInit {
@@ -641,6 +646,24 @@ impl Guest {
         guest
     }
 
+    /// The server's AI player, with its profile's properties (its skin): connectionless, and not yet
+    /// placed, so `Hub::place_new_player` announces it as a joining player.
+    pub fn ai(
+        conn: u32,
+        uuid: u128,
+        name: String,
+        properties: Vec<horizon_protocol::packets::login::Property>,
+        entity_id: i32,
+        position: [f64; 3],
+        motion: PlayerMotion,
+    ) -> Self {
+        let mut guest = Self::connectionless(conn, uuid, name, entity_id, position, motion);
+        guest.kind = GuestKind::Ai;
+        guest.properties = properties;
+        guest.placed = false;
+        guest
+    }
+
     /// Sends the play disconnect with `reason` and keeps `text` (the reason as the log's
     /// "lost connection" line gives it, as vanilla's), once: while the disconnect is pending a
     /// second one is refused and the first reason stands. Whether this call started it.
@@ -655,10 +678,18 @@ impl Guest {
     }
 
     pub fn participates_online(&self) -> bool {
-        self.kind == GuestKind::Network
+        matches!(self.kind, GuestKind::Network | GuestKind::Ai)
     }
     pub fn participates_in_player_simulation(&self) -> bool {
-        self.kind == GuestKind::Network
+        matches!(self.kind, GuestKind::Network | GuestKind::Ai)
+    }
+    /// The server's AI player (`GuestKind::Ai`).
+    pub fn is_ai(&self) -> bool {
+        self.kind == GuestKind::Ai
+    }
+    /// A player without a connection, a mod's or the AI: what may `perform_action`.
+    pub fn acts_without_connection(&self) -> bool {
+        matches!(self.kind, GuestKind::Fake | GuestKind::Ai)
     }
     /// A connectionless player a mod made (`Host::fake_player`): what `PlayerRef::is_fake`
     /// answers, and what may `perform_action`.

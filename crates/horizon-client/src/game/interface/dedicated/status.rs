@@ -46,6 +46,7 @@ impl Game<'_> {
     pub(super) fn poll_server_control(&mut self, state: &mut ServerState) {
         #[cfg(feature = "agent-control")]
         self.tick_builds();
+        self.tick_ai_bodies();
         while let Some(request) = self.control.as_ref().and_then(|c| c.try_recv()) {
             // A build may wait for its chunks: it answers itself, now or ticks later (build.rs).
             #[cfg(feature = "agent-control")]
@@ -74,6 +75,8 @@ impl Game<'_> {
                 }
                 Some(("management", rest)) => self.management(state, rest),
                 // A proxy moving a player here or away (transfer.rs, lan/arrivals.rs).
+                // The server's AI player's body (ai_body.rs).
+                Some((verb, rest)) if verb.starts_with("ai-") => self.ai_request(verb, rest),
                 Some((verb, rest)) if verb.starts_with("player-") => {
                     self.player_request(verb, rest)
                 }

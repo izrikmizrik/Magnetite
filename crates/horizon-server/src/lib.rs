@@ -2,6 +2,11 @@
 //! runs the game headless as the engine, and manages the vanilla files around it.
 
 mod admin;
+mod ai;
+mod ai_knowledge;
+mod ai_player;
+mod ai_player_loop;
+mod ai_skin;
 mod api;
 mod audit;
 mod backup;
@@ -10,10 +15,7 @@ mod console;
 mod discord;
 mod engine;
 mod events;
-mod ai;
 mod files;
-mod photo;
-mod web;
 mod game_actions;
 mod http;
 mod import_resources;
@@ -25,6 +27,7 @@ mod management_schema;
 mod management_tls;
 mod mcp;
 mod panel;
+mod photo;
 mod process;
 mod prune;
 mod query;
@@ -36,6 +39,7 @@ mod settings;
 mod signals;
 mod supervisor;
 mod update;
+mod web;
 mod websocket;
 
 use horizon_server_launch::config;

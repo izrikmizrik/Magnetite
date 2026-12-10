@@ -631,7 +631,7 @@ impl Game<'_> {
             guest.placed.then_some((index, guest))
         });
         let (gi, conn) = match found {
-            Some((gi, g)) if g.is_fake() => (gi, g.conn),
+            Some((gi, g)) if g.acts_without_connection() => (gi, g.conn),
             Some(_) => return Err(ActionRefused::NotFake),
             // Not in the hub's list as itself: the acting player, or gone.
             None => {
@@ -944,7 +944,7 @@ impl Game<'_> {
         let guests = &self.lan.as_ref()?.hub.guests;
         let guest = guests
             .get(guests.identity_index(player.fields().uuid, player.fields().entity.id())?)?;
-        if !guest.placed || !guest.is_fake() || self.lan_guest_swaps.contains(&guest.conn) {
+        if !guest.placed || !guest.acts_without_connection() || self.lan_guest_swaps.contains(&guest.conn) {
             return None;
         }
         Some(PlayerRead::Guest(guest))

@@ -167,6 +167,32 @@ impl Model {
         }
     }
 
+    /// A request body with a system prompt and tools of the caller's (the AI player's), in the provider's
+    /// shape; `tools` are `{name, description, input_schema}`.
+    pub fn body_for(&self, system: &str, tools: &[Value], messages: &[Value]) -> Value {
+        if self.anthropic() {
+            json!({
+                "model": self.model,
+                "max_tokens": 4000,
+                "system": system,
+                "tools": tools,
+                "messages": messages,
+                "fallbacks": "default",
+            })
+        } else {
+            let mut all = vec![json!({ "role": "system", "content": system })];
+            all.extend(messages.iter().cloned());
+            json!({
+                "model": self.model,
+                "messages": all,
+                "tools": tools.iter().map(|t| json!({
+                    "type": "function",
+                    "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] },
+                })).collect::<Vec<_>>(),
+            })
+        }
+    }
+
     /// Reads a reply into a turn.
     pub fn turn(&self, reply: &Value) -> Result<Turn, String> {
         if let Some(e) = reply.get("error") {
@@ -273,7 +299,7 @@ impl Model {
         Ok(turn.text.trim().to_owned())
     }
 
-    fn send_body(&self, body: &Value) -> Result<Value, String> {
+    pub(crate) fn send_body(&self, body: &Value) -> Result<Value, String> {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(600))
             .build();

@@ -807,9 +807,13 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   arch, repeat, road, terraform, palettes) on a dedicated server: the game's own build, run in the overworld as an
   operator. Roads and terraforming read the ground, stairs and doors turn with a rotated build, a chunk that isn't
   loaded is forced for the build (as `/forceload add`), waited for over the next ticks (a minute at most) and let go
-  after, while chunks someone else forced stay forced; a build spans 32x32 chunks at most for now. `dry_run`
-  counts the blocks first. The blocks a build replaced go on an undo stack
-  of 30 builds until the server stops. Journaled as a world change.
+  after, while chunks someone else forced stay forced; a build spans 32x32 chunks and 4 194 304 blocks at most for
+  now. A build doesn't hold the server up, however big: its area and its plan are worked out on a thread of their
+  own, and the game thread reads the ground and places the blocks a slice at a time, 5 ms a tick at most (65 536
+  blocks: the longest pause 54 ms instead of 317, in 1.8 s instead of 0.4). Builds and undos run in the order they
+  came, and each answers when done, with `ticks`, `seconds` and `longest_slice_ms`. `dry_run` counts the blocks
+  first. The blocks a build replaced go on an undo stack of 30 builds until the server stops; an undo loads the
+  chunks it changes as a build does. Journaled as a world change.
 - **Photos** (`POST /api/v1/world/photo`, MCP `photo`). A dedicated server draws nothing, so the supervisor
   takes the picture with a second game: it saves the world, copies the regions around the shot into
   `.horizon/camera/`, opens that copy `--offscreen` as single player and asks for the game MCP's `photo` (a
@@ -824,6 +828,23 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   generates those chunks in its copy, which is deleted after: the server's world never changes). Without a GPU the
   software adapter draws it. The camera needs
   a build with Agent Control (the desktop one); the server-only build answers that it can't.
+- **The AI player** (`[ai_player] enabled = true`, an experiment; `[ai]` picks the model). The model plays as a
+  player of its own: in the Tab list and the world, mobs go for it and spawn around it, its inventory is saved as a
+  player's. It has no connection (the game's `ai-join`); it takes a turn when something happens (chat, a join, a
+  death) or after `idle_seconds` of quiet, at most `turns_per_minute`, outside the game's ticks, so a slow model
+  never slows the server. `name` and `skin` set who it is: one of the game's default skins (`"alex"`,
+  `"steve:slim"`...) or a player's (`"mojang:Name"`, `"ely:Name"`, signed by Mojang or Ely.by; vanilla clients show
+  Ely.by's only with authlib-injector). The model may rename itself and take another player's skin while it plays:
+  everyone sees the change at once, as with SkinsRestorer. Its uuid, name and skin stay in
+  `.horizon/ai-player.json`. Its body walks (a player's pace, up one block, down three), looks, breaks and places
+  blocks, attacks and uses items through the game's own path for a player's action, with its reach and rules. It
+  builds by hand: a builder request laid out in layers (up, down from a ceiling, or from a side) with the
+  materials of the whole build and of each layer, placed from its hotbar block by block; a block it can't walk
+  to it pillars up to (scaffolding, dirt or cobblestone), and one it can't reach at all a script sets. With a
+  Claude model it can `look`: a picture from its eyes for the model. Write what it should know in
+  `.horizon/ai-knowledge/` (`.md`, `.txt`: lore, rules, places): it searches them when it wants (BM25 over
+  paragraphs, read again when a file changes). A character for it goes in `.horizon/ai-role.md` (at most 8 KiB),
+  under its fixed rules: it shapes who it is and how it speaks, never what it may do.
 - **MCP over HTTP** (`POST /api/v1/mcp`). The same tools for an agent on another computer: give it the API's
   address and token (`.horizon/api.json`, or `[api] bind` and `token` for a fixed one) as an HTTP MCP server
   with the header `Authorization: Bearer <token>`. Claude Code: `claude mcp add --transport http magnetite
