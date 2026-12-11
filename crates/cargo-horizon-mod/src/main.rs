@@ -4,7 +4,9 @@
 //! - `new <path> [--name "Name"]`: a content mod from the template; with
 //!   `--template native|wasm [--horizon <build>]`, a code mod pinned to the current Nightly's
 //!   SDK unless `--horizon` names another build (`nightly-<date>` or a sha), with that SDK fetched
-//!   into `.horizon/sdk/` (`sdk_fetch.rs`).
+//!   into `.horizon/sdk/` (`sdk_fetch.rs`). `wasm-server` and `wasm-client` are wasm mods for one
+//!   side. A wasm mod made with `--sdk <folder>`, `MAGNETITE_SDK`, or by this tool run from a
+//!   Magnetite SDK's `bin/`, builds against that SDK's API source offline (`local_sdk.rs`).
 //! - `update [--horizon <build>]`: repin this native mod and diff/refresh declared internals.
 //! - `inject update [--accept <id>]…`: refresh declarations without repinning.
 //! - `inject sync --repo <game checkout>`: validate API injection pins against a game catalog.
@@ -34,6 +36,7 @@ mod inject_sync;
 mod internals;
 mod jar;
 mod layouts;
+mod local_sdk;
 mod registry;
 mod sdk_cmds;
 mod sdk_fetch;
@@ -128,7 +131,7 @@ fn main() -> ExitCode {
                 })
                 .map(|()| println!("Run `cargo horizon-mod check`."))
         }
-        _ => Err("usage: cargo horizon-mod new <path> [--name \"Name\"] [--template content|native|wasm [--horizon <build>]] | update [--horizon <build>] | inject update [--accept <id>]… | inject sync --repo <game checkout> | inject add <at> --kind <kind> [--call <canonical callee>] [--nth N] [--with <fn>] | internals sync [--repo <path>] | internals add <path>… [--kind <kind>] | build [--wasm] | wasm-std <out.wasm> | run [--game <horizon-client>] [-- <game args>] | check [--uses] | check <file> [--kind <kind>] [--key <public key> --signature <file.minisig>] [--json] | hooks <text> [--all] | sdk diff <build> <build> | fits [<file.hmod>] [--build <name>]… | registry build|review|check|list | use-jar <path>".into()),
+        _ => Err("usage: cargo horizon-mod new <path> [--name \"Name\"] [--template content|native|wasm|wasm-server|wasm-client [--horizon <build> | --sdk <folder>]] | update [--horizon <build>] | inject update [--accept <id>]… | inject sync --repo <game checkout> | inject add <at> --kind <kind> [--call <canonical callee>] [--nth N] [--with <fn>] | internals sync [--repo <path>] | internals add <path>… [--kind <kind>] | build [--wasm] | wasm-std <out.wasm> | run [--game <horizon-client>] [-- <game args>] | check [--uses] | check <file> [--kind <kind>] [--key <public key> --signature <file.minisig>] [--json] | hooks <text> [--all] | sdk diff <build> <build> | fits [<file.hmod>] [--build <name>]… | registry build|review|check|list | use-jar <path>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -195,17 +198,20 @@ fn new(args: &[String]) -> Result<Option<PathBuf>, String> {
     let fill = |t: &str| t.replace("{id}", &id).replace("{name}", &name);
     match flag(args, "--template") {
         None | Some("content") => {}
-        Some(template @ ("native" | "wasm")) => {
+        Some(template @ ("native" | "wasm" | "wasm-server" | "wasm-client")) => {
             new_code(
                 dir,
                 &id,
-                template == "native",
+                template,
                 flag(args, "--horizon"),
+                flag(args, "--sdk"),
                 fill,
             )?;
             return Ok(Some(dir.to_owned()));
         }
-        Some(_) => return Err("--template is content, native or wasm".into()),
+        Some(_) => {
+            return Err("--template is content, native, wasm, wasm-server or wasm-client".into());
+        }
     }
     // A block copying a vanilla one, with its model, name, loot, recipe and tag.
     let files = [
@@ -323,18 +329,38 @@ fn update(dir: &Path, horizon: Option<&str>, accept: &[&str]) -> Result<(), Stri
 
 /// A flat code mod project, native or wasm, pinned to the build it is made for. Its `Cargo.toml`
 /// names the SDK by path (`.horizon/sdk/api/crates/horizon-mod-api`); a native mod pins its
-/// build in `[native] horizon`, a wasm mod in `[package.metadata.horizon] sdk`.
+/// build in `[native] horizon`, a wasm mod in `[package.metadata.horizon] sdk`. A wasm mod made
+/// from a Magnetite SDK on disk (`--sdk`, `MAGNETITE_SDK` or the SDK this tool runs from, unless
+/// `--horizon` names a build) names that SDK's API source instead and pins its build.
 fn new_code(
     dir: &Path,
     id: &str,
-    native: bool,
+    template: &str,
     horizon: Option<&str>,
+    sdk: Option<&str>,
     fill: impl Fn(&str) -> String,
 ) -> Result<(), String> {
     if id.len() > 64 {
         return Err(format!("mod id {id}: 64 characters at most"));
     }
-    let horizon = pin(horizon)?;
+    let native = template == "native";
+    let local = if native {
+        if sdk.is_some() {
+            return Err("--sdk makes wasm mods: the launcher builds native ones".into());
+        }
+        None
+    } else if horizon.is_some() {
+        if sdk.is_some() {
+            return Err("--sdk and --horizon: the SDK's build is the pin".into());
+        }
+        None
+    } else {
+        local_sdk::find(sdk)?
+    };
+    let horizon = match &local {
+        Some(local) => local.build.clone(),
+        None => pin(horizon)?,
+    };
     let horizon = horizon.as_str();
     let (manifest, metadata) = if native {
         (
@@ -347,16 +373,55 @@ fn new_code(
         )
     } else {
         (
-            include_str!("../template/wasm/horizon-mod.toml").to_owned(),
+            match template {
+                "wasm-server" => include_str!("../template/wasm-server/horizon-mod.toml"),
+                "wasm-client" => include_str!("../template/wasm-client/horizon-mod.toml"),
+                _ => include_str!("../template/wasm/horizon-mod.toml"),
+            }
+            .to_owned(),
             format!(
                 "\n# The SDK build this mod is made for: `cargo horizon-mod update` moves it.\n[package.metadata.horizon]\nsdk = \"{horizon}\"\n"
             ),
         )
     };
-    let cargo = include_str!("../template/native/api.toml").replace("{metadata}", &metadata);
+    let mut cargo = include_str!("../template/native/api.toml").replace("{metadata}", &metadata);
+    if let Some(local) = &local {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let at = dunce::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let (start, end) = (
+            cargo
+                .find("# The pinned SDK")
+                .expect("the template's API comment"),
+            cargo
+                .find("{ path = \".horizon")
+                .expect("the template's API path"),
+        );
+        let path = local.dependency_path(&at);
+        cargo.replace_range(
+            start..end,
+            &format!(
+                "# The API of the Magnetite {} SDK this mod is made from: it builds against that\n\
+                 # folder, offline.\nhorizon-mod-api = ",
+                local.magnetite
+            ),
+        );
+        cargo = cargo.replace(
+            ".horizon/sdk/api/crates/horizon-mod-api",
+            &path.replace('"', "\\\""),
+        );
+        // The SDK's pins: the mod resolves the API's dependencies at the game's versions.
+        let lock = local.root.join(local_sdk::API).join("Cargo.lock");
+        std::fs::copy(&lock, dir.join("Cargo.lock"))
+            .map_err(|e| format!("{}: {e}", lock.display()))?;
+    }
+    let lib = match template {
+        "wasm-server" => include_str!("../template/wasm-server/lib.rs"),
+        "wasm-client" => include_str!("../template/wasm-client/lib.rs"),
+        _ => include_str!("../template/native/lib.rs"),
+    };
     let files = [
         ("Cargo.toml", cargo.as_str()),
-        ("src/lib.rs", include_str!("../template/native/lib.rs")),
+        ("src/lib.rs", lib),
         (MANIFEST, manifest.as_str()),
         (".gitignore", include_str!("../template/gitignore")),
     ];
@@ -377,12 +442,20 @@ fn new_code(
     } else {
         format!("cd {} && cargo horizon-mod build --wasm", dir.display())
     };
-    println!(
-        "Created {} ({} mod id {id}). Your editor resolves horizon-mod-api once the SDK is in .horizon/sdk/: \
-         any cargo horizon-mod command fetches it in a fresh clone. Next: {next}",
-        dir.display(),
-        if native { "native" } else { "wasm" },
-    );
+    let kind = if native { "native" } else { template };
+    match &local {
+        Some(local) => println!(
+            "Created {} ({kind} mod id {id}) from the Magnetite {} SDK in {}. Next: {next}",
+            dir.display(),
+            local.magnetite,
+            local.root.display(),
+        ),
+        None => println!(
+            "Created {} ({kind} mod id {id}). Your editor resolves horizon-mod-api once the SDK is in .horizon/sdk/: \
+             any cargo horizon-mod command fetches it in a fresh clone. Next: {next}",
+            dir.display(),
+        ),
+    }
     Ok(())
 }
 
@@ -617,6 +690,72 @@ mod tests {
         assert_eq!(build_in(&path).unwrap_err(), expected);
         assert!(!hmod.exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_wasm_mod_made_from_a_local_sdk_builds_against_it_and_pins_its_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = dir.path().join("Magnetite-SDK");
+        local_sdk::tests::fake_sdk(&sdk);
+        let sdk_arg = sdk.display().to_string();
+        for (template, side) in [
+            ("wasm", "both"),
+            ("wasm-server", "server"),
+            ("wasm-client", "client"),
+        ] {
+            let path = dir.path().join("mods").join(format!("my-{template}"));
+            let args = [
+                path.display().to_string(),
+                "--template".into(),
+                template.into(),
+                "--sdk".into(),
+                sdk_arg.clone(),
+            ];
+            assert_eq!(new(&args).unwrap(), Some(path.clone()));
+            let cargo = std::fs::read_to_string(path.join("Cargo.toml")).unwrap();
+            assert!(
+                cargo.contains("Magnetite-SDK/api/crates/horizon-mod-api\" }"),
+                "{cargo}"
+            );
+            assert!(!cargo.contains(".horizon/sdk"), "{cargo}");
+            // The SDK's build is the pin, and the API is the SDK's, never fetched.
+            assert_eq!(
+                sdk_fetch::pin(&path).unwrap(),
+                "0123456789abcdef0123456789abcdef01234567"
+            );
+            assert!(
+                sdk_fetch::game_tree(&path)
+                    .unwrap()
+                    .unwrap()
+                    .ends_with("Magnetite-SDK/api")
+            );
+            assert!(path.join("Cargo.lock").is_file());
+            let manifest =
+                Manifest::parse(&std::fs::read_to_string(path.join(MANIFEST)).unwrap()).unwrap();
+            assert_eq!(
+                format!("{:?}", manifest.side).to_lowercase(),
+                side,
+                "{template}"
+            );
+            let lib = std::fs::read_to_string(path.join("src/lib.rs")).unwrap();
+            let id = format!("my_{}", template.replace('-', "_"));
+            assert!(
+                lib.contains("horizon_mod") && !lib.contains("{id}"),
+                "{lib}"
+            );
+            if template == "wasm-server" {
+                assert!(lib.contains(&format!("Command::new(\"{id}\")")), "{lib}");
+            }
+        }
+        // Native mods are the launcher's to build: no SDK flag for them.
+        let native = [
+            dir.path().join("native").display().to_string(),
+            "--template".into(),
+            "native".into(),
+            "--sdk".into(),
+            sdk_arg,
+        ];
+        assert!(new(&native).unwrap_err().contains("--sdk"));
     }
 
     #[test]

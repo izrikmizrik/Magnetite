@@ -1,0 +1,11 @@
+id = "{id}"
+name = "{name}"
+version = "0.1.0"
+description = ""
+authors = []
+# A server-side wasm mod (a plugin): players join without it. Rust in src/, built to mod.wasm by
+# `cargo horizon-mod build --wasm`. It may not add blocks, items or client hooks (docs/magnetite/server-mods.md).
+api = "0.2"
+side = "server"
+# API 0.2 asks every mod for it: "May add blocks, items, mob effects and entity types to your worlds".
+capabilities = ["registries"]

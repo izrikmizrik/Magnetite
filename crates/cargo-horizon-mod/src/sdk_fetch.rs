@@ -60,8 +60,8 @@ pub(crate) fn ensure_sdk(project: &Path) -> Result<PinnedSdk, String> {
 
 /// The game checkout the project at `project` builds against, when its `horizon-mod-api`
 /// dependency is a path to `crates/horizon-mod-api` of a game workspace the project itself lies in
-/// (the game's own wasm fixtures): such a project builds against that tree and fetches no SDK. A
-/// project whose dependency points anywhere else, its own `.horizon/sdk/` included, gets `None`.
+/// (the game's own wasm fixtures), or the API source of a Magnetite SDK on disk wherever the project
+/// lies (`local_sdk.rs`): such a project builds against that tree and fetches no SDK. A project whose dependency points anywhere else, its own `.horizon/sdk/` included, gets `None`.
 pub(crate) fn game_tree(project: &Path) -> Result<Option<PathBuf>, String> {
     let read = |path: &Path| -> Result<toml::Table, String> {
         fs::read_to_string(path)
@@ -88,7 +88,8 @@ pub(crate) fn game_tree(project: &Path) -> Result<Option<PathBuf>, String> {
         .ends_with("crates/horizon-mod-api")
         .then(|| dependency.parent().and_then(Path::parent))
         .flatten()
-        .filter(|root| project.starts_with(root))
+        // A Magnetite SDK's API source serves a project wherever it lies.
+        .filter(|root| project.starts_with(root) || crate::local_sdk::owning(root).is_some())
     else {
         return Ok(None);
     };
