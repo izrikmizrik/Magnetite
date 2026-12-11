@@ -1,0 +1,11 @@
+id = "{id}"
+name = "{name}"
+version = "0.1.0"
+description = ""
+authors = []
+# A client-side wasm mod: only the player who installs it runs it; servers never ask for it. Rust in
+# src/, built to mod.wasm by `cargo horizon-mod build --wasm`.
+api = "0.2"
+side = "client"
+# API 0.2 asks every mod for it: "May add blocks, items, mob effects and entity types to your worlds".
+capabilities = ["registries"]
