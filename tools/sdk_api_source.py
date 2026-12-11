@@ -308,14 +308,19 @@ def dep_info(path: Path) -> list[str]:
 
 
 def root_forms(roots: list[Path], crate: Crate) -> list[str]:
-    """How the in-tree build script names the checkout: through the crate (`<root>/<crate>/../..`) or directly."""
+    """How the in-tree build script names the checkout: through the crate (`<root>/<crate>/../..`) or directly.
+    On Windows also with `\\` separators and as a Rust string literal writes them (`\\\\`)."""
     forms = {f"{root}/{crate.directory}/../.." for root in roots} | {str(root) for root in roots}
+    if os.sep == "\\":
+        native = {f"{root}{os.sep}{crate.directory.replace('/', os.sep)}{os.sep}../.." for root in roots}
+        forms |= native | {form.replace("\\", "\\\\") for form in forms | native}
     return sorted(forms, key=len, reverse=True)
 
 
 def relocate(code: str, forms: list[str]) -> str:
     for form in forms:
-        code = code.replace(form + "/", ROOT_TOKEN + "/")
+        for separator in ("/", "\\\\", "\\"):
+            code = code.replace(form + separator, ROOT_TOKEN + "/")
     return code
 
 
@@ -427,7 +432,8 @@ def collect_build(messages: list[dict], label: str, by_directory: dict[Path, Cra
         digest = artifact.name.split(".")[0].rsplit("-", 1)[1]
         info = artifact.parent / f"{message['target']['name'].replace('-', '_')}-{digest}.d"
         for read in dep_info(info):
-            path = Path(os.path.normpath(workspace_root / read))
+            # Windows' rustc may name a file in its verbatim form.
+            path = Path(os.path.normpath(workspace_root / read.removeprefix("\\\\?\\")))
             if out_dir is not None and path.parent == out_dir:
                 continue
             if not path.is_relative_to(workspace_root / crate.directory):
@@ -496,7 +502,9 @@ def forbidden_folders(workspace_root: Path) -> list[str]:
     """The checkout, its target folder and Cargo's home: no file of the API source may name a path under them."""
     folders = {workspace_root, ROOT, Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")),
                Path(os.environ.get("CARGO_TARGET_DIR", workspace_root / "target"))}
-    return sorted(str(folder) for folder in folders if len(folder.parts) > 1)
+    named = {str(folder) for folder in folders if len(folder.parts) > 1}
+    # On Windows a Rust string literal doubles each separator.
+    return sorted(named | {folder.replace("\\", "\\\\") for folder in named if "\\" in folder})
 
 
 def isolated() -> dict[str, str]:
