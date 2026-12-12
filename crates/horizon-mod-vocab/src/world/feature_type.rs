@@ -20,6 +20,8 @@ crate::wire::wire_handlers::handler!(dyn FeatureType, "FeatureType");
 crate::wire::wire_handlers::handler!(dyn Feature, "Feature");
 crate::wire::wire_handlers::handler!(dyn PlacementModifierType, "PlacementModifierType");
 crate::wire::wire_handlers::handler!(dyn PlacementModifier, "PlacementModifier");
+crate::wire::wire_handlers::handler!(dyn BlockStateProviderType, "BlockStateProviderType");
+crate::wire::wire_handlers::handler!(dyn BlockStateProvider, "BlockStateProvider");
 
 /// What a [`FeatureType`] decodes: the feature, and what the game resolves for it once, at
 /// load.
@@ -114,6 +116,49 @@ pub trait PlacementModifier: Send + Sync + 'static {
     ) -> Result<Vec<[i32; 3]>, String>;
 }
 
+/// What a [`BlockStateProviderType`] decodes.
+// exhaustive: mods build it themselves as decode's answer
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct DecodedBlockStateProvider {
+    /// The provider, shared with the game.
+    pub provider: Arc<dyn BlockStateProvider>,
+    /// Biome sets the provider tests through [`FeatureContext::biome_in`], as in
+    /// [`DecodedFeature::biome_sets`].
+    pub biome_sets: Vec<String>,
+}
+
+impl DecodedBlockStateProvider {
+    /// A provider that needs nothing resolved.
+    pub fn new(provider: Arc<dyn BlockStateProvider>) -> Self {
+        Self {
+            provider,
+            biome_sets: Vec::new(),
+        }
+    }
+}
+
+/// A mod's block state provider type: vanilla's `BlockStateProviderType` with its codec, for
+/// the providers features name (`state_provider`, `trunk_provider`, a vegetation patch's
+/// `ground_state`, ...).
+pub trait BlockStateProviderType: Send + Sync + 'static {
+    /// The whole provider object (its `type` field included) as JSON text, asked each time
+    /// worldgen data loads. An `Err` refuses the feature that names it.
+    fn decode(&self, json: &str) -> Result<DecodedBlockStateProvider, String>;
+}
+
+/// One decoded block state provider: vanilla's `BlockStateProvider.getOptionalState`.
+pub trait BlockStateProvider: Send + Sync + 'static {
+    /// The state for `position`, or `None` where it gives none (vanilla's `getState` then keeps
+    /// the block there). Draw only from the context's random, which is the calling feature's.
+    /// Writes and nested features are refused here, as in a placement modifier. An `Err` ends
+    /// the calling feature's run.
+    fn state(
+        &self,
+        context: &mut dyn FeatureContext,
+        position: [i32; 3],
+    ) -> Result<Option<BlockState>, String>;
+}
+
 /// The world one feature or modifier call sees: vanilla's `WorldGenLevel` around the chunk
 /// being decorated (3 × 3 chunks readable, the decorated chunk and its neighbours' edges
 /// writable, as `WorldGenRegion` allows), or the live level for growth and commands. A read
@@ -175,6 +220,24 @@ pub(crate) struct PlacementModifierTypeInfo {
     pub(crate) id: Box<str>,
     pub(crate) mod_id: &'static str,
     pub(crate) ty: Arc<dyn PlacementModifierType>,
+}
+
+/// A registered block state provider type.
+pub(crate) struct BlockStateProviderTypeInfo {
+    pub(crate) id: Box<str>,
+    pub(crate) mod_id: &'static str,
+    pub(crate) ty: Arc<dyn BlockStateProviderType>,
+}
+
+/// Registered block state provider types for the hidden game integration boundary.
+// hidden: the game's startup adapter reads the registered types; mods declare them through the registrar.
+#[doc(hidden)]
+pub fn block_state_provider_type_declarations()
+-> Vec<(&'static str, &'static str, Arc<dyn BlockStateProviderType>)> {
+    crate::parts::installed_block_state_provider_type_list()
+        .iter()
+        .map(|info| (&*info.id, info.mod_id, info.ty.clone()))
+        .collect()
 }
 
 /// Registered feature types for the hidden game integration boundary: each id, the `[mod] id`

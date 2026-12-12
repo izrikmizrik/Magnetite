@@ -46,6 +46,8 @@ pub(crate) struct Installed {
     pub(crate) feature_types: Vec<crate::world::feature_type::FeatureTypeInfo>,
     pub(crate) placement_modifier_types:
         Vec<crate::world::feature_type::PlacementModifierTypeInfo>,
+    pub(crate) block_state_provider_types:
+        Vec<crate::world::feature_type::BlockStateProviderTypeInfo>,
     /// Loading warnings, by owning mod id, in registration order.
     pub(crate) warnings: Vec<(String, crate::LoadingMessage)>,
     pub(crate) hook_bits: Vec<bool>,

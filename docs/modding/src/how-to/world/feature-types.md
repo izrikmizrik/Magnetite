@@ -1,4 +1,4 @@
-# Feature types and placement modifiers
+# Feature types, placement modifiers and block state providers
 
 Register a `FeatureType` to place features whose JSON names your type, and a
 `PlacementModifierType` for placement modifiers. For example, a configured feature
@@ -63,6 +63,17 @@ loads. Each write spends one of the run's 65,536 work units; a loop that writes 
 Features and modifiers run on worldgen worker threads. They must be `Send + Sync`, keep no
 mutable state, and draw only from the context's random, so that the same seed gives the same
 world on every thread and machine. Wasm calls share the dependency group's store lock.
+
+## Block state providers
+
+Register a `BlockStateProviderType` with `register_block_state_provider_type` to give features
+a provider of your own: any provider a feature names (`state_provider`, a tree's
+`trunk_provider`, a vegetation patch's `ground_state`, a rule-based provider's `then`) can be
+`{"type": "mymod:ground_cover", ...}`. `decode` returns a `DecodedBlockStateProvider`, which may
+list `biome_sets`. `BlockStateProvider::state(context, position)` is vanilla's
+`getOptionalState`: return `Ok(Some(state))`, or `Ok(None)` to keep the block already there.
+It draws from the calling feature's random and reads through the same `FeatureContext`; writes
+and nested features are refused.
 
 ## Data-pack surface rules and carvers
 
