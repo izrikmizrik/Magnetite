@@ -9,6 +9,15 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
+  # A change to what the SDK is made of is checked before it merges.
+  pull_request:
+    paths:
+      - '.github/workflows/sdk.yml'
+      - 'packaging/sdk/**'
+      - 'tools/magnetite_sdk.py'
+      - 'tools/sdk_api_source.py'
+      - 'crates/cargo-horizon-mod/**'
+      - 'crates/horizon-mod-wasm/tests/sdk_mods.rs'
 
 env:
   CARGO_TERM_COLOR: always
