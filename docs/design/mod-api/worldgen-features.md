@@ -137,10 +137,18 @@ The `worldgen-mod-features` branch implements the core for native mods and `mod.
 
 **Vanilla.** With no mod types, no worldgen modifiers and no carver tags every path is the previous code: unknown types still refuse, the rule name is the noise settings' own, and the carver flags are vanilla's.
 
+**Second round.**
+
+- `FeatureContext::noise`, `noise_router` and `in_structure`: the chunk generator hands decoration its seeded noises and router (`crates/horizon-world/src/worldgen/world_noise.rs`), and the decoration world answers `PlacementContext::sample_noise`, `sample_router` and `structure_near` from them and from the structure starts the chunk references. The live level answers none of them.
+- The structure processor condition `lithostitched:matching_biomes` (`biomes`, `position` `block` or `piece`); structure bindings now carry the biome registry.
+- A content mod's `data/<ns>/lithostitched/surface_rule/` and `worldgen_modifier/` files join the content root's `rules` and `worldgen_modifiers` bundles, which the generator reads under the packs' (`crates/horizon-client/src/mod_content.rs`). NeoForge biome modifiers were already read from mods.
+- The package fence lets a content mod ship `data/horizon/tags/block/carver_surface.json` and `carver_subsoil.json`.
+
 **Not done.**
 
 - Wrapping the noise router from a mod is not implemented; RU 0.7.0b4 does not use it.
 - `regions_unexplored:config` surface rules (a config switch) are not decoded.
 - `lithostitched:slope` semantics follow the field names; the exact Lithostitched comparison is unverified.
-- Lithostitched placement modifiers (`noise_slope`, `in_structure`, `sample_noise_router`, `condition`) are left to the porting mod, through `PlacementModifierType`; the context has no noise sampling or structure queries yet.
+- Lithostitched placement modifiers (`noise_slope`, `in_structure`, `sample_noise_router`, `condition`) are left to the porting mod, through `PlacementModifierType` and the context's noise and structure queries.
+- Mods cannot register their own structure processors or processor conditions (`regions_unexplored:config` among them).
 - The live growth and command routes run mod features through the same `FeatureDefinition`, but have no dedicated tests yet.
