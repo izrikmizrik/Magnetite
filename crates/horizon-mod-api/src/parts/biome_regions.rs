@@ -19,12 +19,54 @@ impl BiomeRegionsRegistrar for PartRegistrar {
                 mod_id: self.mod_id.to_owned(),
                 id,
                 region,
+                replacement: None,
             });
             Ok(())
         })();
         if let Err(error) = &result {
             self.refused.push(format!(
                 "mod {} biome region {path:?}: {error:?}",
+                self.mod_id
+            ));
+        }
+        result
+    }
+    fn declare_biome_replacement(
+        &mut self,
+        path: &str,
+        replacement: crate::BiomeReplacement,
+    ) -> Result<(), crate::BiomeRegionError> {
+        let result = (|| {
+            let id = self
+                .owned_declaration_id(path)
+                .map_err(|_| crate::BiomeRegionError::InvalidId)?;
+            if self.biome_regions.iter().any(|d| d.id == id) {
+                return Err(crate::BiomeRegionError::Duplicate);
+            }
+            replacement.check()?;
+            let mut replacement = replacement;
+            replacement.group = replacement
+                .group
+                .map(|group| self.owned_declaration_id(&group))
+                .transpose()
+                .map_err(|_| crate::BiomeRegionError::InvalidId)?;
+            // A forced placement takes no share: its saved weight is the least one.
+            let weight = if replacement.replaces.is_empty() {
+                1
+            } else {
+                replacement.weight
+            };
+            self.biome_regions.push(BiomeRegionDeclaration {
+                mod_id: self.mod_id.to_owned(),
+                id,
+                region: crate::BiomeRegion::new(replacement.dimension.clone(), weight, Vec::new()),
+                replacement: Some(replacement),
+            });
+            Ok(())
+        })();
+        if let Err(error) = &result {
+            self.refused.push(format!(
+                "mod {} biome replacement {path:?}: {error:?}",
                 self.mod_id
             ));
         }
@@ -123,5 +165,72 @@ pub mod tests {
                 .collect();
             assert_eq!(installed, expected);
         }
+    }
+
+    #[cfg(test)]
+    fn replacement() -> BiomeReplacement {
+        BiomeReplacement {
+            dimension: "minecraft:overworld".into(),
+            biome: "ruby:grassy_beach".into(),
+            replaces: vec!["minecraft:beach".into()],
+            weight: 50,
+            group: Some("shores".into()),
+            climate: [Some((-0.5, 0.5)), None, None, None, None, None],
+            density: vec![("ruby:cells".into(), f64::MIN, 0.1)],
+        }
+    }
+
+    /// A replacement shares the regions' ids, qualifies its group to the mod, and a forced one
+    /// is saved at weight 1; a malformed one refuses the mod.
+    #[test]
+    pub(crate) fn biome_replacements_validate_and_share_the_regions_ids() {
+        let mut registrar = super::PartRegistrar::new("ruby");
+        registrar.declare_biome_region("highlands", region(5)).unwrap();
+        assert_eq!(
+            registrar.declare_biome_replacement("highlands", replacement()),
+            Err(BiomeRegionError::Duplicate)
+        );
+        registrar
+            .declare_biome_replacement("grassy_beach", replacement())
+            .unwrap();
+        let forced = BiomeReplacement {
+            replaces: Vec::new(),
+            weight: 0,
+            group: None,
+            ..replacement()
+        };
+        registrar.declare_biome_replacement("caves", forced).unwrap();
+        let declared = &registrar.biome_regions;
+        assert_eq!(declared[1].id, "ruby:grassy_beach");
+        assert_eq!(declared[1].region.weight, 50);
+        assert!(declared[1].region.points.is_empty());
+        let saved = declared[1].replacement.as_ref().unwrap();
+        assert_eq!(saved.group.as_deref(), Some("ruby:shores"));
+        assert_eq!(declared[2].region.weight, 1);
+        for bad in [
+            BiomeReplacement {
+                weight: 0,
+                ..replacement()
+            },
+            BiomeReplacement {
+                dimension: "minecraft:the_end".into(),
+                ..replacement()
+            },
+            BiomeReplacement {
+                climate: [Some((0.5, -0.5)), None, None, None, None, None],
+                ..replacement()
+            },
+            BiomeReplacement {
+                density: vec![("ruby:cells".into(), f64::NAN, 0.1)],
+                ..replacement()
+            },
+            BiomeReplacement {
+                group: Some("other:shores".into()),
+                ..replacement()
+            },
+        ] {
+            assert!(registrar.declare_biome_replacement("bad", bad).is_err());
+        }
+        assert_eq!(registrar.refused.len(), 6, "{:?}", registrar.refused);
     }
 }

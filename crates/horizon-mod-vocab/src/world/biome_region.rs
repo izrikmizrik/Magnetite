@@ -54,7 +54,72 @@ impl BiomeRegion {
     }
 }
 
-/// Why a biome region was refused
+/// A part of a vanilla biome a mod's biome takes over, or a place it is forced into: what
+/// Lithostitched's `replacePartially` and `forcePlacement` injectors do, declared with
+/// [`Registrar::declare_biome_replacement`](crate::BiomeRegionsRegistrar::declare_biome_replacement).
+///
+/// Where the biome chosen at a position is one of `replaces`, replacements that name it compete
+/// for the area by `weight` against the target's own 100: each area goes to one of them (or
+/// stays the target), and the chosen one's biome is used where its climate and density ranges
+/// hold. Replacements in one `group` share one share of the area, which their ranges split.
+/// With no `replaces` the biome is forced: it is used wherever its ranges hold, over whatever
+/// biome is there, the first forced replacement (by mod, then id) winning.
+#[derive(Clone, Debug, PartialEq)]
+// exhaustive: mods build it themselves as declare_biome_replacement's replacement
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct BiomeReplacement {
+    /// `minecraft:overworld` or `minecraft:nether`.
+    pub dimension: String,
+    /// The biome placed.
+    pub biome: String,
+    /// The biomes it takes part of; empty for a forced placement.
+    pub replaces: Vec<String>,
+    /// How much of each target it takes, 1 to 1000, against the target's 100. Ignored for a
+    /// forced placement. The world's saved weight wins once it is created.
+    pub weight: u32,
+    /// Replacements of the mod with the same group share one share of their targets, the
+    /// largest weight among them; `None` is a group of its own.
+    pub group: Option<String>,
+    /// Climate ranges that must hold, as `(min, max)` between -2 and 2: temperature, humidity,
+    /// continentalness, erosion, depth, weirdness. `None` holds everywhere.
+    pub climate: [Option<(f32, f32)>; 6],
+    /// Density functions (`mymod:special_cave_cells`) whose value at the position must be
+    /// within `(min, max)`.
+    pub density: Vec<(String, f64, f64)>,
+}
+
+impl BiomeReplacement {
+    /// The most density ranges one replacement may test.
+    pub const MAX_DENSITY_RANGES: usize = 16;
+
+    /// The replacement's shape: a preset dimension, a biome, a weight for a partial one, and
+    /// well-formed ranges.
+    pub fn check(&self) -> Result<(), BiomeRegionError> {
+        if !DIMENSIONS.contains(&self.dimension.as_str()) {
+            return Err(BiomeRegionError::UnknownDimension);
+        }
+        if !self.replaces.is_empty() && !(1..=BiomeRegion::MAX_WEIGHT).contains(&self.weight) {
+            return Err(BiomeRegionError::InvalidWeight);
+        }
+        if self.biome.is_empty() || self.replaces.iter().any(String::is_empty) {
+            return Err(BiomeRegionError::InvalidPoint);
+        }
+        let climate = self.climate.iter().flatten().all(|&(min, max)| {
+            (-2.0..=2.0).contains(&min) && (-2.0..=2.0).contains(&max) && min <= max
+        });
+        let density = self.density.len() <= Self::MAX_DENSITY_RANGES
+            && self
+                .density
+                .iter()
+                .all(|(id, min, max)| !id.is_empty() && !min.is_nan() && !max.is_nan() && min <= max);
+        if !climate || !density {
+            return Err(BiomeRegionError::InvalidPoint);
+        }
+        Ok(())
+    }
+}
+
+/// Why a biome region or replacement was refused
 /// ([`Registrar::declare_biome_region`](crate::BiomeRegionsRegistrar::declare_biome_region)).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

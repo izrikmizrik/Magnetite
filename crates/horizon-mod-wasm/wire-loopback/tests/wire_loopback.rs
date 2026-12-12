@@ -705,10 +705,16 @@ fn wire_loopback_biome_region_declaration_reaches_the_host_bit_exact() {
     )
     .unwrap();
     let declared = mod_api::__private::biome_region_declarations();
-    assert_eq!(declared.len(), 1);
+    assert_eq!(declared.len(), 2);
     assert_eq!(declared[0].mod_id, "wire_test");
-    assert_eq!(declared[0].id, "wire_test:ember_marsh");
-    assert_eq!(declared[0].region, biome_region_registration::region());
+    assert_eq!(declared[0].id, "wire_test:ember_beach");
+    let mut replacement = biome_region_registration::replacement();
+    replacement.group = Some("wire_test:shores".into());
+    assert_eq!(declared[0].replacement, Some(replacement));
+    assert_eq!(declared[0].region.weight, 33);
+    assert_eq!(declared[1].id, "wire_test:ember_marsh");
+    assert_eq!(declared[1].region, biome_region_registration::region());
+    assert_eq!(declared[1].replacement, None);
 }
 #[test]
 fn wire_loopback_checked_append_is_atomic_and_bit_exact() {

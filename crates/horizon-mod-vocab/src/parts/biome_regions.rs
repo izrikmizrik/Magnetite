@@ -9,14 +9,23 @@ pub struct BiomeRegionDeclaration {
     pub mod_id: String,
     /// The region's namespaced id: the second key of the regions' order.
     pub id: String,
-    /// The dimension, weight and points.
+    /// The dimension, weight and points. A replacement's has its dimension and weight and no
+    /// points.
     pub region: crate::BiomeRegion,
+    /// A biome replacement's rule, its group qualified to the mod (`mymod:caves`); `None` for
+    /// a region of points.
+    pub replacement: Option<crate::BiomeReplacement>,
 }
 
 impl BiomeRegionDeclaration {
     /// Build a declaration record; the registrar validates and qualifies actual registrations.
     pub fn new(mod_id: String, id: String, region: crate::BiomeRegion) -> Self {
-        Self { mod_id, id, region }
+        Self {
+            mod_id,
+            id,
+            region,
+            replacement: None,
+        }
     }
 }
 
@@ -48,5 +57,22 @@ pub trait BiomeRegionsRegistrar {
         &mut self,
         path: &str,
         region: crate::BiomeRegion,
+    ) -> Result<(), crate::BiomeRegionError>;
+    /// Declare a biome replacement `path` (`grassy_beach` or `mymod:grassy_beach`): part of a
+    /// vanilla biome the mod's biome takes, or a place it is forced into
+    /// ([`BiomeReplacement`](crate::BiomeReplacement)). It is saved with a new world beside the
+    /// regions, ordered with them by mod id, then id, and an existing world takes it only when
+    /// its owner opts in, as a region.
+    ///
+    /// The id rules of [`declare_biome_region`](Self::declare_biome_region) apply, and the
+    /// two share their ids. A dimension other than the Overworld or the Nether, a partial
+    /// replacement's weight of 0 or above 1000, an empty biome or target, a climate range
+    /// outside -2 to 2 or inverted, or a density range that is NaN, inverted, unnamed or one of
+    /// more than 16, refuses the mods, naming the mod. The density functions are looked up in
+    /// the world's data when it generates; an unknown one refuses the world.
+    fn declare_biome_replacement(
+        &mut self,
+        path: &str,
+        replacement: crate::BiomeReplacement,
     ) -> Result<(), crate::BiomeRegionError>;
 }
