@@ -313,6 +313,44 @@ impl Loader {
             "minecraft:not" => MaterialCondition::Not(Box::new(
                 self.node(required(&object, "invert")?, depth + 1)?,
             )),
+            // Lithostitched's conditions, which mods' surface rules use.
+            "lithostitched:all_of" | "lithostitched:any_of" => {
+                let values: Vec<Box<serde_json::value::RawValue>> =
+                    serde_json::from_str(required(&object, "conditions")?.get())?;
+                if values.len() > 8192 {
+                    return Err(DecodeError::Field("material condition list size"));
+                }
+                let conditions = values
+                    .iter()
+                    .map(|raw| self.node(raw, depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if kind == "lithostitched:all_of" {
+                    MaterialCondition::AllOf(conditions)
+                } else {
+                    MaterialCondition::AnyOf(conditions)
+                }
+            }
+            "lithostitched:biome" => {
+                // A biome holder set: `minecraft:biome`'s own, with tags.
+                let mut object = object.clone();
+                let biomes = required(&object, "biomes")?.to_owned();
+                object.insert("biome_is".into(), biomes);
+                object.insert(
+                    "type".into(),
+                    serde_json::value::RawValue::from_string("\"minecraft:biome\"".into())?,
+                );
+                let raw =
+                    serde_json::value::RawValue::from_string(serde_json::to_string(&object)?)?;
+                return self.node(&raw, depth + 1);
+            }
+            "lithostitched:slope" => {
+                let [min, max]: [i32; 2] =
+                    serde_json::from_str(required(&object, "height_difference")?.get())?;
+                if min > max {
+                    return Err(DecodeError::Field("slope height_difference"));
+                }
+                MaterialCondition::Slope { min, max }
+            }
             _ => return Err(DecodeError::Field("unsupported material condition type")),
         })
     }
@@ -335,6 +373,21 @@ impl MaterialCondition {
                 "{{\"type\":\"minecraft:not\",\"invert\":{}}}",
                 child.encoded(depth + 1)?
             )),
+            Self::AllOf(children) | Self::AnyOf(children) => {
+                let kind = if matches!(self, Self::AllOf(_)) {
+                    "all_of"
+                } else {
+                    "any_of"
+                };
+                let children = children
+                    .iter()
+                    .map(|child| child.encoded(depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(format!(
+                    "{{\"type\":\"lithostitched:{kind}\",\"conditions\":[{}]}}",
+                    children.join(",")
+                ))
+            }
             Self::NoiseThreshold {
                 noise,
                 min,
@@ -428,7 +481,10 @@ impl MaterialCondition {
             } => {
                 serde_json::json!({"type":"minecraft:vertical_gradient","random_name":identifier(random_name)?,"true_at_and_below":anchor(*true_at_and_below)?,"false_at_and_above":anchor(*false_at_and_above)?})
             }
-            Self::Not(_) | Self::NoiseThreshold { .. } => {
+            Self::Slope { min, max } => {
+                serde_json::json!({"type":"lithostitched:slope","height_difference":[min, max]})
+            }
+            Self::Not(_) | Self::NoiseThreshold { .. } | Self::AllOf(_) | Self::AnyOf(_) => {
                 return Err(DecodeError::Field("condition requires direct encoding"));
             }
             Self::Reference(reference) => Value::String(reference.name.clone()),
@@ -468,5 +524,23 @@ mod tests {
         duplicate.insert("minecraft:z".to_owned(), r#"{"type":"steep"}"#.to_owned());
         assert!(MaterialConditionRegistry::from_json(&duplicate).is_err());
         assert_eq!(reference.to_json().unwrap(), r#""minecraft:a""#);
+    }
+
+    #[test]
+    fn lithostitched_conditions_decode_and_encode() {
+        let json = r#"{"type":"lithostitched:any_of","conditions":[{"type":"lithostitched:all_of","conditions":[{"type":"minecraft:hole"},{"type":"lithostitched:slope","height_difference":[3,2147483647]}]},{"type":"minecraft:steep"}]}"#;
+        let condition = MaterialCondition::from_json(json).unwrap();
+        let encoded: serde_json::Value =
+            serde_json::from_str(&condition.to_json().unwrap()).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::from_str::<serde_json::Value>(json).unwrap()
+        );
+        assert!(
+            MaterialCondition::from_json(
+                r#"{"type":"lithostitched:slope","height_difference":[4,1]}"#
+            )
+            .is_err()
+        );
     }
 }
