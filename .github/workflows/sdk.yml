@@ -62,9 +62,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Rust toolchains (the game's, and the pinned one wasm mods are built with)
+      - name: Rust toolchains (the game's with wasm32 for the API source check, and the pinned one wasm mods are built with)
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
           rustup default stable
           rustup toolchain install "$(cat tools/ci/rust-version)" --profile minimal --component rust-src
       - uses: Swatinem/rust-cache@v2
