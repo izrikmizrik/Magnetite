@@ -1,0 +1,9 @@
+id = "greeter"
+name = "Greeter"
+version = "0.1.0"
+description = "Greets every player who joins and adds a glowing amethyst block: code and content in one mod."
+authors = []
+api = "0.2"
+# The block is new to the world, so both the server and every player need the mod.
+side = "both"
+capabilities = ["registries"]

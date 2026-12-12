@@ -1,0 +1,5 @@
+{
+  "variants": {
+    "": { "model": "greeter:block/glowing_amethyst" }
+  }
+}
