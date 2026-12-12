@@ -391,11 +391,21 @@ impl GeneratorData {
             noises: read_bundle(dir, ov, "noises")?,
             densities: read_bundle(dir, ov, "densities")?,
             rules: read_bundle(dir, ov, "rules")?,
+            // The mods' modifiers sit in the content root's bundle, the packs' over it.
             surface_rule_injections:
-                crate::worldgen::surface_rule_injection::surface_rule_injections(&ov.apply(
-                    crate::worldgen::surface_rule_injection::WORLDGEN_MODIFIERS,
-                    BTreeMap::new(),
-                ))?,
+                crate::worldgen::surface_rule_injection::surface_rule_injections(
+                    &match read_optional_bundle(
+                        dir,
+                        ov,
+                        crate::worldgen::surface_rule_injection::WORLDGEN_MODIFIERS,
+                    )? {
+                        Some(bundle) => bundle,
+                        None => ov.apply(
+                            crate::worldgen::surface_rule_injection::WORLDGEN_MODIFIERS,
+                            BTreeMap::new(),
+                        ),
+                    },
+                )?,
             settings: read_bundle(dir, ov, "settings")?,
             world_presets: read_bundle(dir, ov, "world_presets")?,
             dimensions: ov.apply(overrides::DIMENSIONS, BTreeMap::new()),

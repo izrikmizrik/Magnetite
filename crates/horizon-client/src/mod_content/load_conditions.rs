@@ -394,10 +394,14 @@ pub fn build_with_conditions(
     // file order.
     let (mut placed_doc, mut biome_doc) = (None, None);
     for (bundle, entries) in &worldgen {
-        if !base.join(bundle).exists() {
+        let mut doc = if base.join(bundle).exists() {
+            read_json(&base.join(bundle))?
+        } else if *bundle == WORLDGEN_MODIFIERS {
+            // Only mods write it: a root without mods' modifiers has none.
+            J::Obj(Vec::new())
+        } else {
             continue;
-        }
-        let mut doc = read_json(&base.join(bundle))?;
+        };
         for (id, text) in entries {
             doc.set(id, J::Str(text.clone()));
         }

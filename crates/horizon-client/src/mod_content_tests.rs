@@ -5519,6 +5519,53 @@ fn configured_features_load_from_the_26_3_path() {
     fs::remove_dir_all(scratch).unwrap();
 }
 
+/// A mod's Lithostitched surface rules join the material rules and its worldgen modifiers get a
+/// bundle of their own, which the worldgen loader reads for `add_surface_rule`. A root without
+/// them keeps no such bundle.
+#[test]
+fn lithostitched_surface_rules_and_modifiers_load_from_a_mod() {
+    let base = biome_base("lithostitched-data");
+    let scratch = base.parent().unwrap();
+    fs::write(
+        base.join("worldgen/rules.json"),
+        r#"{"minecraft:overworld":"{\"type\":\"minecraft:sequence\",\"sequence\":[]}"}"#,
+    )
+    .unwrap();
+    let rule = r#"{"type":"minecraft:block","result_state":{"Name":"minecraft:mud"}}"#;
+    let modifier = r#"{"type":"lithostitched:add_surface_rule","levels":["minecraft:overworld"],"surface_rule":{"type":"lithostitched:reference","rules":"zinc:overworld"}}"#;
+    let m = folder_mod(
+        &scratch.join("zinc"),
+        &[
+            ("horizon-mod.toml", &manifest("zinc", "")),
+            ("data/zinc/lithostitched/surface_rule/overworld.json", rule),
+            (
+                "data/zinc/lithostitched/worldgen_modifier/surface_rule/overworld.json",
+                modifier,
+            ),
+        ],
+    );
+    let root = scratch.join("out");
+    build_fixture(&base, Path::new(""), &[m], &root).unwrap();
+    let bundle = |name: &str| -> BTreeMap<String, String> {
+        serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap()
+    };
+    let rules = bundle("worldgen/rules.json");
+    assert_eq!(rules["zinc:overworld"], rule);
+    assert!(rules.contains_key("minecraft:overworld"));
+    assert_eq!(
+        bundle("worldgen/worldgen_modifiers.json"),
+        BTreeMap::from([("zinc:surface_rule/overworld".into(), modifier.into())])
+    );
+    let plain = scratch.join("plain");
+    let m = folder_mod(
+        &scratch.join("copper"),
+        &[("horizon-mod.toml", &manifest("copper", ""))],
+    );
+    build_fixture(&base, Path::new(""), &[m], &plain).unwrap();
+    assert!(!plain.join("worldgen/worldgen_modifiers.json").exists());
+    fs::remove_dir_all(scratch).unwrap();
+}
+
 /// A world's data pack that replaces a vanilla biome (Terralith's plains)
 /// keeps the mods' modifier features, and a pack's own biome its tag puts
 /// under the modifier's selector gets them: modifiers apply after
