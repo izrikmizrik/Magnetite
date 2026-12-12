@@ -1,6 +1,6 @@
 # Design: worldgen features and placers
 
-Provisional answer to [arismoko/horizon#815](https://github.com/arismoko/horizon/issues/815): register feature implementations and placement modifiers once, decode their configured instances with the shared typed codec foundation, and execute both through one scoped target-access boundary. This is a proposal, not an implemented API or authority to close the issue. Structure-type registration remains separate.
+Provisional answer to [arismoko/horizon#815](https://github.com/arismoko/horizon/issues/815): register feature implementations and placement modifiers once, decode their configured instances with the shared typed codec foundation, and execute both through one scoped target-access boundary. The first implementation is described under [Implemented](#implemented); the sections before it are the original proposal and its evidence. Structure-type registration remains separate.
 
 ## Vanilla and NeoForge evidence
 
@@ -119,3 +119,28 @@ No Rust work is authorized by this note. These stages are implementation gates, 
 - Reload and installation owner? Recommendation: trace the existing lifecycle holder through world entry, cancellation and installation; use its identity and root commit, never another generation allocator.
 - Custom budget policy? Recommendation: keep budgets explicit and configurable, measure real packs and verify vanilla capacity before freezing defaults.
 - Native callback failure recovery? Recommendation: fail the owning root action/job atomically, disable the callable and require explicit recovery; document unrecoverable process aborts.
+
+## Implemented
+
+The `worldgen-mod-features` branch implements the core for native mods and `mod.wasm`. The mod-facing guide is `docs/modding/src/how-to/world/feature-types.md`.
+
+**Feature types and placement modifiers.** `Registrar::register_feature_type` and `register_placement_modifier_type` (`crates/horizon-mod-vocab/src/parts/features.rs`) take `Arc<dyn FeatureType>` / `Arc<dyn PlacementModifierType>` under an owned namespace; duplicates and foreign namespaces refuse startup. The traits (`crates/horizon-mod-vocab/src/world/feature_type.rs`) follow the 26.3 shapes above: a type decodes the whole JSON object to a `Feature` (`place(context, origin) -> Result<bool, String>`) or a `PlacementModifier` (`modify(context, position) -> Result<Vec<[i32; 3]>, String>`, outputs in order, duplicates kept). They are generated worker traits like `StructureType`, so wasm calls go through the group's worker lock. The client adapter (`crates/horizon-client/src/game/modding/native_feature_types.rs`) installs them into the engine tables of `crates/horizon-world/src/worldgen/mod_features.rs` before any world opens.
+
+- Decoding: `FeatureDefinition` and `PlacementModifier` decode an unknown `type` through the mod tables, then fall back to the built-in refusal. Decoding happens when worldgen data loads; the decoded graph holds `FeatureDefinition::Mod` / `PlacementModifier::Mod` nodes, so the vanilla path only gains one match arm.
+- Nested references: a feature lists the placed features it places (`placed_features`, ids or inline objects) and biome sets (`biome_sets`); the game resolves them once. The feature catalog expands named children under the hidden `horizon:placed_features` key before decode, as it does for vanilla's selectors.
+- Execution: one `FeatureContext` over the caller's `FeatureWorld` and placement queries, with the caller's exact random (shared with the chain and nested features in call order), the run's 65,536-unit work budget (one unit per write, `charge` for other work), the decoration region (reads outside answer `None`, writes `false`), heights, bounds, seed, biome sets and block tags. Placement modifiers get the same context read-only. `place_feature` runs a resolved placed feature through the ordinary `FeaturePlacer` on the same random and budget.
+- Failure: a mod `Err` ends the root run as `FeatureExecutionError::Mod("<type>: <message>")`; a nested failure, a world query error and an exhausted budget keep their own reasons and take precedence.
+
+**Surface rules.** Pack folders `lithostitched/surface_rule` (named rules, joined to the `rules` bundle) and `lithostitched/worldgen_modifier` are read. `lithostitched:add_surface_rule` modifiers (`levels`, `surface_rule`, `injection_type` prepend/append, `priority` default 1000, stable order) compose the dimension's rule as a sequence `[prepends…, original, appends…]` (`crates/horizon-world/src/worldgen/surface_rule_injection.rs`); the composition travels with the dimension's generator settings. Conditions `lithostitched:all_of`, `any_of`, `biome` (`biomes` holder set) and `slope` (`height_difference: [min, max]`, compared with the larger of the column's x and z height steps) and the rule `lithostitched:reference` (an id, or a list of ids as a sequence) decode in `material_condition`.
+
+**Carvers.** `CarverBlocks::from_registry_with_soil` adds the blocks of `#horizon:carver_surface` to vanilla's grass block and mycelium and those of `#horizon:carver_subsoil` to dirt.
+
+**Vanilla.** With no mod types, no worldgen modifiers and no carver tags every path is the previous code: unknown types still refuse, the rule name is the noise settings' own, and the carver flags are vanilla's.
+
+**Not done.**
+
+- Wrapping the noise router from a mod is not implemented; RU 0.7.0b4 does not use it.
+- `regions_unexplored:config` surface rules (a config switch) are not decoded.
+- `lithostitched:slope` semantics follow the field names; the exact Lithostitched comparison is unverified.
+- Lithostitched placement modifiers (`noise_slope`, `in_structure`, `sample_noise_router`, `condition`) are left to the porting mod, through `PlacementModifierType`; the context has no noise sampling or structure queries yet.
+- The live growth and command routes run mod features through the same `FeatureDefinition`, but have no dedicated tests yet.
