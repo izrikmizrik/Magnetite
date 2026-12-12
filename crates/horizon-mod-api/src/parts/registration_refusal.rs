@@ -73,6 +73,8 @@ impl PartRegistrar {
             chunk_generators,
             biome_sources,
             density_function_types,
+            feature_types,
+            placement_modifier_types,
             refused
         )
     }

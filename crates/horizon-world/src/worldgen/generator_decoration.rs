@@ -1416,6 +1416,9 @@ impl PlacementContext for World<'_> {
         }
         self.set_block_entity(position, nbt)
     }
+    fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
+        Some(self.decoration.bindings.registry())
+    }
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         self.region.world_seed()
     }

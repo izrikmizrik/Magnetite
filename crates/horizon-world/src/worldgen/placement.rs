@@ -57,6 +57,8 @@ pub enum PlacementModifier {
     RandomChance(f32),
     Fixed(Vec<[i32; 3]>),
     RandomlySelected(Vec<Self>),
+    /// A placement modifier type a mod registered (`super::mod_features`).
+    Mod(Box<super::mod_features::ModPlacementNode>),
 }
 #[derive(Debug)]
 pub enum PlacementError<E> {
@@ -273,7 +275,10 @@ impl PlacementModifier {
                         .collect::<Result<_, _>>()?,
                 ))
             }
-            _ => Err(DecodeError::Field("placement modifier type")),
+            _ => match super::mod_features::decode_placement(&kind, json, blocks)? {
+                Some(node) => Ok(Self::Mod(Box::new(node))),
+                None => Err(DecodeError::Field("placement modifier type")),
+            },
         }
     }
     /// Return the count for repeating modifiers without allocating or emitting
@@ -498,6 +503,36 @@ impl PlacementModifier {
                 }
                 let index = random.next_int_bound(placements.len() as i32)? as usize;
                 placements[index].modify_inner(context, random, position, emit, remaining)?;
+            }
+            Self::Mod(node) => {
+                let budget = std::cell::Cell::new(*remaining);
+                let mut target = super::mod_features::Target {
+                    world: context,
+                    random,
+                    biomes: &node.biomes,
+                    access: &super::mod_features::ReadOnly,
+                    remaining: &budget,
+                    error: None,
+                };
+                let outputs = node.modifier.modify(&mut target, position);
+                let error = target.error.take();
+                *remaining = budget.get();
+                if let Some(error) = error {
+                    return Err(PlacementError::World(error));
+                }
+                let outputs = outputs.map_err(|message| {
+                    PlacementError::World(PlacementQueryError::Failed(format!(
+                        "mod placement modifier {}: {message}",
+                        node.id
+                    )))
+                })?;
+                if outputs.len() > super::mod_features::MAX_OUTPUTS || outputs.len() > *remaining {
+                    return Err(PlacementError::WorkLimit);
+                }
+                *remaining -= outputs.len();
+                for output in outputs {
+                    emit(random, output).map_err(PlacementError::Output)?;
+                }
             }
         }
         Ok(())
