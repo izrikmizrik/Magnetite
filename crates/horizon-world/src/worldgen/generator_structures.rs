@@ -292,7 +292,16 @@ impl GeneratorData {
     pub(in crate::worldgen) fn structure_block_bindings(
         &self,
     ) -> Result<FeatureBlockBindings<'static>, super::DecodeError> {
-        let mut bindings = self.feature_block_bindings()?;
+        // Lithostitched's `matching_biomes` processor condition names biomes.
+        let biomes = super::biome_predicate::BiomePredicateBindings::new(
+            &(self.biome_names().iter().enumerate())
+                .map(|(i, name)| (name.to_string(), BiomeId(i as u32)))
+                .collect(),
+            &self.biome_tags,
+        )?;
+        let mut bindings = self
+            .feature_block_bindings()?
+            .with_biomes(std::sync::Arc::new(biomes));
         // Processors that test what a block is made of read canOcclude.
         if let Some(blocks) = self
             .feature_resources

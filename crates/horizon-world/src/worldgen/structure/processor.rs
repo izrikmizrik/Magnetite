@@ -1232,9 +1232,13 @@ fn process_block<W: PlacementContext>(
         Processor::Condition(c) => {
             let mut random = c.draws.random(world.world_seed()?, position, info.pos);
             let location = world.block_state(info.pos)?;
-            let passed = c
-                .condition
-                .test(info.state, location, registry, &mut random);
+            let passed =
+                c.condition
+                    .test(info.state, location, registry, &mut random, &mut |piece| {
+                        world
+                            .biome_identity(if piece { position } else { info.pos })
+                            .ok()
+                    });
             let list = if passed { &c.then } else { &c.otherwise };
             return process_list(
                 list, world, resources, position, reference, relative, info, settings,

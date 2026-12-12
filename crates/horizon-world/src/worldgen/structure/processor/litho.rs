@@ -1,6 +1,7 @@
 //! Lithostitched's processors (spec-lithostitched §5), read as its data
 //! writes them: `lithostitched:block_swap` (in `processor.rs`), `reference`,
-//! `apply_random`, `condition`, `set_block` and `discard_input`.
+//! `apply_random`, `condition` (its `matching_biomes` tests the biome at the block or the piece),
+//! `set_block` and `discard_input`.
 //!
 //! The draws of `random_chance`, `apply_random` and `set_block` follow
 //! Lithostitched's `random_mode` (per block or per piece), but its seeding is
@@ -154,7 +155,16 @@ pub(super) enum Condition {
         properties: Vec<(String, String)>,
         location: bool,
     },
+    /// `matching_biomes`: the biome at the block (`"position": "block"`, the default) or at the
+    /// piece's position (`"piece"`) is one of `biomes`.
+    MatchingBiomes {
+        biomes: std::sync::Arc<BTreeSet<crate::worldgen::biome::BiomeId>>,
+        piece: bool,
+    },
 }
+/// The biome at the processed block (`false`) or at its piece's position (`true`), for
+/// `matching_biomes`; `None` where the world cannot tell.
+pub(super) type BiomeAt<'a> = dyn FnMut(bool) -> Option<crate::worldgen::biome::BiomeId> + 'a;
 impl Condition {
     /// One condition, or a list of them that must all pass (`if_true`).
     pub(super) fn decode(
@@ -202,6 +212,17 @@ impl Condition {
                     _ => return Err(DecodeError::Field("matching_blocks match_type")),
                 },
             },
+            "lithostitched:matching_biomes" => {
+                use crate::worldgen::block_predicate::PredicateBlockResolver;
+                Self::MatchingBiomes {
+                    biomes: bindings.predicate_biome_set(&value["biomes"].to_string())?,
+                    piece: match value.get("position").and_then(Value::as_str) {
+                        None | Some("block") => false,
+                        Some("piece") => true,
+                        _ => return Err(DecodeError::Field("matching_biomes position")),
+                    },
+                }
+            }
             _ => return Err(DecodeError::Field("lithostitched condition type")),
         })
     }
@@ -211,16 +232,20 @@ impl Condition {
         location: BlockStateId,
         registry: &crate::registry::BlockRegistry,
         random: &mut impl ProcessorRandom,
+        biome_at: &mut BiomeAt<'_>,
     ) -> bool {
         match self {
             Self::True => true,
             Self::AllOf(all) => all
                 .iter()
-                .all(|c| c.test(input, location, registry, random)),
+                .all(|c| c.test(input, location, registry, random, biome_at)),
             Self::AnyOf(any) => any
                 .iter()
-                .any(|c| c.test(input, location, registry, random)),
-            Self::Not(c) => !c.test(input, location, registry, random),
+                .any(|c| c.test(input, location, registry, random, biome_at)),
+            Self::Not(c) => !c.test(input, location, registry, random, biome_at),
+            Self::MatchingBiomes { biomes, piece } => {
+                biome_at(*piece).is_some_and(|biome| biomes.contains(&biome))
+            }
             Self::Chance(chance) => random.float() < *chance,
             Self::Matching {
                 blocks,
@@ -458,6 +483,13 @@ mod tests {
         }
         fn height(&mut self, _: HeightmapType, _: i32, _: i32) -> Result<i32, PlacementQueryError> {
             Err(PlacementQueryError::Unavailable)
+        }
+        /// Peat (1) east of x = 0, plains (0) west of it.
+        fn biome_identity(
+            &mut self,
+            position: [i32; 3],
+        ) -> Result<crate::worldgen::biome::BiomeId, PlacementQueryError> {
+            Ok(crate::worldgen::biome::BiomeId(u32::from(position[0] >= 0)))
         }
     }
 
@@ -768,6 +800,59 @@ mod tests {
         let bad = json!([{"processor_type": "lithostitched:condition", "random_mode": "per_chunk",
             "if_true": {"type": "lithostitched:true"}}]);
         assert!(t.decode(bad).is_err());
+    }
+
+    /// `matching_biomes` tests the biome at the block, or at the piece with `"position": "piece"`.
+    #[test]
+    fn matching_biomes_tests_the_block_or_the_pieces_biome() {
+        use crate::worldgen::{biome::BiomeId, biome_predicate::BiomePredicateBindings};
+        let t = Lists::new(&[]);
+        let biomes = BiomePredicateBindings::new(
+            &BTreeMap::from([
+                ("minecraft:plains".into(), BiomeId(0)),
+                ("test:peat".into(), BiomeId(1)),
+            ]),
+            &BTreeMap::from([("test:surface/peat".into(), vec!["test:peat".into()])]),
+        )
+        .unwrap();
+        let bindings = FeatureBlockBindings::new(t.registry, BTreeSet::new())
+            .unwrap()
+            .with_biomes(std::sync::Arc::new(biomes));
+        let list = |position: Option<&str>| {
+            let mut condition =
+                json!({"type": "lithostitched:matching_biomes", "biomes": "#test:surface/peat"});
+            if let Some(position) = position {
+                condition["position"] = position.into();
+            }
+            let processors = json!([{"processor_type": "lithostitched:condition",
+                "if_true": condition, "then": set_block(simple("minecraft:deepslate"))}]);
+            ProcessorList::decode(&processors.to_string(), &t.resources, &bindings).unwrap()
+        };
+        let at = |list: &ProcessorList, piece: [i32; 3], pos: [i32; 3]| {
+            t.name(t.run(
+                list,
+                (0, "minecraft:air"),
+                piece,
+                pos,
+                "minecraft:cobblestone",
+            ))
+        };
+        let block = list(None);
+        assert_eq!(at(&block, [-5, 0, 0], [3, 0, 0]), "minecraft:deepslate");
+        assert_eq!(at(&block, [5, 0, 0], [-3, 0, 0]), "minecraft:cobblestone");
+        let piece = list(Some("piece"));
+        assert_eq!(at(&piece, [5, 0, 0], [-3, 0, 0]), "minecraft:deepslate");
+        assert_eq!(at(&piece, [-5, 0, 0], [3, 0, 0]), "minecraft:cobblestone");
+        // Without a biome registry, or with an unknown position, the list is refused.
+        let bare = json!([{"processor_type": "lithostitched:condition",
+            "if_true": {"type": "lithostitched:matching_biomes", "biomes": "test:peat"},
+            "then": set_block(simple("minecraft:deepslate"))}]);
+        assert!(t.decode(bare).is_err());
+        let odd = json!([{"processor_type": "lithostitched:condition",
+            "if_true": {"type": "lithostitched:matching_biomes", "biomes": "test:peat",
+                "position": "chunk"},
+            "then": set_block(simple("minecraft:deepslate"))}]);
+        assert!(ProcessorList::decode(&odd.to_string(), &t.resources, &bindings).is_err());
     }
 
     /// `apply_random` (spec-lithostitched §7.3: crimson 1 : birch 3, one
