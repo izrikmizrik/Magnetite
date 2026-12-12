@@ -254,6 +254,8 @@ enum Node {
         values: IntProvider,
         properties: Arc<StateProperties>,
     },
+    /// A mod's provider (`mod_features`).
+    Mod(Arc<super::mod_features::ModStateProviderNode>),
 }
 #[derive(Debug)]
 pub enum StateProviderError<E> {
@@ -444,7 +446,10 @@ impl BlockStateProvider {
                 values: IntProvider::decode(required(&object, "values")?, depth + 1, remaining)?,
                 properties: bindings.properties()?,
             },
-            _ => return Err(DecodeError::Field("block state provider type")),
+            _ => match super::mod_features::decode_state_provider(&kind, json, bindings)? {
+                Some(node) => Node::Mod(Arc::new(node)),
+                None => return Err(DecodeError::Field("block state provider type")),
+            },
         }))
     }
     pub fn get_optional_state<W: FeatureWorld + PlacementContext>(
@@ -525,6 +530,27 @@ impl BlockStateProvider {
                 } else {
                     Some(state)
                 }
+            }
+            Node::Mod(node) => {
+                let budget = std::cell::Cell::new(super::mod_features::STATE_PROVIDER_BUDGET);
+                let mut target = super::mod_features::Target {
+                    world,
+                    random,
+                    biomes: &node.biomes,
+                    access: &super::mod_features::ReadOnly,
+                    remaining: &budget,
+                    error: None,
+                };
+                let state = node.provider.state(&mut target, position);
+                if let Some(error) = target.error.take() {
+                    return Err(StateProviderError::Query(error));
+                }
+                state.map_err(|message| {
+                    StateProviderError::Query(PlacementQueryError::Failed(format!(
+                        "mod block state provider {}: {message}",
+                        node.id
+                    )))
+                })?
             }
         })
     }
@@ -690,5 +716,101 @@ mod tests {
             "observer powered=false facing=down"
         );
         assert_eq!(ids(22), [22; 6], "hopper facing=north");
+    }
+
+    /// A mod's provider decodes where a vanilla one would, answers from the caller's random and
+    /// position, and its `None` falls back to the block there.
+    #[test]
+    fn a_mod_provider_decodes_and_answers() {
+        use super::super::mod_features::{
+            ModNeeds, ModStateProvider, ModStateProviderDecoded, ModStateProviderType,
+            ModWorldgenTarget, install_mod_state_provider_types,
+        };
+        use horizon_core::random::LegacyRandom;
+        struct AboveType;
+        struct Above(u32);
+        impl ModStateProviderType for AboveType {
+            fn owner(&self) -> &str {
+                "test"
+            }
+            fn decode(&self, json: &str) -> Result<ModStateProviderDecoded, String> {
+                let value: serde_json::Value = serde_json::from_str(json).unwrap();
+                Ok(ModStateProviderDecoded {
+                    provider: Arc::new(Above(value["state"].as_u64().ok_or("state")? as u32)),
+                    needs: ModNeeds::default(),
+                })
+            }
+        }
+        impl ModStateProvider for Above {
+            fn state(
+                &self,
+                target: &mut dyn ModWorldgenTarget,
+                [_, y, _]: [i32; 3],
+            ) -> Result<Option<BlockStateId>, String> {
+                target.next_int(2);
+                Ok((y >= 63).then_some(BlockStateId(self.0)))
+            }
+        }
+        let _ = install_mod_state_provider_types(BTreeMap::from([(
+            "test:above".to_owned(),
+            Arc::new(AboveType) as Arc<dyn ModStateProviderType>,
+        )]));
+        /// Oak logs everywhere.
+        struct Logs;
+        impl FeatureWorld for Logs {
+            type Error = PlacementQueryError;
+            fn block(&mut self, _: [i32; 3]) -> Result<BlockStateId, Self::Error> {
+                Ok(BlockStateId(3))
+            }
+            fn set_block(
+                &mut self,
+                _: [i32; 3],
+                _: BlockStateId,
+                _: i32,
+            ) -> Result<bool, Self::Error> {
+                Ok(false)
+            }
+        }
+        impl PlacementContext for Logs {
+            fn generation(&self) -> super::super::anchor::WorldGenerationContext {
+                super::super::anchor::WorldGenerationContext::new(-64, 384, 63)
+            }
+            fn min_y(&mut self) -> Result<i32, PlacementQueryError> {
+                Ok(-64)
+            }
+            fn height(
+                &mut self,
+                _: crate::heightmap::HeightmapType,
+                _: i32,
+                _: i32,
+            ) -> Result<i32, PlacementQueryError> {
+                Ok(64)
+            }
+        }
+        let registry = registry();
+        let bindings =
+            StateProviderBindings::new(&registry, BTreeSet::new(), &BTreeMap::new()).unwrap();
+        let provider =
+            BlockStateProvider::from_json(r#"{"type": "test:above", "state": 1}"#, &bindings)
+                .unwrap();
+        let mut random = LegacyRandom::new(7);
+        assert_eq!(
+            provider
+                .get_optional_state(&mut Logs, &mut random, [0, 70, 0])
+                .unwrap(),
+            Some(BlockStateId(1))
+        );
+        assert_eq!(
+            provider
+                .get_state(&mut Logs, &mut random, [0, 10, 0])
+                .unwrap(),
+            BlockStateId(3)
+        );
+        // Two draws, one per call, on the caller's random.
+        let mut expected = LegacyRandom::new(7);
+        expected.next_int_bound(2).unwrap();
+        expected.next_int_bound(2).unwrap();
+        assert_eq!(random.next_long(), expected.next_long());
+        assert!(BlockStateProvider::from_json(r#"{"type": "test:none"}"#, &bindings).is_err());
     }
 }
