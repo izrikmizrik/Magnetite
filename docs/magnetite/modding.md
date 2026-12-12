@@ -7,6 +7,9 @@ Magnetite добавил к Horizon и как выложить мод на пл�
 
 Серверные моды (аналог плагинов) — [отдельный гайд](server-mods.md).
 
+С чего начать WebAssembly-мод — [Magnetite SDK](sdk.md): архив рядом с игрой в релизе, в нём
+инструмент, API, шаблоны и примеры; ни исходники игры, ни скачивание SDK не нужны.
+
 Полный список функций — [справочник](modding-reference.md): все хуки и все методы `Host`, по одной
 строке о каждом. Подробная документация Horizon на английском лежит в `docs/modding/src` (книга
 mdBook), ссылки на её страницы даны по ходу. English: [modding.en.md](modding.en.md).
@@ -74,10 +77,10 @@ entry = "main.lua"
 
 Полное описание всех полей манифеста — `docs/modding/src/reference/manifest.md`.
 
-Инструмент для создания и сборки модов — `cargo horizon-mod`:
+Инструмент для создания и сборки модов — `cargo horizon-mod` (готовый лежит в `bin/` [SDK](sdk.md)):
 
 ```sh
-cargo horizon-mod new mymod --template wasm     # новый WebAssembly-мод
+cargo horizon-mod new mymod --template wasm     # новый WebAssembly-мод (wasm-server, wasm-client — для одной стороны)
 cargo horizon-mod build --wasm                  # собрать mod.wasm и упаковать .hmod
 cargo horizon-mod new mymod --template native   # новый нативный мод (на ПК его собирает лаунчер)
 cargo horizon-mod update                        # перейти на новую сборку SDK

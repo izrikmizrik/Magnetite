@@ -11,6 +11,10 @@ Every function is listed in the [reference](modding-reference.en.md): every hook
 method, one line each. Horizon's detailed modding book is in `docs/modding/src` (mdBook); its
 pages are named along the way. По-русски: [modding.md](modding.md).
 
+Where to start a WebAssembly mod: the [Magnetite SDK](sdk.en.md), an archive beside the game in each
+release with the tool, the API, templates and examples; it needs neither the game's source nor an SDK
+download.
+
 ## Kinds of mod
 
 Every mod is one `.hmod` file: a zip holding the `horizon-mod.toml` manifest, the `assets/` and
@@ -73,10 +77,10 @@ WebAssembly build; never write it by hand. The SDK build the code is made for is
 `Cargo.toml` (`[package.metadata.horizon] sdk`). Every manifest field:
 `docs/modding/src/reference/manifest.md`.
 
-The tool to make and build mods is `cargo horizon-mod`:
+The tool to make and build mods is `cargo horizon-mod` (built, in the [SDK](sdk.en.md)'s `bin/`):
 
 ```sh
-cargo horizon-mod new mymod --template wasm     # a new WebAssembly mod
+cargo horizon-mod new mymod --template wasm     # a new WebAssembly mod (wasm-server, wasm-client: one side)
 cargo horizon-mod build --wasm                  # build mod.wasm and pack the .hmod
 cargo horizon-mod new mymod --template native   # a new native mod (on PC the launcher builds it)
 cargo horizon-mod update                        # move to a newer SDK build
