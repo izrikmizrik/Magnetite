@@ -8,6 +8,8 @@ pub(super) struct DecodedNoiseSettings {
     pub(super) aquifer: Option<[Arc<dyn DensitySampler>; 6]>,
     pub(super) rule: MaterialRule,
     pub(super) spawn_target: Vec<SpawnTargetPoint>,
+    /// The named density functions asked for, by name.
+    pub(super) named: BTreeMap<String, Arc<dyn DensitySampler>>,
 }
 
 /// The 32-bit heights of a noise-settings definition, inside its level's build height.
@@ -57,6 +59,7 @@ impl GeneratorData {
         settings_json: &Value,
         seed: i64,
         level: Option<(i32, i32)>,
+        named: &[String],
     ) -> Result<DecodedNoiseSettings, GeneratorError> {
         let data = self;
         let registry = data.registry;
@@ -163,6 +166,15 @@ impl GeneratorData {
                 .collect::<Result<_, GeneratorError>>()?,
             _ => Vec::new(),
         };
+        let named = named
+            .iter()
+            .map(|name| {
+                let sampler = library
+                    .named_density(name)
+                    .map_err(|e| resource(format!("density function {name}: {e}")))?;
+                Ok((name.clone(), sampler))
+            })
+            .collect::<Result<_, GeneratorError>>()?;
         Ok(DecodedNoiseSettings {
             settings,
             router,
@@ -170,6 +182,7 @@ impl GeneratorData {
             aquifer,
             rule,
             spawn_target,
+            named,
         })
     }
 }

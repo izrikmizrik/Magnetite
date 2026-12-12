@@ -32,6 +32,7 @@ fn structure_biome_checks_read_the_region_at_their_own_quart() {
             offset: 0.,
         }],
         substituted: false,
+        replacement: None,
     };
     let biomes = ["minecraft:mushroom_fields", "minecraft:ice_spikes"];
     let layout = RegionLayout {

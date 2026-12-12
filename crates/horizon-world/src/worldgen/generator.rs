@@ -482,7 +482,15 @@ where
             aquifer,
             rule,
             spawn_target,
-        } = data.decode_noise_settings(settings_json, seed, level)?;
+            named,
+        } = data.decode_noise_settings(
+            settings_json,
+            seed,
+            level,
+            &regions
+                .map(RegionLayout::replacement_densities)
+                .unwrap_or_default(),
+        )?;
         let preliminary = router.get(RouterField::ChunkSurfaceLevel).clone();
         let mut source_json = generator["biome_source"].to_string();
         let definition = data.source_catalog.decode(&source_json)?;
@@ -492,7 +500,7 @@ where
         // Only the multi-noise presets (Overworld, Nether) take regions, not inline point lists.
         let source = if matches!(definition, BiomeSourceDefinition::Preset { .. }) {
             source
-                .with_regions(regions, &root)
+                .with_regions(regions, &named, &root)
                 .map_err(|e| resource(format!("biome regions: {e}")))?
         } else {
             source

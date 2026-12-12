@@ -138,9 +138,12 @@ impl ResolvedBiomeSource {
     /// A multi-noise source with `layout`'s regions over it, read from the generator's
     /// positional random `root` without advancing it. Without regions, or for any other
     /// source, `self` unchanged: no region stream is drawn.
+    ///
+    /// `densities` holds a sampler for each density function the layout's replacements test.
     pub fn with_regions<P>(
         self,
         layout: Option<&RegionLayout>,
+        densities: &BTreeMap<String, std::sync::Arc<dyn DensitySampler>>,
         root: &P,
     ) -> Result<Self, BiomeSourceError>
     where
@@ -149,7 +152,7 @@ impl ResolvedBiomeSource {
     {
         Ok(match (self, layout) {
             (Self::MultiNoise(vanilla), Some(layout)) if !layout.regions.is_empty() => {
-                Self::Regions(RegionBiomeSource::new(vanilla, layout, root)?)
+                Self::Regions(RegionBiomeSource::new(vanilla, layout, densities, root)?)
             }
             (source, _) => source,
         })
