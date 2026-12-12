@@ -102,6 +102,129 @@ pub trait ModStateProvider: Send + Sync {
     ) -> Result<Option<BlockStateId>, String>;
 }
 
+/// Which of the tree's part registries a mod type is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ModTreePartKind {
+    Trunk,
+    Foliage,
+    Root,
+    Decorator,
+}
+
+/// What a decoded tree part needs resolved, each later named by its index.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModTreeNeeds {
+    pub int_providers: Vec<String>,
+    pub state_providers: Vec<String>,
+    pub biome_sets: Vec<String>,
+}
+
+/// A decoded mod tree part.
+#[derive(Clone)]
+pub enum ModTreePart {
+    Trunk(Arc<dyn ModTrunkPlacer>),
+    Foliage(Arc<dyn ModFoliagePlacer>),
+    Root(Arc<dyn ModRootPlacer>),
+    Decorator(Arc<dyn ModTreeDecorator>),
+}
+
+/// A tree part type's engine side (any of the four registries).
+pub trait ModTreePartType: Send + Sync {
+    /// The `[mod] id` of the mod that registered it.
+    fn owner(&self) -> &str;
+    /// One part object, as JSON text; the part must be of the type's kind.
+    fn decode(&self, json: &str) -> Result<(ModTreePart, ModTreeNeeds), String>;
+}
+
+/// The installed tree part types, by registry and id.
+pub type ModTreePartTypes = BTreeMap<(ModTreePartKind, String), Arc<dyn ModTreePartType>>;
+
+static MOD_TREE_PART_TYPES: OnceLock<ModTreePartTypes> = OnceLock::new();
+static EMPTY_TREE_PARTS: ModTreePartTypes = BTreeMap::new();
+
+/// Install the process-wide tree part type table once, before any world opens; a second
+/// installation keeps the first.
+pub fn install_mod_tree_part_types(types: ModTreePartTypes) -> Result<(), ModTreePartTypes> {
+    MOD_TREE_PART_TYPES.set(types)
+}
+/// The installed tree part types: empty until the executable installs the mods'.
+pub fn mod_tree_part_types() -> &'static ModTreePartTypes {
+    MOD_TREE_PART_TYPES.get().unwrap_or(&EMPTY_TREE_PARTS)
+}
+
+/// Where foliage grows on a trunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModFoliageAttachment {
+    pub pos: [i32; 3],
+    pub radius_offset: i32,
+    pub double_trunk: bool,
+}
+
+/// The tree one part call sees. Errors of the tree's own writes are kept and end the tree's
+/// run once the mod returns.
+/// As a [`ModWorldgenTarget`] it is the world, read-only, with the tree's random.
+pub trait ModTreeTarget: ModWorldgenTarget {
+    fn sample_int(&mut self, index: u32) -> Option<i32>;
+    fn sample_state(&mut self, index: u32, pos: [i32; 3]) -> Option<BlockStateId>;
+    fn valid_tree_pos(&mut self, pos: [i32; 3]) -> bool;
+    fn is_free(&mut self, pos: [i32; 3]) -> bool;
+    fn place_log(&mut self, pos: [i32; 3], axis: Option<char>) -> bool;
+    fn place_below_trunk(&mut self, pos: [i32; 3]);
+    fn place_leaf(&mut self, pos: [i32; 3]) -> bool;
+    fn place_root(&mut self, pos: [i32; 3]);
+    fn can_place_root(&mut self, pos: [i32; 3]) -> bool;
+    fn set_decoration(&mut self, pos: [i32; 3], state: BlockStateId) -> bool;
+    fn logs(&mut self) -> Vec<[i32; 3]>;
+    fn leaves(&mut self) -> Vec<[i32; 3]>;
+    fn roots(&mut self) -> Vec<[i32; 3]>;
+}
+
+pub trait ModTrunkPlacer: Send + Sync {
+    fn place_trunk(
+        &self,
+        target: &mut dyn ModTreeTarget,
+        free_tree_height: i32,
+        origin: [i32; 3],
+    ) -> Result<Vec<ModFoliageAttachment>, String>;
+}
+pub trait ModFoliagePlacer: Send + Sync {
+    fn foliage_height(
+        &self,
+        target: &mut dyn ModTreeTarget,
+        tree_height: i32,
+    ) -> Result<i32, String>;
+    fn foliage_radius(
+        &self,
+        target: &mut dyn ModTreeTarget,
+        trunk_height: i32,
+        radius: i32,
+    ) -> Result<i32, String>;
+    #[allow(clippy::too_many_arguments)]
+    fn create_foliage(
+        &self,
+        target: &mut dyn ModTreeTarget,
+        max_free_tree_height: i32,
+        attachment: ModFoliageAttachment,
+        foliage_height: i32,
+        foliage_radius: i32,
+        offset: i32,
+    ) -> Result<(), String>;
+}
+pub trait ModRootPlacer: Send + Sync {
+    fn place_roots(
+        &self,
+        target: &mut dyn ModTreeTarget,
+        origin: [i32; 3],
+        trunk_origin: [i32; 3],
+    ) -> Result<bool, String>;
+}
+pub trait ModTreeDecorator: Send + Sync {
+    fn place(&self, target: &mut dyn ModTreeTarget) -> Result<(), String>;
+}
+
+/// The work one mod tree part call may spend on its world reads.
+pub(super) const TREE_PART_BUDGET: usize = 1 << 16;
+
 /// The world one mod call sees: the region being decorated (or the live level for growth and
 /// commands), the caller's own random and its work budget. Reads outside the region answer
 /// `None`/`false`; a write outside it answers `false` and loads nothing.
@@ -318,7 +441,7 @@ pub(super) fn decode_state_provider(
     }))
 }
 
-fn biome_sets(
+pub(super) fn biome_sets(
     sets: &[String],
     blocks: Option<&dyn PredicateBlockResolver>,
 ) -> Result<Arc<[Arc<BTreeSet<BiomeId>>]>, DecodeError> {

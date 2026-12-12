@@ -6,6 +6,7 @@
 mod decorator;
 mod fallen;
 mod foliage;
+mod modded;
 mod trunk;
 use super::{
     DecodeError, Object,
@@ -13,7 +14,9 @@ use super::{
     density::identifier,
     feature::{FeatureError, FeatureWorld},
     feature_graph::{FeatureDefinition, FeatureExecutionError},
-    int_range, number_text, optional,
+    int_range,
+    mod_features::{ModTreePart, ModTreePartKind},
+    number_text, optional,
     placement::PlacementContext,
     required,
     state_provider::BlockStateProvider,
@@ -232,18 +235,30 @@ struct MangroveRoots {
     random_skew_chance: f32,
 }
 #[derive(Clone, Debug)]
+enum RootKind {
+    Mangrove(MangroveRoots),
+    /// A mod's root placer (`modded`).
+    Mod(Arc<modded::ModTreeNode>),
+}
+#[derive(Clone, Debug)]
 struct RootPlacer {
     trunk_offset_y: IntProvider,
     root_provider: BlockStateProvider,
     above: Option<(BlockStateProvider, f32)>,
-    mangrove: MangroveRoots,
+    kind: RootKind,
 }
 impl RootPlacer {
     fn decode(raw: &RawValue, decoder: &mut TreeDecoder<'_, '_>) -> Result<Self, DecodeError> {
         let object: Object = serde_json::from_str(raw.get())?;
-        if kind(&object)? != "minecraft:mangrove_root_placer" {
-            return Err(DecodeError::Field("root placer type"));
-        }
+        let ty = kind(&object)?;
+        let mod_node = if ty == "minecraft:mangrove_root_placer" {
+            None
+        } else {
+            match modded::decode(ModTreePartKind::Root, &ty, raw, decoder)? {
+                Some(node) => Some(node),
+                None => return Err(DecodeError::Field("root placer type")),
+            }
+        };
         let trunk_offset_y = IntProvider::decode(
             required(&object, "trunk_offset_y")?,
             decoder.depth + 1,
@@ -262,6 +277,14 @@ impl RootPlacer {
                 ))
             })
             .transpose()?;
+        if let Some(node) = mod_node {
+            return Ok(Self {
+                trunk_offset_y,
+                root_provider,
+                above,
+                kind: RootKind::Mod(node),
+            });
+        }
         let placement: Object =
             serde_json::from_str(required(&object, "mangrove_root_placement")?.get())?;
         let mangrove = MangroveRoots {
@@ -290,7 +313,7 @@ impl RootPlacer {
             trunk_offset_y,
             root_provider,
             above,
-            mangrove,
+            kind: RootKind::Mangrove(mangrove),
         })
     }
     fn can_place_root<W: FeatureWorld, R>(
@@ -300,7 +323,8 @@ impl RootPlacer {
         position: [i32; 3],
     ) -> TreeResult<bool, W::Error> {
         let state = read(run.world, position)?;
-        Ok(tree.blocks.valid_tree_pos(state) || self.mangrove.can_grow_through.contains(&state))
+        Ok(tree.blocks.valid_tree_pos(state)
+            || matches!(&self.kind, RootKind::Mangrove(m) if m.can_grow_through.contains(&state)))
     }
     fn waterlogged<W: FeatureWorld>(
         tree: &TreeFeature,
@@ -324,9 +348,11 @@ impl RootPlacer {
         position: [i32; 3],
     ) -> TreeResult<(), W::Error> {
         let here = read(run.world, position)?;
-        if self.mangrove.muddy_roots_in.contains(&here) {
+        if let RootKind::Mangrove(mangrove) = &self.kind
+            && mangrove.muddy_roots_in.contains(&here)
+        {
             let state = sample_state(
-                &self.mangrove.muddy_roots_provider,
+                &mangrove.muddy_roots_provider,
                 run.world,
                 run.random,
                 position,
@@ -357,6 +383,22 @@ impl RootPlacer {
         origin: [i32; 3],
         trunk_origin: [i32; 3],
     ) -> TreeResult<bool, W::Error> {
+        let mangrove = match &self.kind {
+            RootKind::Mangrove(mangrove) => mangrove,
+            RootKind::Mod(node) => {
+                let ModTreePart::Root(placer) = &node.part else {
+                    unreachable!("decoded from the root placers")
+                };
+                let parts = modded::Parts {
+                    trunk: None,
+                    root: Some(self),
+                    lists: None,
+                };
+                return modded::with_part(run, &tree.blocks, Some(tree), node, parts, |target| {
+                    placer.place_roots(target, origin, trunk_origin)
+                });
+            }
+        };
         let mut column = origin;
         while column[1] < trunk_origin[1] {
             if !self.can_place_root(run, tree, column)? {
@@ -368,7 +410,16 @@ impl RootPlacer {
         for direction in tb::HORIZONTAL {
             let start = tb::relative(trunk_origin, direction, 1);
             let mut positions = Vec::new();
-            if !self.simulate(run, tree, start, direction, trunk_origin, &mut positions, 0)? {
+            if !self.simulate(
+                run,
+                tree,
+                mangrove,
+                start,
+                direction,
+                trunk_origin,
+                &mut positions,
+                0,
+            )? {
                 return Ok(false);
             }
             roots.extend(positions);
@@ -384,20 +435,30 @@ impl RootPlacer {
         &self,
         run: &mut Run<'_, W, R>,
         tree: &TreeFeature,
+        mangrove: &MangroveRoots,
         position: [i32; 3],
         direction: Direction,
         origin: [i32; 3],
         positions: &mut Vec<[i32; 3]>,
         layer: i32,
     ) -> TreeResult<bool, W::Error> {
-        let max = self.mangrove.max_root_length;
+        let max = mangrove.max_root_length;
         if layer == max || positions.len() as i64 > i64::from(max) {
             return Ok(false);
         }
-        for next in self.potential(run.random, position, direction, origin)? {
+        for next in Self::potential(mangrove, run.random, position, direction, origin)? {
             if self.can_place_root(run, tree, next)? {
                 positions.push(next);
-                if !self.simulate(run, tree, next, direction, origin, positions, layer + 1)? {
+                if !self.simulate(
+                    run,
+                    tree,
+                    mangrove,
+                    next,
+                    direction,
+                    origin,
+                    positions,
+                    layer + 1,
+                )? {
                     return Ok(false);
                 }
             }
@@ -406,7 +467,7 @@ impl RootPlacer {
     }
     #[allow(clippy::if_same_then_else)] // Native branch order controls random draws.
     fn potential<E>(
-        &self,
+        mangrove: &MangroveRoots,
         random: &mut impl RandomSource,
         position: [i32; 3],
         direction: Direction,
@@ -415,8 +476,8 @@ impl RootPlacer {
         let below = tb::offset(position, 0, -1, 0);
         let next_to = tb::relative(position, direction, 1);
         let width = tb::dist_manhattan(position, origin);
-        let max = self.mangrove.max_root_width;
-        let skew = self.mangrove.random_skew_chance;
+        let max = mangrove.max_root_width;
+        let skew = mangrove.random_skew_chance;
         Ok(if width > max - 3 && width <= max {
             if random.next_float() < skew {
                 vec![below, tb::offset(next_to, 0, -1, 0)]
@@ -617,13 +678,11 @@ impl TreeFeature {
         origin: [i32; 3],
     ) -> TreeResult<bool, W::Error> {
         let tree_height = self.trunk_placer.tree_height(run.random)?;
-        let foliage_height = self
-            .foliage_placer
-            .foliage_height(run.random, tree_height)?;
+        let foliage_height = self.foliage_placer.foliage_height(run, self, tree_height)?;
         let trunk_height = tree_height.wrapping_sub(foliage_height);
         let leaf_radius = self
             .foliage_placer
-            .foliage_radius(run.random, trunk_height)?;
+            .foliage_radius(run, self, trunk_height)?;
         let trunk_origin = match &self.root_placer {
             Some(root) => tb::offset(origin, 0, root.trunk_offset_y.sample(run.random)?, 0),
             None => origin,

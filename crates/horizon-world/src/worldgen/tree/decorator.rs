@@ -8,6 +8,7 @@ use crate::native_worldgen_hooks::{
     self, AlterGroundTree, GroundAccess, ModGroundProvider, WorldgenRandom,
 };
 use crate::registry::BlockStateId;
+use crate::worldgen::mod_features::ModTreePart;
 use crate::worldgen::{
     DecodeError, Object,
     feature::FeatureWorld,
@@ -22,6 +23,7 @@ use crate::worldgen::{
 use horizon_core::{geometry::Direction, random::RandomSource};
 use serde_json::value::RawValue;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Catalog-injected configured feature for the pale-moss ground patch, which
 /// vanilla looks up by registry key during decoration.
@@ -96,6 +98,8 @@ pub(crate) enum TreeDecorator {
         provider: BlockStateProvider,
     },
     ShelfMushroom(f32),
+    /// A mod's tree decorator (`modded`).
+    Mod(Arc<super::modded::ModTreeNode>),
 }
 
 fn directions(raw: &RawValue) -> Result<Vec<Direction>, DecodeError> {
@@ -201,7 +205,15 @@ impl TreeDecorator {
                     .unwrap_or(1),
                 provider: decoder.provider(required(&object, "block_state_provider")?)?,
             },
-            _ => return Err(DecodeError::Field("tree decorator type")),
+            other => match super::modded::decode(
+                crate::worldgen::mod_features::ModTreePartKind::Decorator,
+                other,
+                raw,
+                decoder,
+            )? {
+                Some(node) => Self::Mod(node),
+                None => return Err(DecodeError::Field("tree decorator type")),
+            },
         })
     }
 
@@ -469,6 +481,19 @@ impl TreeDecorator {
                 }
             }
             Self::ShelfMushroom(probability) => d.shelf_mushroom(lists, *probability)?,
+            Self::Mod(node) => {
+                let ModTreePart::Decorator(decorator) = &node.part else {
+                    unreachable!("decoded from the tree decorators")
+                };
+                let parts = super::modded::Parts {
+                    trunk: None,
+                    root: None,
+                    lists: Some(lists),
+                };
+                super::modded::with_part(d.run, blocks, None, node, parts, |target| {
+                    decorator.place(target)
+                })?;
+            }
         }
         Ok(())
     }

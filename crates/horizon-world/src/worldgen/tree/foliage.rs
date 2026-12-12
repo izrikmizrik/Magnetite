@@ -6,6 +6,7 @@ use crate::worldgen::{
     DecodeError, Object,
     feature::FeatureWorld,
     int_range,
+    mod_features::{ModFoliageAttachment, ModFoliagePlacer, ModTreePart, ModTreePartKind},
     placement::PlacementContext,
     required,
     tree_blocks::{self as tb, Axis},
@@ -13,6 +14,7 @@ use crate::worldgen::{
 };
 use horizon_core::{geometry::Direction, random::RandomSource};
 use serde_json::value::RawValue;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FoliageAttachment {
@@ -62,6 +64,8 @@ enum Kind {
         height: IntProvider,
         side_hole: f32,
     },
+    /// A mod's foliage placer (`modded`).
+    Mod(Arc<super::modded::ModTreeNode>),
 }
 #[derive(Clone, Debug)]
 pub(super) struct FoliagePlacer {
@@ -124,7 +128,10 @@ impl FoliagePlacer {
                 height: decoder.int_provider(required(&object, "height")?, 5, 16)?,
                 side_hole: chance("side_hole_chance")?,
             },
-            _ => return Err(DecodeError::Field("foliage placer type")),
+            other => match super::modded::decode(ModTreePartKind::Foliage, other, raw, decoder)? {
+                Some(node) => Kind::Mod(node),
+                None => return Err(DecodeError::Field("foliage placer type")),
+            },
         };
         Ok(Self {
             radius,
@@ -132,11 +139,24 @@ impl FoliagePlacer {
             kind,
         })
     }
-    pub(super) fn foliage_height<E>(
+    pub(super) fn foliage_height<W: FeatureWorld + PlacementContext, R: RandomSource>(
         &self,
-        random: &mut impl RandomSource,
+        run: &mut Run<'_, W, R>,
+        tree: &TreeFeature,
         tree_height: i32,
-    ) -> TreeResult<i32, E> {
+    ) -> TreeResult<i32, W::Error> {
+        if let Kind::Mod(node) = &self.kind {
+            let placer = Self::modded(node);
+            return super::modded::with_part(
+                run,
+                &tree.blocks,
+                Some(tree),
+                node,
+                Self::parts(),
+                |target| placer.foliage_height(target, tree_height),
+            );
+        }
+        let random = &mut *run.random;
         Ok(match &self.kind {
             Kind::Blob(h) | Kind::Fancy(h) | Kind::Bush(h) | Kind::MegaJungle(h) => *h,
             Kind::Acacia => 0,
@@ -145,14 +165,42 @@ impl FoliagePlacer {
             Kind::Pine(h) | Kind::MegaPine(h) => h.sample(random)?,
             Kind::RandomSpread { foliage_height, .. } => foliage_height.sample(random)?,
             Kind::Cherry { height, .. } | Kind::Poplar { height, .. } => height.sample(random)?,
+            Kind::Mod(_) => unreachable!("answered above"),
         })
     }
-    pub(super) fn foliage_radius<E>(
+    /// The mod placer of a mod node.
+    fn modded(node: &super::modded::ModTreeNode) -> &Arc<dyn ModFoliagePlacer> {
+        match &node.part {
+            ModTreePart::Foliage(placer) => placer,
+            _ => unreachable!("decoded from the foliage placers"),
+        }
+    }
+    fn parts() -> super::modded::Parts<'static> {
+        super::modded::Parts {
+            trunk: None,
+            root: None,
+            lists: None,
+        }
+    }
+    pub(super) fn foliage_radius<W: FeatureWorld + PlacementContext, R: RandomSource>(
         &self,
-        random: &mut impl RandomSource,
+        run: &mut Run<'_, W, R>,
+        tree: &TreeFeature,
         trunk_height: i32,
-    ) -> TreeResult<i32, E> {
-        let radius = self.radius.sample(random)?;
+    ) -> TreeResult<i32, W::Error> {
+        let radius = self.radius.sample(run.random)?;
+        if let Kind::Mod(node) = &self.kind {
+            let placer = Self::modded(node);
+            return super::modded::with_part(
+                run,
+                &tree.blocks,
+                Some(tree),
+                node,
+                Self::parts(),
+                |target| placer.foliage_radius(target, trunk_height, radius),
+            );
+        }
+        let random = &mut *run.random;
         if matches!(self.kind, Kind::Pine(_)) {
             return Ok(radius + random.next_int_bound(trunk_height.wrapping_add(1).max(1))?);
         }
@@ -217,6 +265,7 @@ impl FoliagePlacer {
                 }
             }
             Kind::Poplar { .. } => unreachable!("poplar uses its own row placement"),
+            Kind::Mod(_) => unreachable!("a mod placer places its own rows"),
         })
     }
     fn skip_signed(
@@ -327,12 +376,37 @@ impl FoliagePlacer {
         &self,
         run: &mut Run<'_, W, R>,
         tree: &TreeFeature,
-        _tree_height: i32,
+        max_free_tree_height: i32,
         attachment: FoliageAttachment,
         foliage_height: i32,
         leaf_radius: i32,
     ) -> TreeResult<(), W::Error> {
         let offset = self.offset.sample(run.random)?;
+        if let Kind::Mod(node) = &self.kind {
+            let placer = Self::modded(node);
+            let attachment = ModFoliageAttachment {
+                pos: attachment.pos,
+                radius_offset: attachment.radius_offset,
+                double_trunk: attachment.double_trunk(),
+            };
+            return super::modded::with_part(
+                run,
+                &tree.blocks,
+                Some(tree),
+                node,
+                Self::parts(),
+                |target| {
+                    placer.create_foliage(
+                        target,
+                        max_free_tree_height,
+                        attachment,
+                        foliage_height,
+                        leaf_radius,
+                        offset,
+                    )
+                },
+            );
+        }
         let double = attachment.double_trunk();
         let pos = attachment.pos;
         let with_offset = foliage_height + attachment.height_offset;
@@ -523,6 +597,7 @@ impl FoliagePlacer {
                 poplar.row(run, tree, p, r - 1, 0)?;
                 poplar.row(run, tree, p, (r - 2).clamp(1, 2), -1)?;
             }
+            Kind::Mod(_) => unreachable!("answered above"),
         }
         Ok(())
     }
