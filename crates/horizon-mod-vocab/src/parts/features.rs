@@ -11,6 +11,13 @@ pub(crate) fn installed_placement_modifier_type_list()
     installed().map_or(&[], |installed| installed.placement_modifier_types.as_slice())
 }
 
+/// The block state provider types registered at startup, for the executable to hand to the
+/// engine.
+pub(crate) fn installed_block_state_provider_type_list()
+-> &'static [crate::world::feature_type::BlockStateProviderTypeInfo] {
+    installed().map_or(&[], |installed| installed.block_state_provider_types.as_slice())
+}
+
 impl dyn Registrar + '_ {
     /// Register feature type `name` (`boulder` or `mymod:boulder`) once at startup, the way
     /// NeoForge's `FEATURE` registry registers one: any configured feature JSON (a data pack's,
@@ -34,6 +41,18 @@ impl dyn Registrar + '_ {
     ) {
         self.add_placement_modifier_type(name, Arc::new(ty));
     }
+    /// Register block state provider type `name` (`ground_cover` or `mymod:ground_cover`) once
+    /// at startup, the way NeoForge's `BLOCK_STATE_PROVIDER_TYPE` registry registers one: any
+    /// provider a feature names (`state_provider`, a tree's `trunk_provider`, ...) can then be
+    /// `{"type": "mymod:ground_cover", ...}`, and `ty` decodes that object. Refused like
+    /// [`register_feature_type`](Self::register_feature_type).
+    pub fn register_block_state_provider_type<T: crate::BlockStateProviderType>(
+        &mut self,
+        name: &str,
+        ty: T,
+    ) {
+        self.add_block_state_provider_type(name, Arc::new(ty));
+    }
 }
 
 /// Registrar operations for feature and placement modifier types.
@@ -47,4 +66,13 @@ pub trait FeaturesRegistrar {
     ///
     /// On WebAssembly, worker calls run under the linked group's store lock and call budget.
     fn add_placement_modifier_type(&mut self, name: &str, ty: Arc<dyn crate::PlacementModifierType>);
+    /// Register block state provider type `name` with `ty`; mods reach it through
+    /// `register_block_state_provider_type`.
+    ///
+    /// On WebAssembly, worker calls run under the linked group's store lock and call budget.
+    fn add_block_state_provider_type(
+        &mut self,
+        name: &str,
+        ty: Arc<dyn crate::BlockStateProviderType>,
+    );
 }

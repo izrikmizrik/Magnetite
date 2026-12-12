@@ -69,6 +69,23 @@ impl FeaturesRegistrar for PartRegistrar {
                 ty,
             });
     }
+    fn add_block_state_provider_type(
+        &mut self,
+        name: &str,
+        ty: Arc<dyn crate::BlockStateProviderType>,
+    ) {
+        let Some(id) = self.worldgen_type_id("block state provider type", name, |r, id| {
+            r.block_state_provider_types.iter().any(|t| *t.id == *id)
+        }) else {
+            return;
+        };
+        self.block_state_provider_types
+            .push(BlockStateProviderTypeInfo {
+                id: id.into(),
+                mod_id: self.mod_id,
+                ty,
+            });
+    }
 }
 
 /// Fixtures that tests of other crates use to install Parts.
@@ -116,6 +133,27 @@ pub mod tests {
         }
     }
 
+    #[cfg(test)]
+    struct Moss;
+    #[cfg(test)]
+    impl mod_api::BlockStateProvider for Moss {
+        fn state(
+            &self,
+            _: &mut dyn mod_api::FeatureContext,
+            _: [i32; 3],
+        ) -> Result<Option<mod_api::BlockState>, String> {
+            Ok(None)
+        }
+    }
+    #[cfg(test)]
+    struct MossType;
+    #[cfg(test)]
+    impl mod_api::BlockStateProviderType for MossType {
+        fn decode(&self, _: &str) -> Result<mod_api::DecodedBlockStateProvider, String> {
+            Ok(mod_api::DecodedBlockStateProvider::new(Arc::new(Moss)))
+        }
+    }
+
     /// Feature and placement modifier types register under the mod's namespace; a type
     /// registered twice or outside it refuses the mods at startup, naming the mod.
     #[test]
@@ -126,6 +164,7 @@ pub mod tests {
             fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
                 r.register_feature_type("rock", RockType);
                 r.register_placement_modifier_type("here", HereType);
+                r.register_block_state_provider_type("moss", MossType);
             }
         }
         crate::parts::tests::install_parts_fixture(&[ModEntry::new("test", Box::new(Valid))])
@@ -136,6 +175,9 @@ pub mod tests {
         let modifiers = crate::__private::placement_modifier_type_declarations();
         assert_eq!(modifiers.len(), 1);
         assert_eq!(modifiers[0].0, "test:here");
+        let providers = crate::__private::block_state_provider_type_declarations();
+        assert_eq!(providers.len(), 1);
+        assert_eq!((providers[0].0, providers[0].1), ("test:moss", "test"));
 
         struct Invalid;
         #[mod_api::__subscriptions]
@@ -144,6 +186,7 @@ pub mod tests {
                 r.register_feature_type("rock", RockType);
                 r.register_feature_type("rock", RockType);
                 r.register_placement_modifier_type("other:here", HereType);
+                r.register_block_state_provider_type("Moss", MossType);
             }
         }
         let errors = install_parts(
@@ -152,8 +195,9 @@ pub mod tests {
             |_| false,
         )
         .unwrap_err();
-        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors[0].contains("test registered feature type test:rock twice"));
         assert!(errors[1].contains("namespace"));
+        assert!(errors[2].contains("invalid identifier \"test:Moss\""), "{errors:?}");
     }
 }

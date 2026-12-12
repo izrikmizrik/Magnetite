@@ -75,6 +75,7 @@ impl PartRegistrar {
             density_function_types,
             feature_types,
             placement_modifier_types,
+            block_state_provider_types,
             refused
         )
     }

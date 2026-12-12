@@ -1,16 +1,17 @@
-//! Worker adapters for mods' feature and placement modifier types (native and wasm alike): the
-//! mods' `FeatureType`s and `PlacementModifierType`s as the engine's, handed over before any
-//! world opens.
+//! Worker adapters for mods' feature, placement modifier and block state provider types (native
+//! and wasm alike): the mods' `FeatureType`s, `PlacementModifierType`s and
+//! `BlockStateProviderType`s as the engine's, handed over before any world opens.
 use super::native_structure_types::engine_heightmap;
 use super::native_worldgen::WorkerResources;
 use horizon_world::worldgen::mod_features::{
     ModFeature, ModFeatureDecoded, ModFeatureType, ModFeatureTypes, ModNeeds, ModPlacement,
-    ModPlacementDecoded, ModPlacementType, ModPlacementTypes, ModWorldgenTarget,
-    install_mod_feature_types, install_mod_placement_types,
+    ModPlacementDecoded, ModPlacementType, ModPlacementTypes, ModStateProvider,
+    ModStateProviderDecoded, ModStateProviderType, ModStateProviderTypes, ModWorldgenTarget,
+    install_mod_feature_types, install_mod_placement_types, install_mod_state_provider_types,
 };
 use mod_api::{
-    BlockKey, BlockMetadata, BlockState, FeatureContext, FeatureType, HeightmapType,
-    PlacementModifierType, StructureRandom,
+    BlockKey, BlockMetadata, BlockState, BlockStateProviderType, FeatureContext, FeatureType,
+    HeightmapType, PlacementModifierType, StructureRandom,
 };
 use std::sync::Arc;
 
@@ -73,6 +74,43 @@ impl ModPlacement for PlacementAdapter {
         position: [i32; 3],
     ) -> Result<Vec<[i32; 3]>, String> {
         self.0.modify(&mut Context::new(target)?, position)
+    }
+}
+
+struct StateProviderTypeAdapter {
+    mod_id: &'static str,
+    ty: Arc<dyn BlockStateProviderType>,
+}
+impl ModStateProviderType for StateProviderTypeAdapter {
+    fn owner(&self) -> &str {
+        self.mod_id
+    }
+    fn decode(&self, json: &str) -> Result<ModStateProviderDecoded, String> {
+        let decoded = self.ty.decode(json)?;
+        Ok(ModStateProviderDecoded {
+            provider: Arc::new(StateProviderAdapter(decoded.provider)),
+            needs: ModNeeds {
+                placed_features: Vec::new(),
+                biome_sets: decoded.biome_sets,
+            },
+        })
+    }
+}
+
+struct StateProviderAdapter(Arc<dyn mod_api::BlockStateProvider>);
+impl ModStateProvider for StateProviderAdapter {
+    fn state(
+        &self,
+        target: &mut dyn ModWorldgenTarget,
+        position: [i32; 3],
+    ) -> Result<Option<horizon_world::registry::BlockStateId>, String> {
+        let mut context = Context::new(target)?;
+        let Some(state) = self.0.state(&mut context, position)? else {
+            return Ok(None);
+        };
+        (context.worker.index.to_engine(state))
+            .map(Some)
+            .map_err(|_| "a block state the world does not have".to_owned())
     }
 }
 
@@ -198,9 +236,22 @@ fn installed_placement_types() -> ModPlacementTypes {
         .collect()
 }
 
-/// Hand the feature and placement modifier types the mods registered to the engine, before any
-/// world opens.
+fn installed_state_provider_types() -> ModStateProviderTypes {
+    mod_api::__private::block_state_provider_type_declarations()
+        .into_iter()
+        .map(|(id, mod_id, ty)| {
+            let adapter = StateProviderTypeAdapter { mod_id, ty };
+            (id.to_owned(), Arc::new(adapter) as Arc<dyn ModStateProviderType>)
+        })
+        .collect()
+}
+
+/// Hand the feature, placement modifier and block state provider types the mods registered to
+/// the engine, before any world opens.
 pub(in crate::game) fn install() {
+    if install_mod_state_provider_types(installed_state_provider_types()).is_err() {
+        log::warn!("Mod block state provider types already installed; keeping the first table");
+    }
     if install_mod_feature_types(installed_feature_types()).is_err() {
         log::warn!("Mod feature types already installed; keeping the first table");
     }
