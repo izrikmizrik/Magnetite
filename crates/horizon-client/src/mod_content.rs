@@ -2370,11 +2370,29 @@ const COMMAND_REGISTRIES: [(&str, &str); 7] = [
     ),
 ];
 
+/// Lithostitched's folders a mod's data may hold, and the worldgen loader's bundle each joins:
+/// named surface rules join the material rules (`lithostitched:reference` names them), and
+/// worldgen modifiers are read for their `add_surface_rule`s. The loader reads both from data
+/// packs too (`horizon_world::worldgen::overrides`).
+const LITHOSTITCHED_BUNDLES: [(&str, &str); 2] = [
+    ("lithostitched/surface_rule/", RULES),
+    ("lithostitched/worldgen_modifier/", WORLDGEN_MODIFIERS),
+];
+/// The worldgen loader's bundle of material (surface) rules.
+const RULES: &str = "worldgen/rules.json";
+/// The worldgen loader's bundle of Lithostitched worldgen modifiers, which a vanilla root lacks.
+const WORLDGEN_MODIFIERS: &str = "worldgen/worldgen_modifiers.json";
+
 /// A mod file that adds to a worldgen bundle: (bundle, id).
 fn worldgen_entry(file: &str) -> Option<(&'static str, String)> {
     // `data/<ns>/worldgen/...` only: NeoForge's data maps sit deeper
     // (`data/<ns>/data_maps/worldgen/biome/`) and are no worldgen of their own.
     let (ns, rest) = file.strip_prefix("data/")?.split_once('/')?;
+    for (folder, bundle) in LITHOSTITCHED_BUNDLES {
+        if let Some(path) = rest.strip_prefix(folder) {
+            return Some((bundle, format!("{ns}:{}", path.strip_suffix(".json")?)));
+        }
+    }
     let rest = rest.strip_prefix("worldgen/")?;
     let (kind, path) = rest.split_once('/')?;
     if kind == "biome" && ns == "minecraft" {
