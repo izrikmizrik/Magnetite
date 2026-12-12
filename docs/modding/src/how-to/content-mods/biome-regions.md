@@ -30,7 +30,39 @@ A malformed or repeated id, an id outside the mod's namespace, another dimension
 points, or a point with no biome, an interval outside -2 to 2 or the wrong way round, or an offset outside 0 to 1 is
 refused. The call returns the `BiomeRegionError`, and the mods stop at startup with a message naming the mod.
 
-## A world keeps the regions it was made with
+## Replacing part of a vanilla biome
+
+A region brings a whole layout of its own. To put a biome inside vanilla's layout instead, call
+`declare_biome_replacement(path, replacement)`:
+
+```rust
+registrar.declare_biome_replacement(
+    "grassy_beach",
+    BiomeReplacement {
+        dimension: "minecraft:overworld".into(),
+        biome: "my_mod:grassy_beach".into(),
+        replaces: vec!["minecraft:beach".into()],
+        weight: 40,
+        group: None,
+        // temperature, humidity, continentalness, erosion, depth, weirdness
+        climate: [None, None, Some((-0.19, -0.11)), Some((-2.0, -0.6)), None, None],
+        density: Vec::new(),
+    },
+)?;
+```
+
+- **Partial (`replaces` names biomes).** Each area of a target biome goes either to the target, at weight 100, or
+  to one replacement naming it, at its `weight` (1 to 1000). Inside an area it took, the replacement's biome is used
+  where its ranges hold, and the target elsewhere. Replacements with the same `group` share one area, the largest
+  weight among them, and their ranges split it: give them ranges that do not overlap, or the first by id wins.
+- **Forced (`replaces` empty).** The biome is used wherever its ranges hold, over whatever biome is there. This suits
+  cave biomes: `depth` from 0.2 keeps it underground, and a density function range picks the places.
+- **`climate`** ranges are `(min, max)` in -2 to 2; `None` holds everywhere.
+- **`density`** ranges name a density function of the world's data (`data/<ns>/worldgen/density_function/`), sampled at
+  the position: `("my_mod:cave_cells", f64::MIN, 0.1)`. A name the world's data lacks stops the world with the name.
+
+A replacement is saved with the world like a region: the paragraphs below apply to it alike.
+
 
 A new world saves the installed mods' regions, their points and weights, in `data/horizon/biome_regions.dat` before its
 first chunk generates. From then on that file decides, not the mods:

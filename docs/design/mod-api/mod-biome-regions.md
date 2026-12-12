@@ -39,6 +39,17 @@ With a layout, each resolver caches the 16 quart columns of its current chunk, w
 
 **What changes at a border.** Surface material, carvers, features, decoration and structure eligibility follow biome selection. Only base density is unchanged with an unchanged router. A structure whose biome check straddles a border follows vanilla's own check at its sample position. Height-dependent biomes and old-biome blending can make chunk fill and a carver's sample differ within one region.
 
+## Replacements
+
+**Replacement.** A replacement is a region with a rule in place of points: Lithostitched's `replacePartially` and `forcePlacement`. A mod declares one with `Registrar::declare_biome_replacement(path, replacement)`, where the `BiomeReplacement` holds the dimension, the biome placed, the biomes it `replaces`, a weight, an optional group, six optional climate ranges and up to 16 density function ranges. Replacements share the regions' ids, order, saved record, missing-mod choice and opt-in. They own no region cell, so declaring one moves no region border.
+
+**Applying them.** After the region's biome `b` is chosen at a quart:
+
+1. **Partial.** The replacements whose targets include `b` compete for the area, grouped by `group`; a group's weight is its largest member's. An area's pick comes from jittered cells as the regions' do, on the stream of salt `horizon:biome_replacement` with the selector's cell, the pick in `0..2^30` scaled to the target's total (its own 100 plus each group's weight). A pick under 100 keeps `b`. Otherwise the picked group's replacements, in saved order, take the quart where their ranges hold; where none holds, `b` stays.
+2. **Forced.** Replacements with no targets come next, in saved order: the first whose ranges hold sets the biome, whatever 1 chose.
+
+Climate ranges compare the quantized climate at the quart, as the parameter lists do; with a prepared climate volume the prepared values are read. A density function range samples the named function at the quart's block position (`quart << 2`); the generator compiles each named function the layout uses once, with the world's seed, and an unknown name refuses the world. A substituted replacement places nothing. With no replacement in the layout nothing of this runs.
+
 ## The saved record
 
 One durable world-level file, `data/horizon/biome_regions.dat`, separate from `data/minecraft/world_gen_settings.dat`:
@@ -49,7 +60,12 @@ One durable world-level file, `data/horizon/biome_regions.dat`, separate from `d
       selector: { version: 1, cell: 128, salt: "horizon:biome_region", vanilla_weight: 10 },
       regions: [ { owner: "my_mod", id: "my_mod:highlands", weight: 5,
                    points: [ { biome: "my_mod:highland", temperature: [min, max], …, offset } ],
-                   substituted: { with: "minecraft:vanilla", missing_mod: "my_mod" } /* only after a choice */ } ] } } }
+                   substituted: { with: "minecraft:vanilla", missing_mod: "my_mod" } /* only after a choice */ },
+                 { owner: "my_mod", id: "my_mod:grassy_beach", weight: 40, points: [],
+                   replacement: { biome: "my_mod:grassy_beach", targets: ["minecraft:beach"],
+                                  group: "my_mod:shores" /* optional */,
+                                  climate: { erosion: [min, max] /* only the ranges set */ },
+                                  density: [ { function: "my_mod:cells", min: <double>, max: <double> } ] } } ] } } }
 ```
 
 - **Contents.** Regions are stored in sorted order with their full points, not hashes. A new world writes the record before its first chunk is generated. Version 1 bounds the file and decompressed NBT to 32 MiB, two dimensions, 1024 regions per dimension and 16384 points per region (two million NBT nodes, depth 32). Oversized declarations or records are refused; no truncation occurs. Its point validation is pinned independently of later registration rules. The selector cell is 1 through 2^30, and its total weight fits a positive i32.
@@ -83,6 +99,9 @@ Each row names fixture coverage, not a passing run. The generated-column persist
 | Malformed record | The open is refused with the reason; the file is unchanged on disk. | `save::biome_regions::tests::a_malformed_record_is_refused_and_left_untouched`, `every_required_record_field_refuses_missing_or_wrong_types`, `saved_selector_identity_climate_and_counts_are_bounded`, `oversized_and_overbudget_nbt_refuse_before_materializing_the_record` and `literal_version_one_file_decodes_without_the_record_encoder` |
 | A region with invalid points, a bad weight or a duplicate id | Refused at registration, naming the mod; no region installed. | `horizon-mod-vocab` `world::biome_region::tests::a_region_needs_a_preset_dimension_a_weight_and_valid_points`; `horizon-mod-api` `parts::biome_regions::tests::biome_region_declarations_validate_and_refuse_duplicates` |
 | A wasm mod's region | Reaches the game as declared. | `horizon-mod-wasm-wire-loopback` `wire_loopback_biome_region_declaration_reaches_the_host_bit_exact` |
+| A partial replacement | Takes part of its target's area by weight, nothing else; scalar and prepared sampling agree; no region border moves. | `horizon-world` `worldgen::biome_source::region_selector_tests::a_partial_replacement_takes_part_of_its_target` |
+| A forced replacement | Wins wherever its climate and density ranges hold; an unknown density function refuses; substituted, it places nothing. | `horizon-world` `worldgen::biome_source::region_selector_tests::a_forced_replacement_follows_its_ranges` |
+| A replacement's declaration and record | Validated at registration, its group qualified; saved, chosen and adopted as a region; a malformed one refused. | `horizon-mod-api` `parts::biome_regions::tests::biome_replacements_validate_and_share_the_regions_ids`; `horizon-client` `save::biome_regions::tests::replacements_are_saved_chosen_and_adopted_as_regions` and `a_malformed_saved_replacement_is_refused`; the wire round trip above |
 
 The same resource-gated generated-column fixture also saves and reloads both `Terrain` and `Features` proto chunks, checking that resumed biomes use the adopted layout while saved blocks and completion status remain. The agent JSON contract is covered by the ignored `game::agent::tests::region_adoption_agent_state_reports_the_actual_title_mode` fixture.
 
@@ -93,3 +112,4 @@ The same resource-gated generated-column fixture also saves and reloads both `Te
 3. Region selection in the biome source (`ResolvedBiomeSource`), behind "no record means today's path", with the oracle, distribution, order and structure fixtures. **Built.**
 4. The saved record (`crates/horizon-client/src/save/biome_regions.rs`), world create and open, the missing-mod prompt, the server settings and the opt-in, with this acceptance matrix. **Built**, with client adoption on Edit World. Creation on both roles is covered by the ignored `game::world_loading::tests::both_server_roles_record_regions_before_world_generation` fixture.
 5. User docs ([biome regions](../../modding/src/how-to/content-mods/biome-regions.md), [hosting](../../hosting.md)), an example mod (`docs/modding/examples/src/biome_regions.rs`, one Overworld and one Nether region) and the tests named in the matrix. **Built.**
+6. Replacements (`declare_biome_replacement`), partial and forced, with climate and density function ranges, saved with the regions. **Built.**
