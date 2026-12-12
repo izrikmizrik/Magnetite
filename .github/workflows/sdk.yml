@@ -1,0 +1,83 @@
+# The Magnetite SDK for WebAssembly mods (docs/magnetite/sdk.md): one zip per OS with cargo-horizon-mod, the
+# mod API's source, templates, examples, horizon-wasm-std.wasm and the docs, built by tools/magnetite_sdk.py.
+# Each leg checks its SDK before uploading it: the examples and a mod from every wasm template are built with
+# the SDK's own tool and loaded by the game's wasm loader. Run manually (Actions -> sdk -> Run workflow) or on
+# release tags, where the zips join the tag's release beside the game.
+name: sdk
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  PYTHONUTF8: '1'
+
+permissions:
+  contents: write
+
+jobs:
+  sdk:
+    name: SDK (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x86_64
+            os: windows-latest
+          - name: linux-x86_64
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: The version (the tag's, or a numbered dev build)
+        run: |
+          if [[ "$GITHUB_REF_NAME" == v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="dev.$GITHUB_RUN_NUMBER"
+          fi
+          echo "MAGNETITE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "SDK_NAME=Magnetite-SDK-$version-${{ matrix.name }}" >> "$GITHUB_ENV"
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Rust toolchains (the game's, and the pinned one wasm mods are built with)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup toolchain install "$(cat tools/ci/rust-version)" --profile minimal --component rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: sdk-${{ matrix.name }}-v1
+      - name: Build the SDK
+        run: python tools/magnetite_sdk.py build "dist/$SDK_NAME" --version "$MAGNETITE_VERSION" --zip "dist/$SDK_NAME.zip"
+      - name: Check the SDK (examples and templates build and load)
+        run: python tools/magnetite_sdk.py check "dist/$SDK_NAME" --scratch "$RUNNER_TEMP/sdk-check"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magnetite-sdk-${{ matrix.name }}
+          path: dist/${{ env.SDK_NAME }}.zip
+          if-no-files-found: error
+      - name: Attach to the tag's GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The game's workflows may not have made the release yet.
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "Magnetite $MAGNETITE_VERSION" --notes-file packaging/release-notes.md \
+              || gh release view "$GITHUB_REF_NAME" > /dev/null
+          fi
+          gh release upload "$GITHUB_REF_NAME" "dist/$SDK_NAME.zip" --clobber
