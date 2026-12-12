@@ -1,7 +1,7 @@
 //! A server-side mod: a `/{id}` command and a reminder a minute after a player joins. Only the
 //! server runs it; players join with a clean game (docs/magnetite/server-mods.md). Each method of
 //! `Hooks` is one moment in the game; implement the ones the mod needs.
-use mod_api::prelude::*;
+use mod_api::*;
 
 /// The token of the mod's own scheduled task.
 const REMINDER: u64 = 1;
