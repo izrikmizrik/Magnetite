@@ -78,6 +78,30 @@ pub trait ModPlacement: Send + Sync {
     ) -> Result<Vec<[i32; 3]>, String>;
 }
 
+/// A block state provider type's engine side.
+pub trait ModStateProviderType: Send + Sync {
+    /// The `[mod] id` of the mod that registered it.
+    fn owner(&self) -> &str;
+    /// One provider object, as JSON text. A provider's needs may name biome sets only.
+    fn decode(&self, json: &str) -> Result<ModStateProviderDecoded, String>;
+}
+
+/// A decoded mod block state provider and what it needs resolved.
+pub struct ModStateProviderDecoded {
+    pub provider: Arc<dyn ModStateProvider>,
+    pub needs: ModNeeds,
+}
+
+/// A decoded mod block state provider: vanilla's `BlockStateProvider.getOptionalState`, with
+/// the calling feature's random and a read-only target.
+pub trait ModStateProvider: Send + Sync {
+    fn state(
+        &self,
+        target: &mut dyn ModWorldgenTarget,
+        position: [i32; 3],
+    ) -> Result<Option<BlockStateId>, String>;
+}
+
 /// The world one mod call sees: the region being decorated (or the live level for growth and
 /// commands), the caller's own random and its work budget. Reads outside the region answer
 /// `None`/`false`; a write outside it answers `false` and loads nothing.
@@ -111,11 +135,29 @@ pub trait ModWorldgenTarget {
 pub type ModFeatureTypes = BTreeMap<String, Arc<dyn ModFeatureType>>;
 /// The installed placement modifier types, `modid:noise_slope` → type.
 pub type ModPlacementTypes = BTreeMap<String, Arc<dyn ModPlacementType>>;
+/// The installed block state provider types, `modid:ground_cover` → type.
+pub type ModStateProviderTypes = BTreeMap<String, Arc<dyn ModStateProviderType>>;
 
 static MOD_FEATURE_TYPES: OnceLock<ModFeatureTypes> = OnceLock::new();
 static MOD_PLACEMENT_TYPES: OnceLock<ModPlacementTypes> = OnceLock::new();
 static EMPTY_FEATURES: ModFeatureTypes = BTreeMap::new();
 static EMPTY_PLACEMENTS: ModPlacementTypes = BTreeMap::new();
+static MOD_STATE_PROVIDER_TYPES: OnceLock<ModStateProviderTypes> = OnceLock::new();
+static EMPTY_STATE_PROVIDERS: ModStateProviderTypes = BTreeMap::new();
+
+/// Install the process-wide block state provider type table once, before any world opens; a
+/// second installation keeps the first.
+pub fn install_mod_state_provider_types(
+    types: ModStateProviderTypes,
+) -> Result<(), ModStateProviderTypes> {
+    MOD_STATE_PROVIDER_TYPES.set(types)
+}
+/// The installed block state provider types: empty until the executable installs the mods'.
+pub fn mod_state_provider_types() -> &'static ModStateProviderTypes {
+    MOD_STATE_PROVIDER_TYPES
+        .get()
+        .unwrap_or(&EMPTY_STATE_PROVIDERS)
+}
 
 /// Install the process-wide feature type table once, before any world opens; a second
 /// installation keeps the first.
@@ -238,6 +280,36 @@ pub(super) fn decode_placement(
     }))
 }
 
+/// Decode a mod block state provider.
+pub(super) fn decode_state_provider(
+    kind: &str,
+    json: &str,
+    blocks: &dyn PredicateBlockResolver,
+) -> Result<Option<ModStateProviderNode>, DecodeError> {
+    let Some(ty) = mod_state_provider_types().get(kind) else {
+        return Ok(None);
+    };
+    let decoded = ty.decode(json).map_err(|e| {
+        DecodeError::Registry(format!(
+            "mod {} block state provider {kind}: {e}",
+            ty.owner()
+        ))
+    })?;
+    if !decoded.needs.placed_features.is_empty() {
+        return Err(DecodeError::Field(
+            "a block state provider places no features",
+        ));
+    }
+    if decoded.needs.biome_sets.len() > MAX_NEEDS {
+        return Err(DecodeError::Field("mod block state provider needs"));
+    }
+    Ok(Some(ModStateProviderNode {
+        id: kind.to_owned(),
+        provider: decoded.provider,
+        biomes: biome_sets(&decoded.needs.biome_sets, Some(blocks))?,
+    }))
+}
+
 fn biome_sets(
     sets: &[String],
     blocks: Option<&dyn PredicateBlockResolver>,
@@ -281,6 +353,23 @@ impl std::fmt::Debug for ModPlacementNode {
             .finish_non_exhaustive()
     }
 }
+
+/// A decoded mod block state provider in a feature's configuration.
+#[derive(Clone)]
+pub struct ModStateProviderNode {
+    pub(super) id: String,
+    pub(super) provider: Arc<dyn ModStateProvider>,
+    pub(super) biomes: Arc<[Arc<BTreeSet<BiomeId>>]>,
+}
+impl std::fmt::Debug for ModStateProviderNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModStateProviderNode")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+/// The work a mod block state provider call may spend: it asks for one state.
+pub(super) const STATE_PROVIDER_BUDGET: usize = 4096;
 
 /// What a target can do beyond reading: a feature's writes and nested features, which a
 /// placement modifier's target refuses.
