@@ -1,0 +1,12 @@
+[package]
+name = "mod-greeter"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# In the game's repository the examples build against its tree; tools/magnetite_sdk.py points this at
+# the SDK's api/ and adds the SDK's pin when it packs them.
+horizon-mod-api = { path = "../../../../crates/horizon-mod-api" }
+
+[workspace]
