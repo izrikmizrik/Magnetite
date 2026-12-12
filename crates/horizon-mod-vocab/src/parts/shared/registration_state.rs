@@ -48,6 +48,10 @@ pub(crate) struct Installed {
         Vec<crate::world::feature_type::PlacementModifierTypeInfo>,
     pub(crate) block_state_provider_types:
         Vec<crate::world::feature_type::BlockStateProviderTypeInfo>,
+    pub(crate) trunk_placer_types: Vec<crate::world::tree_part::TrunkPlacerTypeInfo>,
+    pub(crate) foliage_placer_types: Vec<crate::world::tree_part::FoliagePlacerTypeInfo>,
+    pub(crate) root_placer_types: Vec<crate::world::tree_part::RootPlacerTypeInfo>,
+    pub(crate) tree_decorator_types: Vec<crate::world::tree_part::TreeDecoratorTypeInfo>,
     /// Loading warnings, by owning mod id, in registration order.
     pub(crate) warnings: Vec<(String, crate::LoadingMessage)>,
     pub(crate) hook_bits: Vec<bool>,

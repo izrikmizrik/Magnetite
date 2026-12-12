@@ -76,6 +76,10 @@ impl PartRegistrar {
             feature_types,
             placement_modifier_types,
             block_state_provider_types,
+            trunk_placer_types,
+            foliage_placer_types,
+            root_placer_types,
+            tree_decorator_types,
             refused
         )
     }

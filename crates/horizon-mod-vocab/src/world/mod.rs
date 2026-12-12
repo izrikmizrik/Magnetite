@@ -20,6 +20,7 @@ pub(crate) mod datapack_registry_set;
 pub(crate) mod datapack_snapshot;
 pub(crate) mod density_function;
 pub(crate) mod feature_type;
+pub(crate) mod tree_part;
 pub(crate) mod diagnostics;
 pub(crate) mod dimension;
 pub(crate) mod dimension_transition;

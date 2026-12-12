@@ -83,6 +83,10 @@ pub struct PartRegistrar {
     pub(crate) feature_types: Vec<FeatureTypeInfo>,
     pub(crate) placement_modifier_types: Vec<PlacementModifierTypeInfo>,
     pub(crate) block_state_provider_types: Vec<BlockStateProviderTypeInfo>,
+    pub(crate) trunk_placer_types: Vec<TrunkPlacerTypeInfo>,
+    pub(crate) foliage_placer_types: Vec<FoliagePlacerTypeInfo>,
+    pub(crate) root_placer_types: Vec<RootPlacerTypeInfo>,
+    pub(crate) tree_decorator_types: Vec<TreeDecoratorTypeInfo>,
     pub(crate) refused: Vec<String>,
     /// The Part state keys this mod declared, with their types' Wire layouts and names.
     pub(crate) part_states: HashMap<(&'static str, &'static str), (u64, &'static str)>,
@@ -132,6 +136,10 @@ impl PartRegistrar {
             feature_types: Vec::new(),
             placement_modifier_types: Vec::new(),
             block_state_provider_types: Vec::new(),
+            trunk_placer_types: Vec::new(),
+            foliage_placer_types: Vec::new(),
+            root_placer_types: Vec::new(),
+            tree_decorator_types: Vec::new(),
             refused: Vec::new(),
             part_states: HashMap::new(),
         }
@@ -327,6 +335,10 @@ pub(crate) fn install_registrar(
         feature_types: registrar.feature_types,
         placement_modifier_types: registrar.placement_modifier_types,
         block_state_provider_types: registrar.block_state_provider_types,
+        trunk_placer_types: registrar.trunk_placer_types,
+        foliage_placer_types: registrar.foliage_placer_types,
+        root_placer_types: registrar.root_placer_types,
+        tree_decorator_types: registrar.tree_decorator_types,
         warnings: registrar.warnings,
     };
     mod_vocab::__private::parts_installation::install(installed);

@@ -82,6 +82,41 @@ list `biome_sets`. `BlockStateProvider::state(context, position)` is vanilla's
 It draws from the calling feature's random and reads through the same `FeatureContext`; writes
 and nested features are refused.
 
+## Tree parts
+
+A `minecraft:tree` feature can name your own trunk placer, foliage placer, root placer and
+decorators (a fallen tree's decorators too). Register them with `register_trunk_placer_type`,
+`register_foliage_placer_type`, `register_root_placer_type` and `register_tree_decorator_type`.
+Each registry has its own ids, so one name can be both a trunk placer and a decorator.
+
+Each type's `decode(json)` returns the part and its `TreePartNeeds`. The needs list integer
+providers, block state providers and biome sets, which the game resolves once at load. A part
+later draws them by index with `sample_int`, asks them with `sample_state`, or tests them with
+`world().biome_in`.
+
+The game decodes the fields vanilla's base classes own and runs them the way vanilla does:
+
+| Part | Fields the game decodes and draws | What your part does |
+| --- | --- | --- |
+| Trunk placer | `base_height`, `height_rand_a`, `height_rand_b` give the tree height | `place_trunk` returns the foliage attachments |
+| Foliage placer | `radius` (drawn before `foliage_radius`) and `offset` (drawn before `create_foliage`) | `foliage_height`, `foliage_radius`, `create_foliage` |
+| Root placer | `trunk_offset_y`, `root_provider`, `above_root_placement` | `place_roots` returns `false` to place no tree |
+| Decorator | none | `place` |
+
+Every part writes through its `TreeContext`. Each write goes through the tree's own checks and
+providers, and is recorded in the tree's layers, which later decorators and the leaves' distance
+update read:
+
+- `place_log`: `placeLog`
+- `place_below_trunk`: `placeBelowTrunkBlock`
+- `place_leaf`: `tryPlaceLeaf`
+- `place_root`: `placeRoot`
+- `set_decoration`: a decorator's `setBlock`
+
+`world()` is the world, read-only, with the tree's random. A decorator reads the tree's `logs`,
+`leaves` and `roots`, each sorted by Y. As in vanilla, the block below the trunk counts among
+the logs.
+
 ## Data-pack surface rules and carvers
 
 These need no code; they are read from data packs and mods' data.
