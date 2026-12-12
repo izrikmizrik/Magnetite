@@ -59,7 +59,7 @@ side = "server"
 минуту после входа.
 
 ```rust
-use mod_api::prelude::*;
+use mod_api::*;
 
 const REMINDER: u64 = 1;
 
