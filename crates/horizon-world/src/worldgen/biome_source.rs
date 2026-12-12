@@ -4,6 +4,7 @@ pub mod region_selector;
 #[cfg(test)]
 mod region_selector_tests;
 pub mod regions;
+pub mod replacements;
 mod runtime;
 pub use codec::{BiomeSet, BiomeSourceCatalog, BiomeSourceDefinition};
 use horizon_core::density::{DensitySampler, SampleError, SamplerContext};

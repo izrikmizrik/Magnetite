@@ -6,7 +6,7 @@ use crate::worldgen::{
     climate::{ClimateSampler, ClimateVolume},
 };
 use horizon_core::{
-    density::SamplerContext,
+    density::{DensitySampler, SamplerContext},
     position::BlockPos,
     random::{PositionalRandom, RandomSource},
 };
@@ -76,11 +76,10 @@ impl RegionSelector {
         {
             return Err(RegionError::Weight);
         }
-        let cell = params.cell as i32;
         let mut total = 0i32;
         let mut ends = Vec::with_capacity(layout.regions.len() + 1);
         for weight in
-            std::iter::once(params.vanilla_weight).chain(layout.regions.iter().map(|r| r.weight))
+            std::iter::once(params.vanilla_weight).chain(layout.point_regions().map(|r| r.weight))
         {
             total = i32::try_from(weight)
                 .ok()
@@ -91,7 +90,17 @@ impl RegionSelector {
         if total == 0 {
             return Err(RegionError::Weight);
         }
-        let stream = root.from_hash_of(&params.salt).fork_positional();
+        Ok(Self::with_ends(params.cell, &params.salt, ends, root))
+    }
+    /// A selector over `ends` (the last is the total) drawing from `salt`'s stream of `root`.
+    pub(super) fn with_ends<P>(cell: u32, salt: &str, ends: Vec<i32>, root: &P) -> Self
+    where
+        P: PositionalRandom,
+        <P::Source as RandomSource>::Positional: Send + Sync + 'static,
+    {
+        let cell = cell as i32;
+        let total = *ends.last().expect("a selector has a slot");
+        let stream = root.from_hash_of(salt).fork_positional();
         let draw = move |x, z| {
             let mut random = stream.at(BlockPos::new(x, 0, z));
             let mut next = |bound| {
@@ -101,11 +110,11 @@ impl RegionSelector {
             };
             [next(cell), next(cell), next(total)]
         };
-        Ok(Self {
+        Self {
             cell,
             ends,
             draw: Box::new(draw),
-        })
+        }
     }
     /// The cell's jitter point in quarts and the slot its pick chose.
     fn seed(&self, cell_x: i64, cell_z: i64) -> (i64, i64, usize) {
@@ -124,20 +133,37 @@ impl RegionSelector {
     /// The slot owning the column: the nearest jitter point among the 3x3 cells around it,
     /// the first one on a tie.
     pub fn owner(&self, quart_x: i32, quart_z: i32) -> usize {
+        self.nearest(quart_x, quart_z).0
+    }
+    /// The owning cell's raw weight pick, `0..total`.
+    pub fn owner_pick(&self, quart_x: i32, quart_z: i32) -> i32 {
+        self.nearest(quart_x, quart_z).1
+    }
+    /// The slot and raw pick of the nearest jitter point among the 3x3 cells around the
+    /// column, the first one on a tie.
+    fn nearest(&self, quart_x: i32, quart_z: i32) -> (usize, i32) {
         let (qx, qz) = (i64::from(quart_x), i64::from(quart_z));
         let cell = i64::from(self.cell);
         let (cx, cz) = (qx.div_euclid(cell), qz.div_euclid(cell));
-        let mut best = (i64::MAX, 0);
+        let mut best = (i64::MAX, 0, 0);
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let (x, z, slot) = self.seed(cx + dx, cz + dz);
+                let [x, z, pick] = (self.draw)((cx + dx) as i32, (cz + dz) as i32);
+                let (x, z) = (
+                    (cx + dx) * cell + i64::from(x),
+                    (cz + dz) * cell + i64::from(z),
+                );
                 let distance = (x - qx) * (x - qx) + (z - qz) * (z - qz);
                 if distance < best.0 {
-                    best = (distance, slot);
+                    best = (
+                        distance,
+                        self.ends.partition_point(|&end| end <= pick),
+                        pick,
+                    );
                 }
             }
         }
-        best.1
+        (best.1, best.2)
     }
 }
 
@@ -150,11 +176,16 @@ pub struct RegionBiomeSource {
     /// Per slot, its index in `indices`; a substituted region routes to vanilla's.
     routes: Vec<usize>,
     selector: RegionSelector,
+    /// The layout's replacements over the chosen biome, if it has any.
+    replacements: Option<super::replacements::Replacements>,
 }
 impl RegionBiomeSource {
+    /// `densities` holds a sampler for each density function the replacements test
+    /// ([`RegionLayout::replacement_densities`]).
     pub fn new<P>(
         vanilla: MultiNoiseBiomeSource,
         layout: &RegionLayout,
+        densities: &std::collections::BTreeMap<String, std::sync::Arc<dyn DensitySampler>>,
         root: &P,
     ) -> Result<Self, BiomeSourceError>
     where
@@ -164,7 +195,7 @@ impl RegionBiomeSource {
         let selector = RegionSelector::new(layout, root)?;
         let mut indices = vec![vanilla];
         let mut routes = vec![0];
-        for region in &layout.regions {
+        for region in layout.point_regions() {
             if region.substituted {
                 routes.push(0);
                 continue;
@@ -177,24 +208,31 @@ impl RegionBiomeSource {
             routes.push(indices.len());
             indices.push(MultiNoiseBiomeSource::new(entries)?);
         }
+        let replacements = super::replacements::Replacements::new(layout, densities, root)
+            .map_err(|e| BiomeSourceError::Registered(e.to_string()))?;
         Ok(Self {
             indices,
             routes,
             selector,
+            replacements,
         })
     }
     pub fn selector(&self) -> &RegionSelector {
         &self.selector
     }
-    /// Vanilla's biomes in its parameter order, then each resolving region's.
+    /// Vanilla's biomes in its parameter order, then each resolving region's, then the
+    /// replacements'.
     pub fn biomes(&self) -> impl Iterator<Item = &str> {
-        self.indices.iter().flat_map(|index| {
-            index
-                .parameters()
-                .entries()
-                .iter()
-                .map(|(_, name)| name.as_str())
-        })
+        self.indices
+            .iter()
+            .flat_map(|index| {
+                index
+                    .parameters()
+                    .entries()
+                    .iter()
+                    .map(|(_, name)| name.as_str())
+            })
+            .chain(self.replacements.iter().flat_map(|r| r.biomes()))
     }
     /// One search cache per index; keep one resolver per worker.
     pub fn resolver<'a>(&'a self, climate: &'a ClimateSampler) -> RegionResolver<'a> {
@@ -206,15 +244,27 @@ impl RegionBiomeSource {
                 .map(|index| index.resolver(climate))
                 .collect(),
             columns: None,
+            climate,
+            density: SamplerContext::cached(),
         }
     }
 }
-#[derive(Debug)]
 pub struct RegionResolver<'a> {
     source: &'a RegionBiomeSource,
     searches: Vec<BiomeResolver<'a>>,
     /// One chunk's 16 quart columns, retained across interleaved height visits.
     columns: Option<([i32; 2], [Option<usize>; 16])>,
+    climate: &'a ClimateSampler,
+    /// The replacements' density functions' own context.
+    density: SamplerContext,
+}
+impl std::fmt::Debug for RegionResolver<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegionResolver")
+            .field("source", &self.source)
+            .field("columns", &self.columns)
+            .finish_non_exhaustive()
+    }
 }
 impl<'a> RegionResolver<'a> {
     fn search(&mut self, quart: [i32; 3]) -> &mut BiomeResolver<'a> {
@@ -234,7 +284,17 @@ impl<'a> RegionResolver<'a> {
         context: &mut SamplerContext,
         quart: [i32; 3],
     ) -> Result<&'a str, BiomeError> {
-        self.search(quart).sample(context, quart)
+        let chosen = self.search(quart).sample(context, quart)?;
+        let Some(replacements) = &self.source.replacements else {
+            return Ok(chosen);
+        };
+        let climate = self.climate;
+        Ok(replacements.apply(
+            chosen,
+            quart,
+            &mut || climate.sample(&mut *context, quart).ok(),
+            &mut self.density,
+        ))
     }
     /// Every index reads the same climate, so one volume serves them all.
     pub fn prepare_volume(
@@ -250,7 +310,16 @@ impl<'a> RegionResolver<'a> {
         volume: &ClimateVolume,
         quart: [i32; 3],
     ) -> Result<&'a str, BiomeError> {
-        self.search(quart).sample_prepared(volume, quart)
+        let chosen = self.search(quart).sample_prepared(volume, quart)?;
+        let Some(replacements) = &self.source.replacements else {
+            return Ok(chosen);
+        };
+        Ok(replacements.apply(
+            chosen,
+            quart,
+            &mut || volume.target(quart),
+            &mut self.density,
+        ))
     }
 }
 
@@ -280,6 +349,7 @@ mod cache_tests {
                 .unwrap(),
             ],
             routes: vec![0],
+            replacements: None,
             selector: RegionSelector {
                 cell: 8,
                 ends: vec![10],

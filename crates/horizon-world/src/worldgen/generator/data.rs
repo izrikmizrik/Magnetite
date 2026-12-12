@@ -715,7 +715,7 @@ impl GeneratorData {
                 .iter()
                 .filter_map(|(name, json)| {
                     let value: Value = serde_json::from_str(json).ok()?;
-                    self.decode_noise_settings(&value, 0, None).ok()?;
+                    self.decode_noise_settings(&value, 0, None, &[]).ok()?;
                     super::super::density::identifier(name).ok()
                 })
                 .collect(),

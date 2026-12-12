@@ -1,7 +1,7 @@
 use super::{
     BiomeSourceError, ResolvedBiomeSource,
     region_selector::{RegionError, RegionSelector},
-    regions::{LayoutRegion, RegionLayout, RegionPoint, SelectorParams},
+    regions::{LayoutRegion, LayoutReplacement, RegionLayout, RegionPoint, SelectorParams},
 };
 use crate::worldgen::{biome::MultiNoiseBiomeSource, climate::ClimateSampler};
 use horizon_core::{
@@ -10,6 +10,7 @@ use horizon_core::{
     position::BlockPos,
     random::{PositionalRandom, RandomSource, XoroshiroPositionalRandom, XoroshiroRandom},
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn point(biome: &str, temperature: f32, humidity: f32) -> RegionPoint {
@@ -71,6 +72,7 @@ fn region(id: &str, weight: u32) -> LayoutRegion {
             point(&format!("test:{id}_hot"), 0.8, 0.),
         ],
         substituted: false,
+        replacement: None,
     }
 }
 fn layout(vanilla_weight: u32, regions: Vec<LayoutRegion>) -> RegionLayout {
@@ -117,7 +119,7 @@ fn without_regions_the_source_is_vanilla_unchanged() {
     let empty = layout(10, Vec::new());
     for saved in [None, Some(&empty)] {
         let source = ResolvedBiomeSource::MultiNoise(vanilla())
-            .with_regions(saved, &root(1))
+            .with_regions(saved, &Default::default(), &root(1))
             .unwrap();
         assert!(matches!(source, ResolvedBiomeSource::MultiNoise(_)));
         assert_eq!(biomes(&source, &climate), plain);
@@ -126,6 +128,7 @@ fn without_regions_the_source_is_vanilla_unchanged() {
     let unpicked = ResolvedBiomeSource::MultiNoise(vanilla())
         .with_regions(
             Some(&layout(i32::MAX as u32 - 1, vec![region("never", 1)])),
+            &Default::default(),
             &root(1),
         )
         .unwrap();
@@ -268,7 +271,7 @@ fn a_substituted_region_resolves_through_vanilla_and_moves_no_border() {
     );
     let source = |layout: &RegionLayout| {
         ResolvedBiomeSource::MultiNoise(vanilla())
-            .with_regions(Some(layout), &root(11))
+            .with_regions(Some(layout), &Default::default(), &root(11))
             .unwrap()
     };
     let (before, after) = (source(&original), source(&substituted));
@@ -334,7 +337,11 @@ fn layouts_this_build_cannot_run_are_refused() {
         None
     );
     assert!(matches!(
-        ResolvedBiomeSource::MultiNoise(vanilla()).with_regions(Some(&version), &root(0)),
+        ResolvedBiomeSource::MultiNoise(vanilla()).with_regions(
+            Some(&version),
+            &Default::default(),
+            &root(0)
+        ),
         Err(BiomeSourceError::Regions(RegionError::Version(2)))
     ));
 }
@@ -381,4 +388,156 @@ fn selector_version_one_has_literal_seeded_draws_and_owners() {
     ] {
         assert_eq!(selector.owner(x, z), expected, "quart {x}, {z}");
     }
+}
+
+fn replacement(id: &str, weight: u32, rule: LayoutReplacement) -> LayoutRegion {
+    LayoutRegion {
+        owner: "test".to_owned(),
+        id: format!("test:{id}"),
+        weight,
+        points: Vec::new(),
+        substituted: false,
+        replacement: Some(rule),
+    }
+}
+fn rule(biome: &str, targets: &[&str]) -> LayoutReplacement {
+    LayoutReplacement {
+        biome: biome.to_owned(),
+        targets: targets.iter().map(|t| (*t).to_owned()).collect(),
+        group: None,
+        climate: [None; 6],
+        density: Vec::new(),
+    }
+}
+fn replaced(layout: &RegionLayout, densities: &[(&str, f32)]) -> Vec<String> {
+    let densities: BTreeMap<String, Arc<dyn DensitySampler>> = densities
+        .iter()
+        .map(|&(name, value)| -> (String, Arc<dyn DensitySampler>) {
+            (name.to_owned(), Arc::new(ConstantSampler(value)))
+        })
+        .collect();
+    let source = ResolvedBiomeSource::MultiNoise(vanilla())
+        .with_regions(Some(layout), &densities, &root(5))
+        .unwrap();
+    biomes(&source, &climate())
+}
+
+/// A partial replacement takes part of its target's area by weight and nothing else; scalar
+/// and prepared sampling agree; it moves no region border.
+#[test]
+fn a_partial_replacement_takes_part_of_its_target() {
+    let plain = biomes(&ResolvedBiomeSource::MultiNoise(vanilla()), &climate());
+    let layout = layout(
+        10,
+        vec![replacement(
+            "wet_dunes",
+            100,
+            rule("test:wet_dunes", &["test:hot_wet"]),
+        )],
+    );
+    let after = replaced(&layout, &[]);
+    let mut taken = 0;
+    let mut kept = 0;
+    for (before, after) in plain.iter().zip(&after) {
+        if before == "test:hot_wet" {
+            match after.as_str() {
+                "test:wet_dunes" => taken += 1,
+                "test:hot_wet" => kept += 1,
+                other => panic!("hot_wet became {other}"),
+            }
+        } else {
+            assert_eq!(before, after);
+        }
+    }
+    assert!(taken > 0 && kept > 0, "taken {taken}, kept {kept}");
+    // Region owners only count point regions.
+    let selector = RegionSelector::new(&layout, &root(7)).unwrap();
+    assert_eq!(
+        owners(&selector),
+        owners(&RegionSelector::new(&self::layout(10, Vec::new()), &root(7)).unwrap())
+    );
+    // Prepared sampling over a chunk volume gives the same biomes as scalar sampling.
+    let densities = BTreeMap::new();
+    let source = ResolvedBiomeSource::MultiNoise(vanilla())
+        .with_regions(Some(&layout), &densities, &root(5))
+        .unwrap();
+    let climate = climate();
+    let erosion = ConstantSampler(0.);
+    let mut scalar = source.resolver(&climate, &erosion);
+    let mut prepared = source.resolver(&climate, &erosion);
+    let mut context = SamplerContext::default();
+    for cx in -6..6 {
+        let volume = climate
+            .sample_volume(&mut context, [cx * 4, 0, 0], [4, 1, 4])
+            .unwrap();
+        for x in cx * 4..cx * 4 + 4 {
+            for z in 0..4 {
+                assert_eq!(
+                    scalar.sample(&mut context, [x, 0, z]).unwrap(),
+                    prepared
+                        .sample_prepared(&mut context, Some(&volume), [x, 0, z])
+                        .unwrap()
+                );
+            }
+        }
+    }
+}
+
+/// A forced replacement wins wherever its ranges hold, over any biome; a density range that
+/// does not hold leaves the biome; an unknown density function refuses the source.
+#[test]
+fn a_forced_replacement_follows_its_ranges() {
+    let plain = biomes(&ResolvedBiomeSource::MultiNoise(vanilla()), &climate());
+    let mut caves = rule("test:caves", &[]);
+    caves.density = vec![("test:cells".to_owned(), -1.0, 0.1)];
+    let layout = layout(10, vec![replacement("caves", 1, caves.clone())]);
+    assert!(
+        replaced(&layout, &[("test:cells", 0.0)])
+            .iter()
+            .all(|b| b == "test:caves")
+    );
+    assert_eq!(replaced(&layout, &[("test:cells", 0.5)]), plain);
+    let densities = BTreeMap::new();
+    assert!(
+        ResolvedBiomeSource::MultiNoise(vanilla())
+            .with_regions(Some(&layout), &densities, &root(5))
+            .is_err()
+    );
+    // Climate ranges: only the hot half (temperature runs along X).
+    caves.density.clear();
+    caves.climate[0] = Some((0.0, 2.0));
+    let after = replaced(&layout_with(caves), &[]);
+    let hot = |biome: &str| biome.starts_with("test:hot");
+    for (before, after) in plain.iter().zip(&after) {
+        assert_eq!(after == "test:caves", hot(before), "{before} -> {after}");
+    }
+    // Substituted (its mod missing), it places nothing.
+    let mut missing = layout.clone();
+    missing.regions[0].substituted = true;
+    assert_eq!(replaced(&missing, &[("test:cells", 0.0)]), plain);
+}
+fn layout_with(rule: LayoutReplacement) -> RegionLayout {
+    layout(10, vec![replacement("caves", 1, rule)])
+}
+
+/// A replacement whose targets never occur, or whose ranges never hold, leaves every biome as
+/// the layout without it gives.
+#[test]
+fn a_replacement_that_never_applies_changes_nothing() {
+    let plain = biomes(&ResolvedBiomeSource::MultiNoise(vanilla()), &climate());
+    let absent = layout(
+        10,
+        vec![replacement(
+            "nowhere",
+            1000,
+            rule("test:nowhere", &["test:not_a_biome"]),
+        )],
+    );
+    assert_eq!(replaced(&absent, &[]), plain);
+    let mut never = rule("test:never", &["test:hot_wet"]);
+    never.climate[4] = Some((1.5, 2.0));
+    assert_eq!(
+        replaced(&layout(10, vec![replacement("never", 1000, never)]), &[]),
+        plain
+    );
 }
