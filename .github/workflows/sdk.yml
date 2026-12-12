@@ -1,8 +1,8 @@
 # The Magnetite SDK for WebAssembly mods (docs/magnetite/sdk.md): one zip per OS with cargo-horizon-mod, the
 # mod API's source, templates, examples, horizon-wasm-std.wasm and the docs, built by tools/magnetite_sdk.py.
 # Each leg checks its SDK before uploading it: the examples and a mod from every wasm template are built with
-# the SDK's own tool and loaded by the game's wasm loader. Run manually (Actions -> sdk -> Run workflow) or on
-# release tags, where the zips join the tag's release beside the game.
+# the SDK's own tool and loaded by the game's wasm loader. Run manually (Actions -> sdk -> Run workflow), on
+# pull requests that change the SDK, and on release tags, where the zips join the tag's release beside the game.
 name: sdk
 
 on:
