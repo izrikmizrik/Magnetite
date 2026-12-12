@@ -212,6 +212,18 @@ pub enum MaterialCondition {
     },
     Not(Box<MaterialCondition>),
     Reference(MaterialConditionReference),
+    /// Lithostitched's `all_of`: every condition holds (checked in order, stopping at the first
+    /// that does not).
+    AllOf(Vec<MaterialCondition>),
+    /// Lithostitched's `any_of`: some condition holds (checked in order, stopping at the first
+    /// that does).
+    AnyOf(Vec<MaterialCondition>),
+    /// Lithostitched's `slope`: the column's steepest surface height difference to its
+    /// neighbours (the larger of the x and z differences `steep` reads) within `[min, max]`.
+    Slope {
+        min: i32,
+        max: i32,
+    },
 }
 
 struct Context<S> {
@@ -343,6 +355,8 @@ enum Kind<R: RandomSource> {
         random: R::Positional,
     },
     Not(Box<Compiled<R>>),
+    All(Vec<Compiled<R>>),
+    Any(Vec<Compiled<R>>),
 }
 /// What a specialised rule may assume about every position it is applied to
 /// (`CompiledRule::specialize`): its y lies in `low..=high`, and whether it is
@@ -374,6 +388,8 @@ where
                 random: random.clone(),
             },
             Self::Not(child) => Self::Not(child.clone()),
+            Self::All(children) => Self::All(children.clone()),
+            Self::Any(children) => Self::Any(children.clone()),
         }
     }
 }
@@ -469,6 +485,11 @@ impl<R: RandomSource> Compiled<R> {
             Kind::Gradient { low, high, .. } => starts.extend([low.saturating_add(1), *high]),
             Kind::Simple(MaterialCondition::AbovePreliminarySurface) => *surface = true,
             Kind::Not(child) => child.inputs(starts, surface),
+            Kind::All(children) | Kind::Any(children) => {
+                for child in children {
+                    child.inputs(starts, surface);
+                }
+            }
             _ => {}
         }
     }
@@ -476,6 +497,26 @@ impl<R: RandomSource> Compiled<R> {
         match &self.kind {
             Kind::Constant(value) => Some(*value),
             Kind::Not(child) => child.constant_result().map(|value| !value),
+            Kind::All(children) => {
+                let results: Vec<_> = children.iter().map(Self::constant_result).collect();
+                if results.contains(&Some(false)) {
+                    Some(false)
+                } else if results.iter().all(|r| *r == Some(true)) {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Kind::Any(children) => {
+                let results: Vec<_> = children.iter().map(Self::constant_result).collect();
+                if results.contains(&Some(true)) {
+                    Some(true)
+                } else if results.iter().all(|r| *r == Some(false)) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -491,7 +532,7 @@ impl<R: RandomSource> Compiled<R> {
         }
         let column = matches!(
             condition,
-            MaterialCondition::Hole | MaterialCondition::Steep
+            MaterialCondition::Hole | MaterialCondition::Steep | MaterialCondition::Slope { .. }
         );
         let kind = match condition {
             MaterialCondition::BiomeTag(tag) => {
@@ -553,6 +594,18 @@ impl<R: RandomSource> Compiled<R> {
             MaterialCondition::Not(child) => {
                 Kind::Not(Box::new(Self::compile(*child, root, context, depth + 1)?))
             }
+            MaterialCondition::AllOf(children) => Kind::All(
+                children
+                    .into_iter()
+                    .map(|child| Self::compile(child, root, context, depth + 1))
+                    .collect::<Result<_, _>>()?,
+            ),
+            MaterialCondition::AnyOf(children) => Kind::Any(
+                children
+                    .into_iter()
+                    .map(|child| Self::compile(child, root, context, depth + 1))
+                    .collect::<Result<_, _>>()?,
+            ),
             MaterialCondition::VerticalGradient {
                 random_name,
                 true_at_and_below,
@@ -606,9 +659,29 @@ impl<R: RandomSource> Compiled<R> {
         if let Kind::Not(child) = &mut self.kind {
             return child.test(context).map(|value| !value);
         }
+        if let Kind::All(children) = &mut self.kind {
+            for child in children {
+                if !child.test(context)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        if let Kind::Any(children) = &mut self.kind {
+            for child in children {
+                if child.test(context)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
         let column = matches!(
             self.kind,
-            Kind::Simple(MaterialCondition::Hole | MaterialCondition::Steep)
+            Kind::Simple(
+                MaterialCondition::Hole
+                    | MaterialCondition::Steep
+                    | MaterialCondition::Slope { .. }
+            )
         );
         let revision = if column {
             context.column_revision
@@ -636,6 +709,12 @@ impl<R: RandomSource> Compiled<R> {
             Kind::Simple(MaterialCondition::Hole) => context.depth <= 0,
             Kind::Simple(MaterialCondition::Steep) => {
                 context.gradient[0] <= -4 || context.gradient[1] >= 4
+            }
+            Kind::Simple(MaterialCondition::Slope { min, max }) => {
+                let slope = context.gradient[0]
+                    .unsigned_abs()
+                    .max(context.gradient[1].unsigned_abs());
+                i64::from(*min) <= i64::from(slope) && i64::from(slope) <= i64::from(*max)
             }
             Kind::Simple(MaterialCondition::YAbove {
                 anchor,
