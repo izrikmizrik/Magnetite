@@ -52,6 +52,9 @@ positions.
 | `state`, `state_with`, `metadata` | Resolve block states and read block metadata |
 | `height`, `min_y`, `max_y`, `sea_level`, `seed` | Heightmaps, level bounds and the world seed |
 | `biome_in` | Test a decoded biome set at a position |
+| `noise` | The world's seeded noise by `worldgen/noise` id at a point (Lithostitched's `noise_slope`) |
+| `noise_router` | The dimension's noise router field (`temperature`, `vegetation`, ...) at a block (`sample_noise_router`) |
+| `in_structure` | Whether a structure piece lies within a search range of a block (`in_structure`) |
 | `place_feature` | Place a decoded placed feature, modifiers and all, on the same random and budget |
 | `charge` | Spend work units; `false` once the run's budget is spent |
 
@@ -59,6 +62,10 @@ During decoration the readable region is the chunk and its neighbours, as vanill
 `WorldGenRegion` allows. A read outside it answers `None` and a write answers `false`; nothing
 loads. Each write spends one of the run's 65,536 work units; a loop that writes nothing should
 `charge` for its steps.
+
+`noise`, `noise_router` and `in_structure` answer during decoration. `in_structure` sees the
+structures whose starts the decorated chunk references. On the live level (saplings, commands)
+the noises and router answer `None` and `in_structure` answers `false`.
 
 Features and modifiers run on worldgen worker threads. They must be `Send + Sync`, keep no
 mutable state, and draw only from the context's random, so that the same seed gives the same
@@ -72,15 +79,20 @@ These need no code; they are read from data packs and mods' data.
   (`data/<ns>/lithostitched/worldgen_modifier/**.json`) puts its `surface_rule` before
   (`"injection_type": "prepend"`, the default) or after (`"append"`) the dimension's own
   rules, for each level in `levels`, ordered by `priority` (default 1000).
+- A mod's own `data/<ns>/lithostitched/` folders count like a data pack's.
 - Named rules in `data/<ns>/lithostitched/surface_rule/` are referenced with
   `{"type": "lithostitched:reference", "rules": "<id>"}`, or a list of IDs for a sequence.
 - Surface conditions `lithostitched:all_of` and `lithostitched:any_of` (`conditions`),
   `lithostitched:biome` (`biomes`, a holder set) and `lithostitched:slope`
   (`height_difference: [min, max]`, the largest height step to a neighbouring column).
+- The Lithostitched structure processor condition `lithostitched:matching_biomes` (`biomes`, a
+  holder set; `position` `block`, the default, or `piece`) tests the biome at the block or at
+  the piece's position.
 - Carvers count blocks in `#horizon:carver_surface` as grass, besides vanilla's grass block and
   mycelium: carving one restores the biome's top block on the subsoil exposed below it. Blocks
   in `#horizon:carver_subsoil` count as that subsoil, besides dirt. Without these tags, carving
-  is vanilla's.
+  is vanilla's. A content mod may ship both tags (`data/horizon/tags/block/carver_surface.json`
+  and `carver_subsoil.json`).
 
 Without mod feature types, modifiers, surface rule modifiers or the carver tags, generation is
 unchanged from vanilla.
