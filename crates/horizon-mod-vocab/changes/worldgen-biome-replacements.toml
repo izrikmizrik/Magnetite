@@ -1,0 +1,3 @@
+ids = ["handle:Registrar::declare_biome_replacement", "handle:BiomeRegionsRegistrar::declare_biome_replacement", "type:BiomeReplacement", "type:BiomeRegionDeclaration.replacement"]
+why = "Mods replace part of a vanilla biome with their own, or force their biome where climate and density function ranges hold (Lithostitched's replacePartially and forcePlacement). A world saves the replacements beside its biome regions."
+migrate = "Code that builds a BiomeRegionDeclaration sets replacement: None, or uses BiomeRegionDeclaration::new. Code that implements BiomeRegionsRegistrar adds declare_biome_replacement."
