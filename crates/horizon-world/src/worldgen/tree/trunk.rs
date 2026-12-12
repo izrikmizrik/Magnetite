@@ -9,7 +9,9 @@ use crate::worldgen::{
     DecodeError, Object,
     feature::FeatureWorld,
     feature_graph::FeatureExecutionError,
-    int_range, optional,
+    int_range,
+    mod_features::ModTreePartKind,
+    optional,
     placement::PlacementContext,
     required,
     structure::processor::ProcessorRandom,
@@ -48,6 +50,8 @@ enum Kind {
         trunk_height_above_branches: IntProvider,
         branch_amount: IntProvider,
     },
+    /// A mod's trunk placer (`modded`).
+    Mod(Arc<super::modded::ModTreeNode>),
 }
 /// The tree's run as the `on_tree_grow` parts read it. A failed read is kept
 /// and returned once the parts answered.
@@ -174,7 +178,10 @@ impl TrunkPlacer {
                 )?,
                 branch_amount: decoder.int_provider(required(&object, "branch_amount")?, 1, 4)?,
             },
-            _ => return Err(DecodeError::Field("trunk placer type")),
+            other => match super::modded::decode(ModTreePartKind::Trunk, other, raw, decoder)? {
+                Some(node) => Kind::Mod(node),
+                None => return Err(DecodeError::Field("trunk placer type")),
+            },
         };
         Ok(Self {
             base_height,
@@ -189,14 +196,14 @@ impl TrunkPlacer {
         Ok(self.base_height + a + b)
     }
     /// Virtual TrunkPlacer.validTreePos.
-    fn valid_tree_pos(&self, blocks: &TreeBlocks, state: BlockStateId) -> bool {
+    pub(super) fn valid_tree_pos(&self, blocks: &TreeBlocks, state: BlockStateId) -> bool {
         blocks.valid_tree_pos(state)
             || matches!(&self.kind, Kind::UpwardsBranching { can_grow_through, .. } if can_grow_through.contains(&state))
     }
     pub(super) fn is_free(&self, blocks: &TreeBlocks, state: BlockStateId) -> bool {
         self.valid_tree_pos(blocks, state) || blocks.has(state, tb::LOGS)
     }
-    fn place_log<W: FeatureWorld + PlacementContext, R: RandomSource>(
+    pub(super) fn place_log<W: FeatureWorld + PlacementContext, R: RandomSource>(
         &self,
         run: &mut Run<'_, W, R>,
         tree: &TreeFeature,
@@ -229,7 +236,7 @@ impl TrunkPlacer {
     /// `TrunkPlacer.placeBelowTrunkBlock`, after NeoForge's `IBlockExtension.onTreeGrow`:
     /// the parts of the block at `position` may place their own block there, or none,
     /// in place of the tree's `below_trunk_provider` and its draws.
-    fn place_below_trunk<W: FeatureWorld + PlacementContext, R: RandomSource>(
+    pub(super) fn place_below_trunk<W: FeatureWorld + PlacementContext, R: RandomSource>(
         run: &mut Run<'_, W, R>,
         tree: &TreeFeature,
         position: [i32; 3],
@@ -275,6 +282,36 @@ impl TrunkPlacer {
                 )])
             }
             Kind::Forking => self.forking(run, tree, tree_height, origin),
+            Kind::Mod(node) => {
+                let super::super::mod_features::ModTreePart::Trunk(placer) = &node.part else {
+                    unreachable!("decoded from the trunk placers")
+                };
+                let parts = super::modded::Parts {
+                    trunk: Some(self),
+                    root: None,
+                    lists: None,
+                };
+                let attachments = super::modded::with_part(
+                    run,
+                    &tree.blocks,
+                    Some(tree),
+                    node,
+                    parts,
+                    |target| placer.place_trunk(target, tree_height, origin),
+                )?;
+                if attachments.len() > super::modded::MAX_ATTACHMENTS {
+                    return Err(FeatureExecutionError::Query(
+                        crate::worldgen::placement::PlacementQueryError::Failed(format!(
+                            "mod trunk placer {}: too many foliage attachments",
+                            node.id
+                        )),
+                    ));
+                }
+                Ok(attachments
+                    .into_iter()
+                    .map(|a| FoliageAttachment::new(a.pos, a.radius_offset, a.double_trunk))
+                    .collect())
+            }
             Kind::Giant => self.giant(run, tree, tree_height, origin),
             Kind::MegaJungle => {
                 let mut attachments = self.giant(run, tree, tree_height, origin)?;
