@@ -31,6 +31,9 @@ pub struct GeneratorData {
     pub(super) noises: BTreeMap<String, String>,
     pub(super) densities: BTreeMap<String, String>,
     pub(super) rules: BTreeMap<String, String>,
+    /// The packs' `lithostitched:add_surface_rule` modifiers, in the order they apply.
+    pub(super) surface_rule_injections:
+        Vec<crate::worldgen::surface_rule_injection::SurfaceRuleInjection>,
     pub(super) settings: BTreeMap<String, String>,
     pub(super) presets: BTreeMap<String, String>,
     pub(super) world_presets: BTreeMap<String, String>,
@@ -378,6 +381,11 @@ impl GeneratorData {
             noises: read_bundle(dir, ov, "noises")?,
             densities: read_bundle(dir, ov, "densities")?,
             rules: read_bundle(dir, ov, "rules")?,
+            surface_rule_injections:
+                crate::worldgen::surface_rule_injection::surface_rule_injections(&ov.apply(
+                    crate::worldgen::surface_rule_injection::WORLDGEN_MODIFIERS,
+                    BTreeMap::new(),
+                ))?,
             settings: read_bundle(dir, ov, "settings")?,
             world_presets: read_bundle(dir, ov, "world_presets")?,
             dimensions: ov.apply(overrides::DIMENSIONS, BTreeMap::new()),

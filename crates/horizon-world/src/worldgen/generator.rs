@@ -2974,6 +2974,14 @@ impl OverworldGenerator {
         if stem["generator"]["type"].as_str() != Some("minecraft:noise") {
             return Err(resource(format!("{dimension} is not a noise generator")));
         }
+        // Mods' `add_surface_rule`s for this level ride its generator into the noise settings.
+        let mut stem = stem;
+        if let Some(injected) = crate::worldgen::surface_rule_injection::for_level(
+            &data.surface_rule_injections,
+            dimension,
+        ) {
+            stem["generator"][crate::worldgen::surface_rule_injection::INJECTED] = injected;
+        }
         Self::from_stem(data, seed, &stem, with_structures, regions, None)
     }
     /// The pipeline of level `stem` over its noise settings, with a mod's `terrain` in place of
@@ -2999,6 +3007,9 @@ impl OverworldGenerator {
             )?,
             inline => inline.clone(),
         };
+        if let Some(injected) = generator.get(crate::worldgen::surface_rule_injection::INJECTED) {
+            settings_json[crate::worldgen::surface_rule_injection::INJECTED] = injected.clone();
+        }
         // NoiseSettings.clampToHeightAccessor: noise past the build height
         // (a data pack's taller terrain over a dimension type it left as it
         // was) fills only the part inside it.

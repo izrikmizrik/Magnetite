@@ -106,8 +106,26 @@ impl GeneratorData {
             .filter(|v| !v.is_null())
             .map(|v| AquiferConfig::from_json(&v.to_string(), &mut densities))
             .transpose()?;
+        let rule_name = settings_json["material_rule"]
+            .as_str()
+            .ok_or_else(|| resource("material_rule"))?;
+        // A level with mods' `add_surface_rule`s runs the composed rule around its own.
+        let injected = settings_json.get(crate::worldgen::surface_rule_injection::INJECTED);
+        let composed = injected
+            .map(|injected| {
+                crate::worldgen::surface_rule_injection::composed_rules(
+                    &data.rules,
+                    rule_name,
+                    injected,
+                )
+            })
+            .transpose()?;
+        let (rules, rule_name) = match &composed {
+            Some(rules) => (rules, crate::worldgen::surface_rule_injection::COMPOSED),
+            None => (&data.rules, rule_name),
+        };
         let mut library = MaterialRuleLibrary::from_json(
-            &data.rules,
+            rules,
             &data.conditions,
             &codec,
             densities,
@@ -123,9 +141,6 @@ impl GeneratorData {
             .map(|config| library.compile_aquifer(config))
             .transpose()?
             .map(|samplers| AquiferField::ALL.map(|field| samplers.get(field).clone()));
-        let rule_name = settings_json["material_rule"]
-            .as_str()
-            .ok_or_else(|| resource("material_rule"))?;
         let rule = library.rule(rule_name)?;
         let spawn_target = match settings_json.get("spawn_target") {
             Some(Value::Array(points)) => points

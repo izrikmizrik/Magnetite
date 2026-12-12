@@ -20,7 +20,7 @@ pub const NOISE_SETTINGS: &str = "settings";
 
 /// Pack folders (`data/<ns>/<kind>/`) the chunk generator reads, and the
 /// bundle each joins.
-const KINDS: [(&str, &str); 16] = [
+const KINDS: [(&str, &str); 18] = [
     ("dimension", DIMENSIONS),
     ("dimension_type", DIMENSION_TYPES),
     ("worldgen/biome", "biomes"),
@@ -38,6 +38,13 @@ const KINDS: [(&str, &str); 16] = [
     ("worldgen/structure", "structures"),
     ("worldgen/structure_set", "structure_sets"),
     ("worldgen/template_pool", "template_pools"),
+    // Lithostitched's named surface rules join the material rules a level's rule names, and its
+    // worldgen modifiers are read for their `add_surface_rule`s (`surface_rule_injection`).
+    ("lithostitched/surface_rule", "rules"),
+    (
+        "lithostitched/worldgen_modifier",
+        super::surface_rule_injection::WORLDGEN_MODIFIERS,
+    ),
 ];
 /// Tag folders the chunk generator reads, and the tag bundle each joins.
 const TAG_KINDS: [(&str, &str); 4] = [
@@ -47,9 +54,10 @@ const TAG_KINDS: [(&str, &str); 4] = [
     ("tags/worldgen/carver", "carver_tags"),
 ];
 /// The pack folders the worldgen resolver reads, in walk order.
-pub const PACK_KINDS: [&str; 5] = [
+pub const PACK_KINDS: [&str; 6] = [
     "dimension",
     "dimension_type",
+    "lithostitched",
     "structure",
     "tags",
     "worldgen",

@@ -237,6 +237,25 @@ impl Loader<'_, '_> {
                         .collect::<Result<_, _>>()?,
                 )
             }
+            // Lithostitched's reference to named rules (its `lithostitched/surface_rule/`
+            // entries, which join the material rules): one name is that rule, a list the
+            // sequence of them.
+            "lithostitched:reference" => {
+                let rules = required(&object, "rules")?;
+                if rules.get().starts_with('"') {
+                    return self.node(rules, depth + 1);
+                }
+                let names: Vec<Box<RawValue>> = serde_json::from_str(rules.get())?;
+                if names.iter().any(|name| !name.get().starts_with('"')) {
+                    return Err(DecodeError::Field("reference rule names"));
+                }
+                Definition::Sequence(
+                    names
+                        .iter()
+                        .map(|name| self.node(name, depth + 1))
+                        .collect::<Result<_, _>>()?,
+                )
+            }
             "minecraft:condition" => Definition::Condition(
                 self.conditions
                     .decode(required(&object, "if_true")?.get())?,
@@ -370,5 +389,102 @@ mod tests {
             worker.try_apply(index, BlockPos::new(0, 64, 0)).unwrap(),
             Some(BlockStateId(0))
         );
+    }
+
+    #[test]
+    fn lithostitched_conditions_and_references_decide_a_mods_rule() {
+        let registry = BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            (
+                "states",
+                Tag::List(vec![Tag::compound([(
+                    "id",
+                    Tag::String("minecraft:stone".into()),
+                )])]),
+            ),
+            (
+                "defaults",
+                Tag::compound([("minecraft:stone", Tag::Int(0))]),
+            ),
+        ]))
+        .unwrap();
+        let blocks = BlockStateJsonCodec::new(&registry, BTreeSet::new()).unwrap();
+        let conditions = MaterialConditionRegistry::default();
+        let stone = r#"{"type":"block","result_state":"stone"}"#;
+        let rule = |condition: &str| {
+            format!(r#"{{"type":"condition","if_true":{condition},"then_run":{stone}}}"#)
+        };
+        // The test surface is flat (slope 0) with a surface depth of 0 (a hole).
+        let definitions = BTreeMap::from([
+            (
+                "test:all".to_owned(),
+                rule(
+                    r#"{"type":"lithostitched:all_of","conditions":[{"type":"hole"},
+                    {"type":"lithostitched:slope","height_difference":[0,0]}]}"#,
+                ),
+            ),
+            (
+                "test:all_fails".to_owned(),
+                rule(
+                    r#"{"type":"lithostitched:all_of","conditions":[{"type":"hole"},
+                    {"type":"lithostitched:slope","height_difference":[3,2147483647]}]}"#,
+                ),
+            ),
+            (
+                "test:any".to_owned(),
+                rule(
+                    r#"{"type":"lithostitched:any_of","conditions":[
+                    {"type":"not","invert":{"type":"hole"}},
+                    {"type":"lithostitched:slope","height_difference":[0,2]}]}"#,
+                ),
+            ),
+            (
+                "test:any_fails".to_owned(),
+                rule(
+                    r#"{"type":"lithostitched:any_of","conditions":[
+                    {"type":"not","invert":{"type":"hole"}}]}"#,
+                ),
+            ),
+            (
+                "test:reference".to_owned(),
+                r#"{"type":"lithostitched:reference","rules":["test:all_fails","test:any"]}"#
+                    .to_owned(),
+            ),
+            (
+                "test:single_reference".to_owned(),
+                r#"{"type":"lithostitched:reference","rules":"test:any_fails"}"#.to_owned(),
+            ),
+        ]);
+        let mut library = MaterialRuleLibrary::from_json(
+            &definitions,
+            &conditions,
+            &blocks,
+            DensityRegistry::from_json(&BTreeMap::new(), &BTreeMap::new()).unwrap(),
+            0,
+            false,
+        )
+        .unwrap();
+        let mut random = LegacyRandom::new(0);
+        let mut worker = MaterialConditions::<LegacyRandom, _>::new(
+            WorldGenerationContext::new(-64, 384, 63),
+            random.fork_positional(),
+            Surface,
+        );
+        for (name, expected) in [
+            ("test:all", Some(BlockStateId(0))),
+            ("test:all_fails", None),
+            ("test:any", Some(BlockStateId(0))),
+            ("test:any_fails", None),
+            ("test:reference", Some(BlockStateId(0))),
+            ("test:single_reference", None),
+        ] {
+            let index = worker.add_rule(library.rule(name).unwrap()).unwrap();
+            worker.update_xz(0, 0, 0, 0);
+            assert_eq!(
+                worker.try_apply(index, BlockPos::new(0, 64, 0)).unwrap(),
+                expected,
+                "{name}"
+            );
+        }
     }
 }
