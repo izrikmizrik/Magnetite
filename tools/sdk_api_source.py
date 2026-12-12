@@ -321,6 +321,9 @@ def relocate(code: str, forms: list[str]) -> str:
     for form in forms:
         for separator in ("/", "\\\\", "\\"):
             code = code.replace(form + separator, ROOT_TOKEN + "/")
+    # Windows' verbatim prefix before the root, as written and as a Rust string literal writes it.
+    for verbatim in ("\\\\\\\\?\\\\", "\\\\?\\"):
+        code = code.replace(verbatim + ROOT_TOKEN, ROOT_TOKEN)
     return code
 
 
