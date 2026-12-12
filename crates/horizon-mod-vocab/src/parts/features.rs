@@ -18,6 +18,26 @@ pub(crate) fn installed_block_state_provider_type_list()
     installed().map_or(&[], |installed| installed.block_state_provider_types.as_slice())
 }
 
+/// The trunk placer types registered at startup, for the executable to hand to the engine.
+pub(crate) fn installed_trunk_placer_type_list() -> &'static [crate::world::tree_part::TrunkPlacerTypeInfo] {
+    installed().map_or(&[], |installed| installed.trunk_placer_types.as_slice())
+}
+
+/// The foliage placer types registered at startup, for the executable to hand to the engine.
+pub(crate) fn installed_foliage_placer_type_list() -> &'static [crate::world::tree_part::FoliagePlacerTypeInfo] {
+    installed().map_or(&[], |installed| installed.foliage_placer_types.as_slice())
+}
+
+/// The root placer types registered at startup, for the executable to hand to the engine.
+pub(crate) fn installed_root_placer_type_list() -> &'static [crate::world::tree_part::RootPlacerTypeInfo] {
+    installed().map_or(&[], |installed| installed.root_placer_types.as_slice())
+}
+
+/// The tree decorator types registered at startup, for the executable to hand to the engine.
+pub(crate) fn installed_tree_decorator_type_list() -> &'static [crate::world::tree_part::TreeDecoratorTypeInfo] {
+    installed().map_or(&[], |installed| installed.tree_decorator_types.as_slice())
+}
+
 impl dyn Registrar + '_ {
     /// Register feature type `name` (`boulder` or `mymod:boulder`) once at startup, the way
     /// NeoForge's `FEATURE` registry registers one: any configured feature JSON (a data pack's,
@@ -53,6 +73,31 @@ impl dyn Registrar + '_ {
     ) {
         self.add_block_state_provider_type(name, Arc::new(ty));
     }
+    /// Register trunk placer type `name` (`mymod:twisted`) once at startup, the way NeoForge's
+    /// `TRUNK_PLACER_TYPE` registry registers one: a `minecraft:tree` feature's `trunk_placer`
+    /// can then be `{"type": "mymod:twisted", ...}`. Refused like
+    /// [`register_feature_type`](Self::register_feature_type).
+    pub fn register_trunk_placer_type<T: crate::TrunkPlacerType>(&mut self, name: &str, ty: T) {
+        self.add_trunk_placer_type(name, Arc::new(ty));
+    }
+    /// Register foliage placer type `name` once at startup (NeoForge's `FOLIAGE_PLACER_TYPE`),
+    /// for a tree's `foliage_placer`. Refused like
+    /// [`register_feature_type`](Self::register_feature_type).
+    pub fn register_foliage_placer_type<T: crate::FoliagePlacerType>(&mut self, name: &str, ty: T) {
+        self.add_foliage_placer_type(name, Arc::new(ty));
+    }
+    /// Register root placer type `name` once at startup (NeoForge's `ROOT_PLACER_TYPE`), for
+    /// a tree's `root_placer`. Refused like
+    /// [`register_feature_type`](Self::register_feature_type).
+    pub fn register_root_placer_type<T: crate::RootPlacerType>(&mut self, name: &str, ty: T) {
+        self.add_root_placer_type(name, Arc::new(ty));
+    }
+    /// Register tree decorator type `name` once at startup (NeoForge's `TREE_DECORATOR_TYPE`),
+    /// for an entry of a tree's `decorators` (a fallen tree's too). Refused like
+    /// [`register_feature_type`](Self::register_feature_type).
+    pub fn register_tree_decorator_type<T: crate::TreeDecoratorType>(&mut self, name: &str, ty: T) {
+        self.add_tree_decorator_type(name, Arc::new(ty));
+    }
 }
 
 /// Registrar operations for feature and placement modifier types.
@@ -75,4 +120,22 @@ pub trait FeaturesRegistrar {
         name: &str,
         ty: Arc<dyn crate::BlockStateProviderType>,
     );
+    /// Register trunk placer type `name`; mods reach it through `register_trunk_placer_type`.
+    ///
+    /// On WebAssembly, worker calls run under the linked group's store lock and call budget.
+    fn add_trunk_placer_type(&mut self, name: &str, ty: Arc<dyn crate::TrunkPlacerType>);
+    /// Register foliage placer type `name`; mods reach it through
+    /// `register_foliage_placer_type`.
+    ///
+    /// On WebAssembly, worker calls run under the linked group's store lock and call budget.
+    fn add_foliage_placer_type(&mut self, name: &str, ty: Arc<dyn crate::FoliagePlacerType>);
+    /// Register root placer type `name`; mods reach it through `register_root_placer_type`.
+    ///
+    /// On WebAssembly, worker calls run under the linked group's store lock and call budget.
+    fn add_root_placer_type(&mut self, name: &str, ty: Arc<dyn crate::RootPlacerType>);
+    /// Register tree decorator type `name`; mods reach it through
+    /// `register_tree_decorator_type`.
+    ///
+    /// On WebAssembly, worker calls run under the linked group's store lock and call budget.
+    fn add_tree_decorator_type(&mut self, name: &str, ty: Arc<dyn crate::TreeDecoratorType>);
 }

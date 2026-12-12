@@ -86,6 +86,54 @@ impl FeaturesRegistrar for PartRegistrar {
                 ty,
             });
     }
+    fn add_trunk_placer_type(&mut self, name: &str, ty: Arc<dyn crate::TrunkPlacerType>) {
+        let Some(id) = self.worldgen_type_id("trunk placer type", name, |r, id| {
+            r.trunk_placer_types.iter().any(|t| *t.id == *id)
+        }) else {
+            return;
+        };
+        self.trunk_placer_types.push(TrunkPlacerTypeInfo {
+            id: id.into(),
+            mod_id: self.mod_id,
+            ty,
+        });
+    }
+    fn add_foliage_placer_type(&mut self, name: &str, ty: Arc<dyn crate::FoliagePlacerType>) {
+        let Some(id) = self.worldgen_type_id("foliage placer type", name, |r, id| {
+            r.foliage_placer_types.iter().any(|t| *t.id == *id)
+        }) else {
+            return;
+        };
+        self.foliage_placer_types.push(FoliagePlacerTypeInfo {
+            id: id.into(),
+            mod_id: self.mod_id,
+            ty,
+        });
+    }
+    fn add_root_placer_type(&mut self, name: &str, ty: Arc<dyn crate::RootPlacerType>) {
+        let Some(id) = self.worldgen_type_id("root placer type", name, |r, id| {
+            r.root_placer_types.iter().any(|t| *t.id == *id)
+        }) else {
+            return;
+        };
+        self.root_placer_types.push(RootPlacerTypeInfo {
+            id: id.into(),
+            mod_id: self.mod_id,
+            ty,
+        });
+    }
+    fn add_tree_decorator_type(&mut self, name: &str, ty: Arc<dyn crate::TreeDecoratorType>) {
+        let Some(id) = self.worldgen_type_id("tree decorator type", name, |r, id| {
+            r.tree_decorator_types.iter().any(|t| *t.id == *id)
+        }) else {
+            return;
+        };
+        self.tree_decorator_types.push(TreeDecoratorTypeInfo {
+            id: id.into(),
+            mod_id: self.mod_id,
+            ty,
+        });
+    }
 }
 
 /// Fixtures that tests of other crates use to install Parts.
@@ -199,5 +247,88 @@ pub mod tests {
         assert!(errors[0].contains("test registered feature type test:rock twice"));
         assert!(errors[1].contains("namespace"));
         assert!(errors[2].contains("invalid identifier \"test:Moss\""), "{errors:?}");
+    }
+
+    #[cfg(test)]
+    struct Column;
+    #[cfg(test)]
+    impl mod_api::TrunkPlacer for Column {
+        fn place_trunk(
+            &self,
+            _: &mut dyn mod_api::TreeContext,
+            _: i32,
+            _: [i32; 3],
+        ) -> Result<Vec<mod_api::FoliageAttachment>, String> {
+            Ok(Vec::new())
+        }
+    }
+    #[cfg(test)]
+    struct ColumnType;
+    #[cfg(test)]
+    impl mod_api::TrunkPlacerType for ColumnType {
+        fn decode(
+            &self,
+            _: &str,
+        ) -> Result<(Arc<dyn mod_api::TrunkPlacer>, mod_api::TreePartNeeds), String> {
+            Ok((Arc::new(Column), mod_api::TreePartNeeds::default()))
+        }
+    }
+    #[cfg(test)]
+    struct Mark;
+    #[cfg(test)]
+    impl mod_api::TreeDecorator for Mark {
+        fn place(&self, _: &mut dyn mod_api::TreeContext) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    #[cfg(test)]
+    struct MarkType;
+    #[cfg(test)]
+    impl mod_api::TreeDecoratorType for MarkType {
+        fn decode(
+            &self,
+            _: &str,
+        ) -> Result<(Arc<dyn mod_api::TreeDecorator>, mod_api::TreePartNeeds), String> {
+            Ok((Arc::new(Mark), mod_api::TreePartNeeds::default()))
+        }
+    }
+
+    /// Tree part types register in their own registries: one id may name a trunk placer and a
+    /// decorator, but not two trunk placers.
+    #[test]
+    pub(crate) fn tree_part_types_register_and_refuse() {
+        struct Valid;
+        #[mod_api::__subscriptions]
+        impl Hooks for Valid {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                r.register_trunk_placer_type("column", ColumnType);
+                r.register_tree_decorator_type("column", MarkType);
+            }
+        }
+        crate::parts::tests::install_parts_fixture(&[ModEntry::new("test", Box::new(Valid))])
+            .unwrap();
+        let trunks = crate::__private::trunk_placer_type_declarations();
+        assert_eq!(trunks.len(), 1);
+        assert_eq!((trunks[0].0, trunks[0].1), ("test:column", "test"));
+        assert_eq!(crate::__private::tree_decorator_type_declarations().len(), 1);
+        assert!(crate::__private::foliage_placer_type_declarations().is_empty());
+        assert!(crate::__private::root_placer_type_declarations().is_empty());
+
+        struct Invalid;
+        #[mod_api::__subscriptions]
+        impl Hooks for Invalid {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                r.register_trunk_placer_type("column", ColumnType);
+                r.register_trunk_placer_type("column", ColumnType);
+            }
+        }
+        let errors = install_parts(
+            &[ModEntry::new("test", Box::new(Invalid))],
+            &crate::parts::tests::rule_schema(),
+            |_| false,
+        )
+        .unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("test registered trunk placer type test:column twice"));
     }
 }

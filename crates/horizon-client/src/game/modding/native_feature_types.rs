@@ -114,13 +114,14 @@ impl ModStateProvider for StateProviderAdapter {
     }
 }
 
-/// The engine's target of one call, as a [`FeatureContext`] and its random.
-struct Context<'a> {
-    target: &'a mut dyn ModWorldgenTarget,
-    worker: WorkerResources,
+/// The engine's target of one call, as a [`FeatureContext`] and its random: a feature's or
+/// modifier's, or a tree part's (`native_tree_parts`).
+pub(super) struct Context<'a, T: ?Sized + ModWorldgenTarget = dyn ModWorldgenTarget> {
+    pub(super) target: &'a mut T,
+    pub(super) worker: WorkerResources,
 }
-impl<'a> Context<'a> {
-    fn new(target: &'a mut dyn ModWorldgenTarget) -> Result<Self, String> {
+impl<'a, T: ?Sized + ModWorldgenTarget> Context<'a, T> {
+    pub(super) fn new(target: &'a mut T) -> Result<Self, String> {
         let worker = target
             .registry()
             .and_then(|registry| WorkerResources::get(registry).ok())
@@ -130,7 +131,7 @@ impl<'a> Context<'a> {
     }
 }
 
-impl StructureRandom for Context<'_> {
+impl<T: ?Sized + ModWorldgenTarget> StructureRandom for Context<'_, T> {
     fn next_int_bound(&mut self, bound: i32) -> i32 {
         self.target.next_int(bound).unwrap_or(0)
     }
@@ -148,7 +149,7 @@ impl StructureRandom for Context<'_> {
     }
 }
 
-impl FeatureContext for Context<'_> {
+impl<T: ?Sized + ModWorldgenTarget> FeatureContext for Context<'_, T> {
     fn metadata(&self) -> &dyn BlockMetadata {
         self.worker.metadata
     }

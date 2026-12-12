@@ -11288,6 +11288,8 @@ pub(crate) fn run_with(
     native_density_function::install();
     // Their feature and placement modifier types, which the packs' feature JSON names.
     native_feature_types::install();
+    // Their tree parts, which the packs' tree features name.
+    native_tree_parts::install();
     mods::register_components(&vanilla_root)?;
     mods::register_standalone_models(options.execution_role);
     mods::register_layer_definitions(options.execution_role, &vanilla_root);
