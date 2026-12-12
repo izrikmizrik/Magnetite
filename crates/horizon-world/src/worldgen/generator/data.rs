@@ -334,12 +334,22 @@ impl GeneratorData {
             biome_carvers.push(set);
             biome_json.push(json.clone());
         }
-        let carving_blocks = CarvingBlocks::from_registry(
+        // A mod's own grass and subsoil join vanilla's through two optional tags; with neither
+        // the carvers see vanilla's blocks only.
+        let optional_tag = |name: &str| -> BTreeSet<String> {
+            block_tags
+                .get(name)
+                .map(|entries| entries.iter().cloned().collect())
+                .unwrap_or_default()
+        };
+        let carving_blocks = CarvingBlocks::from_registry_with_soil(
             registry,
             &tag_set("minecraft:uncarvable")?
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            &optional_tag(crate::worldgen::carving::CARVER_SURFACE_TAG),
+            &optional_tag(crate::worldgen::carving::CARVER_SUBSOIL_TAG),
         )
         .map_err(|e| resource(format!("carving blocks: {e}")))?;
         let feature_resources = match (

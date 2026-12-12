@@ -17,34 +17,59 @@ use horizon_core::{
 };
 use std::collections::BTreeSet;
 
+/// The block tag of blocks a carver treats as grass: carving one lets the carver restore the top
+/// material (`Biome.getSurfaceBuilder`'s top block) on the subsoil it exposes below. Vanilla's
+/// `grass_block` and `mycelium` always count; a mod adds its own (a peat grass block) here.
+pub const CARVER_SURFACE_TAG: &str = "horizon:carver_surface";
+/// The block tag of blocks a carver restores the top material on once the grass above them was
+/// carved. Vanilla's `dirt` always counts; a mod adds its own (peat, silt) here.
+pub const CARVER_SUBSOIL_TAG: &str = "horizon:carver_subsoil";
+const VANILLA_SURFACE: [&str; 2] = ["minecraft:grass_block", "minecraft:mycelium"];
+const VANILLA_SUBSOIL: &str = "minecraft:dirt";
+
 /// Per-state predicates resolved once from the world's block registry and
 /// `minecraft:uncarvable` tag. Keep these bound to the same registry as the chunk.
 pub struct CarvingBlocks {
     flags: Vec<u8>,
 }
 impl CarvingBlocks {
+    /// Vanilla's grass and subsoil only.
     pub fn from_registry(
         registry: &BlockRegistry,
         uncarvable: &BTreeSet<String>,
     ) -> Result<Self, TerrainError> {
-        for name in uncarvable.iter().map(String::as_str).chain([
-            "minecraft:grass_block",
-            "minecraft:mycelium",
-            "minecraft:dirt",
-        ]) {
+        Self::from_registry_with_soil(registry, uncarvable, &BTreeSet::new(), &BTreeSet::new())
+    }
+    /// With the blocks of [`CARVER_SURFACE_TAG`] and [`CARVER_SUBSOIL_TAG`] added to vanilla's
+    /// own (a name the registry lacks is ignored, as an optional tag entry is).
+    pub fn from_registry_with_soil(
+        registry: &BlockRegistry,
+        uncarvable: &BTreeSet<String>,
+        surface: &BTreeSet<String>,
+        subsoil: &BTreeSet<String>,
+    ) -> Result<Self, TerrainError> {
+        for name in uncarvable
+            .iter()
+            .map(String::as_str)
+            .chain(VANILLA_SURFACE)
+            .chain([VANILLA_SUBSOIL])
+        {
             if registry.default_state(name).is_none() {
                 return Err(TerrainError::InvalidState);
             }
         }
         let flags = (0..registry.len())
             .map(|index| {
-                let name = &registry.state(BlockStateId(index as u32)).unwrap().name;
+                let name = registry
+                    .state(BlockStateId(index as u32))
+                    .unwrap()
+                    .name
+                    .as_str();
+                let grass = VANILLA_SURFACE.contains(&name) || surface.contains(name);
+                let subsoil = name == VANILLA_SUBSOIL || subsoil.contains(name);
                 u8::from(uncarvable.contains(name))
-                    | (u8::from(matches!(
-                        name.as_str(),
-                        "minecraft:grass_block" | "minecraft:mycelium"
-                    )) << 1)
-                    | (u8::from(name == "minecraft:dirt") << 2)
+                    | (u8::from(grass) << 1)
+                    | (u8::from(subsoil) << 2)
             })
             .collect();
         Ok(Self { flags })
@@ -167,4 +192,70 @@ where
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registry(names: &[&str]) -> BlockRegistry {
+        let rows: Vec<serde_json::Value> = names
+            .iter()
+            .map(|name| {
+                serde_json::json!([name, name.ends_with("air"), false, "",
+                    {"id": name, "properties": {}}])
+            })
+            .collect();
+        let defaults: serde_json::Map<String, serde_json::Value> = (names.iter().enumerate())
+            .map(|(i, name)| ((*name).to_owned(), serde_json::json!(i)))
+            .collect();
+        let facts = serde_json::json!({"states": rows, "defaults": defaults});
+        BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap()
+    }
+
+    const NAMES: [&str; 7] = [
+        "minecraft:air",
+        "minecraft:grass_block",
+        "minecraft:mycelium",
+        "minecraft:dirt",
+        "minecraft:bedrock",
+        "test:peat_grass_block",
+        "test:peat",
+    ];
+
+    fn flags(blocks: &CarvingBlocks) -> Vec<u8> {
+        (0..NAMES.len() as u32)
+            .map(|i| blocks.flags(BlockStateId(i)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn without_the_soil_tags_only_vanillas_grass_and_dirt_count() {
+        let registry = registry(&NAMES);
+        let uncarvable = BTreeSet::from(["minecraft:bedrock".to_owned()]);
+        let plain = CarvingBlocks::from_registry(&registry, &uncarvable).unwrap();
+        assert_eq!(flags(&plain), [0, 2, 2, 4, 1, 0, 0]);
+        // Empty tags are vanilla's own answer, state for state.
+        let empty = CarvingBlocks::from_registry_with_soil(
+            &registry,
+            &uncarvable,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(flags(&empty), flags(&plain));
+    }
+
+    #[test]
+    fn a_mods_grass_and_subsoil_join_vanillas_through_the_tags() {
+        let registry = registry(&NAMES);
+        let blocks = CarvingBlocks::from_registry_with_soil(
+            &registry,
+            &BTreeSet::new(),
+            &BTreeSet::from(["test:peat_grass_block".to_owned(), "test:absent".to_owned()]),
+            &BTreeSet::from(["test:peat".to_owned()]),
+        )
+        .unwrap();
+        assert_eq!(flags(&blocks), [0, 2, 2, 4, 0, 2, 4]);
+    }
 }
