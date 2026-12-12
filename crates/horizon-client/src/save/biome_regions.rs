@@ -9,7 +9,8 @@ use horizon_core::{
 };
 use horizon_world::compression::Compression;
 use horizon_world::worldgen::biome_source::regions::{
-    LayoutRegion, REGION_SELECTOR_VERSION, RegionLayout, RegionPoint, SelectorParams,
+    LayoutRegion, LayoutReplacement, REGION_SELECTOR_VERSION, RegionLayout, RegionPoint,
+    SelectorParams,
 };
 use mod_api::__private::BiomeRegionDeclaration;
 use std::io::Read;
@@ -30,6 +31,9 @@ const MAX_DIMENSIONS: usize = 2;
 const MAX_REGIONS: usize = 1024;
 const MAX_POINTS: usize = 16384;
 const MAX_REPORTS: usize = 4096;
+/// A replacement's most targets and density ranges.
+const MAX_TARGETS: usize = 1024;
+const MAX_DENSITY_RANGES: usize = 16;
 const RECORD_LIMITS: Limits = Limits {
     max_bytes: 32 * 1024 * 1024,
     max_nodes: 2_000_000,
@@ -257,6 +261,13 @@ fn declared(declaration: &BiomeRegionDeclaration) -> LayoutRegion {
             })
             .collect(),
         substituted: false,
+        replacement: declaration.replacement.as_ref().map(|r| LayoutReplacement {
+            biome: r.biome.clone(),
+            targets: r.replaces.clone(),
+            group: r.group.clone(),
+            climate: r.climate,
+            density: r.density.clone(),
+        }),
     }
 }
 
@@ -439,6 +450,9 @@ fn encode_region(region: &LayoutRegion) -> Tag {
             Tag::List(region.points.iter().map(encode_point).collect()),
         ),
     ];
+    if let Some(replacement) = &region.replacement {
+        entries.push(("replacement", encode_replacement(replacement)));
+    }
     if region.substituted {
         entries.push((
             "substituted",
@@ -449,6 +463,122 @@ fn encode_region(region: &LayoutRegion) -> Tag {
         ));
     }
     Tag::compound(entries)
+}
+
+fn encode_replacement(replacement: &LayoutReplacement) -> Tag {
+    let mut entries = vec![
+        ("biome", string(&replacement.biome)),
+        (
+            "targets",
+            Tag::List(replacement.targets.iter().map(|t| string(t)).collect()),
+        ),
+    ];
+    if let Some(group) = &replacement.group {
+        entries.push(("group", string(group)));
+    }
+    let climate = CLIMATE
+        .iter()
+        .zip(&replacement.climate)
+        .filter_map(|(&name, range)| {
+            range.map(|(min, max)| {
+                (
+                    JavaString::from(name),
+                    Tag::List(vec![Tag::Float(min.to_bits()), Tag::Float(max.to_bits())]),
+                )
+            })
+        })
+        .collect();
+    entries.push(("climate", Tag::Compound(climate)));
+    entries.push((
+        "density",
+        Tag::List(
+            replacement
+                .density
+                .iter()
+                .map(|(name, min, max)| {
+                    Tag::compound([
+                        ("function", string(name)),
+                        ("min", Tag::Double(min.to_bits())),
+                        ("max", Tag::Double(max.to_bits())),
+                    ])
+                })
+                .collect(),
+        ),
+    ));
+    Tag::compound(entries)
+}
+
+fn decode_replacement(tag: &Tag, at: &str) -> Decoded<LayoutReplacement> {
+    let at = format!("{at} replacement");
+    let biome = text(tag, "biome", &at)?;
+    let strings = |key: &str| -> Decoded<Vec<String>> {
+        let Some(Tag::List(list)) = tag.get(key) else {
+            return Err(format!("{at}: {key} is not a list"));
+        };
+        list.iter()
+            .map(|entry| match entry {
+                Tag::String(text) => text
+                    .to_string()
+                    .ok()
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| format!("{at}: {key} holds invalid or empty text")),
+                _ => Err(format!("{at}: {key} holds a non-string entry")),
+            })
+            .collect()
+    };
+    let targets = strings("targets")?;
+    count(targets.len(), MAX_TARGETS, &at)?;
+    let group = match tag.get("group") {
+        None => None,
+        Some(_) => Some(text(tag, "group", &at)?),
+    };
+    let mut climate = [None; 6];
+    let Some(ranges) = tag.get("climate") else {
+        return Err(format!("{at}: no climate"));
+    };
+    for (range, name) in climate.iter_mut().zip(CLIMATE) {
+        *range = match ranges.get(name) {
+            None => None,
+            Some(Tag::List(pair)) if pair.len() == 2 => Some(
+                float(pair.first())
+                    .zip(float(pair.get(1)))
+                    .filter(|&(min, max)| {
+                        (-2.0..=2.0).contains(&min) && (-2.0..=2.0).contains(&max) && min <= max
+                    })
+                    .ok_or_else(|| format!("{at}: {name} is not an ordered range in -2..=2"))?,
+            ),
+            _ => return Err(format!("{at}: {name} is not [min, max]")),
+        };
+    }
+    let Some(Tag::List(ranges)) = tag.get("density") else {
+        return Err(format!("{at}: density is not a list"));
+    };
+    count(ranges.len(), MAX_DENSITY_RANGES, &at)?;
+    let double = |range: &Tag, key: &str| match range.get(key) {
+        Some(&Tag::Double(bits)) => Some(f64::from_bits(bits)),
+        _ => None,
+    };
+    let density = ranges
+        .iter()
+        .map(|range| {
+            let name = text(range, "function", &at)?;
+            double(range, "min")
+                .zip(double(range, "max"))
+                .filter(|&(min, max)| !name.is_empty() && min <= max)
+                .map(|(min, max)| (name.clone(), min, max))
+                .ok_or_else(|| format!("{at}: density {name} is not an ordered range"))
+        })
+        .collect::<Decoded<Vec<_>>>()?;
+    if biome.is_empty() {
+        return Err(format!("{at}: no biome"));
+    }
+    Ok(LayoutReplacement {
+        biome,
+        targets,
+        group,
+        climate,
+        density,
+    })
 }
 
 fn encode_point(point: &RegionPoint) -> Tag {
@@ -623,9 +753,16 @@ fn decode_region(tag: &Tag, dimension: &str) -> Decoded<LayoutRegion> {
             true
         }
     };
+    let replacement = tag
+        .get("replacement")
+        .map(|replacement| decode_replacement(replacement, &at))
+        .transpose()?;
     // Version 1 validates its own saved contract, independently of future registration rules.
-    if !(1..=1000).contains(&weight) || points.is_empty() {
-        return Err(format!("{at}: weight must be 1..=1000 and points nonempty"));
+    // A region has points; a replacement has its rule instead.
+    if !(1..=1000).contains(&weight) || points.is_empty() == replacement.is_none() {
+        return Err(format!(
+            "{at}: weight must be 1..=1000, and a region has points or a replacement, not both"
+        ));
     }
     Ok(LayoutRegion {
         owner,
@@ -633,6 +770,7 @@ fn decode_region(tag: &Tag, dimension: &str) -> Decoded<LayoutRegion> {
         weight,
         points,
         substituted,
+        replacement,
     })
 }
 

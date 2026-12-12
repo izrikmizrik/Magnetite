@@ -28,6 +28,36 @@ pub(super) fn declaration(
             weight,
             points: vec![point(&format!("{mod_id}:hills"), -0.45)],
         },
+        replacement: None,
+    }
+}
+
+/// A mod's partial replacement of the beach, its group qualified as the registrar does.
+fn replacement_declaration(mod_id: &str, id: &str) -> BiomeRegionDeclaration {
+    BiomeRegionDeclaration {
+        mod_id: mod_id.into(),
+        id: id.into(),
+        region: mod_api::BiomeRegion {
+            dimension: "minecraft:overworld".into(),
+            weight: 40,
+            points: Vec::new(),
+        },
+        replacement: Some(mod_api::BiomeReplacement {
+            dimension: "minecraft:overworld".into(),
+            biome: format!("{mod_id}:grassy_beach"),
+            replaces: vec!["minecraft:beach".into()],
+            weight: 40,
+            group: Some(format!("{mod_id}:shores")),
+            climate: [
+                None,
+                None,
+                Some((-0.19, -0.11)),
+                Some((-2.0, -0.6)),
+                None,
+                None,
+            ],
+            density: vec![(format!("{mod_id}:cells"), f64::MIN, 0.1)],
+        }),
     }
 }
 
@@ -663,4 +693,97 @@ fn literal_version_one_file_decodes_without_the_record_encoder() {
     assert_eq!(layout.regions[0].points[0].offset, 0.375);
     assert!(record.reported.is_empty());
     assert_eq!(fs::read(path(dir.path())).unwrap(), bytes);
+}
+
+/// A replacement is saved beside the regions, reads back bit exact, and goes through the
+/// missing-mod choice and adoption as a region does.
+#[test]
+fn replacements_are_saved_chosen_and_adopted_as_regions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut declared = overworld();
+    declared.push(replacement_declaration("ruby", "ruby:grassy_beach"));
+    declared.sort_by(|a, b| (&a.mod_id, &a.id).cmp(&(&b.mod_id, &b.id)));
+    let record = BiomeRegions::from_declarations(&declared);
+    let layout = record.layout("minecraft:overworld").unwrap();
+    let saved = layout.regions[1].replacement.as_ref().unwrap();
+    assert_eq!(layout.regions[1].id, "ruby:grassy_beach");
+    assert!(layout.regions[1].points.is_empty());
+    assert_eq!(saved.targets, ["minecraft:beach"]);
+    assert_eq!(saved.group.as_deref(), Some("ruby:shores"));
+    assert_eq!(layout.point_regions().count(), 2);
+    assert_eq!(layout.replacement_densities(), ["ruby:cells"]);
+    record.write(dir.path()).unwrap();
+    assert_eq!(
+        BiomeRegions::read(dir.path()).unwrap(),
+        Some(record.clone())
+    );
+    // Its mod missing, it refuses the open until the owner chooses vanilla.
+    let without = overworld();
+    let why = open_with(dir.path(), &mods(&["alpha", "zeta"]), &without).unwrap_err();
+    assert!(why.contains("ruby:grassy_beach"), "{why}");
+    choose_with(dir.path(), &mods(&["alpha", "zeta"]), &without, true, false).unwrap();
+    let chosen = open_with(dir.path(), &mods(&["alpha", "zeta"]), &without)
+        .unwrap()
+        .unwrap();
+    assert!(chosen.layout("minecraft:overworld").unwrap().regions[1].substituted);
+    // Adopting without it drops it; adopting with it takes it back.
+    assert_eq!(
+        record
+            .adopted(&without)
+            .layout("minecraft:overworld")
+            .unwrap()
+            .regions
+            .len(),
+        2
+    );
+    assert_eq!(
+        BiomeRegions::from_declarations(&overworld()).adopted(&declared),
+        record
+    );
+}
+
+/// A saved replacement must be well formed: a region holds points or a rule, not both, and
+/// its ranges are ordered.
+#[test]
+fn a_malformed_saved_replacement_is_refused() {
+    let mut declared = overworld();
+    declared.push(replacement_declaration("ruby", "ruby:grassy_beach"));
+    declared.sort_by(|a, b| (&a.mod_id, &a.id).cmp(&(&b.mod_id, &b.id)));
+    let good = BiomeRegions::from_declarations(&declared).encode();
+    let refused = |change: &dyn Fn(&mut Tag)| {
+        let mut tag = good.clone();
+        change(&mut tag);
+        decode(&tag).unwrap_err()
+    };
+    let points = regions(&mut good.clone())[0].get("points").unwrap().clone();
+    refused(&|tag| put(&mut regions(tag)[1], "points", points.clone()));
+    refused(&|tag| {
+        let rule = regions(tag)[1].get_mut("replacement").unwrap();
+        put(
+            rule.get_mut("climate").unwrap(),
+            "erosion",
+            Tag::List(vec![Tag::Float(1f32.to_bits()), Tag::Float(0f32.to_bits())]),
+        );
+    });
+    refused(&|tag| {
+        let rule = regions(tag)[1].get_mut("replacement").unwrap();
+        put(rule, "targets", Tag::List(vec![Tag::Int(1)]));
+    });
+    refused(&|tag| {
+        let rule = regions(tag)[1].get_mut("replacement").unwrap();
+        put(rule, "density", Tag::Int(0));
+    });
+    assert!(decode(&good).is_ok());
+}
+
+/// A record without replacements encodes as before replacements existed: no region carries a
+/// `replacement` key, so old worlds' files and new ones without replacements are alike.
+#[test]
+fn a_record_without_replacements_keeps_the_old_shape() {
+    let mut tag = BiomeRegions::from_declarations(&overworld()).encode();
+    assert!(
+        regions(&mut tag)
+            .iter()
+            .all(|region| region.get("replacement").is_none())
+    );
 }
