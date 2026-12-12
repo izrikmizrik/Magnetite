@@ -6,6 +6,7 @@ use mod_api::{BlockKey, BlockMetadata, BlockState};
 use std::sync::Arc;
 
 /// No thread-local game, Host, registry rebuild or name resolution is needed by workers.
+#[derive(Clone)]
 pub(in crate::game) struct WorkerResources {
     pub index: Arc<Index>,
     pub metadata: &'static Blocks,

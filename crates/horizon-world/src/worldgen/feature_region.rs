@@ -419,6 +419,9 @@ impl<B: TerrainBlockStates> PlacementContext for TerrainRegion<'_, B> {
     fn sea_level(&mut self) -> Result<i32, PlacementQueryError> {
         Ok(self.sea_level)
     }
+    fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
+        self.chunks.first().map(|chunk| chunk.registry())
+    }
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         self.world_seed.ok_or(PlacementQueryError::Unavailable)
     }
@@ -648,6 +651,9 @@ where
 
     fn sea_level(&mut self) -> Result<i32, PlacementQueryError> {
         self.region.sea_level()
+    }
+    fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
+        self.region.block_registry()
     }
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         self.region.world_seed()

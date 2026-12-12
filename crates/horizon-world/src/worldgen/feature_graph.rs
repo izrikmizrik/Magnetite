@@ -97,6 +97,8 @@ pub enum FeatureDefinition {
         features: Vec<(f32, PlacedFeatureDefinition)>,
         fallback: Box<PlacedFeatureDefinition>,
     },
+    /// A feature type a mod registered (`super::mod_features`).
+    Mod(Box<super::mod_features::ModFeatureNode>),
 }
 #[derive(Debug)]
 pub enum FeatureExecutionError<E> {
@@ -125,6 +127,8 @@ pub enum FeatureExecutionError<E> {
     InvalidPendingIndex,
     /// A block-state transition required by a feature is absent from the registry.
     InvalidState,
+    /// A mod feature failed: its type's id and the mod's message.
+    Mod(String),
 }
 impl<E: std::fmt::Display> std::fmt::Display for FeatureExecutionError<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -153,6 +157,7 @@ impl<E: std::fmt::Display> std::fmt::Display for FeatureExecutionError<E> {
             Self::WorkLimit => f.write_str("feature graph work limit exceeded"),
             Self::InvalidPendingIndex => f.write_str("invalid pending modifier index"),
             Self::InvalidState => f.write_str("feature block state outside registry"),
+            Self::Mod(message) => write!(f, "mod feature {message}"),
         }
     }
 }
@@ -805,7 +810,16 @@ impl FeatureDefinition {
                     )?),
                 })
             }
-            _ => BasicFeature::from_json(json).map(Self::Basic),
+            _ => {
+                let resolver = blocks.map(|b| b as &dyn PredicateBlockResolver);
+                let node = super::mod_features::decode_feature(&kind, json, resolver, |child| {
+                    PlacedFeatureDefinition::decode(child, depth + 1, remaining, empty_tags, blocks)
+                })?;
+                match node {
+                    Some(node) => Ok(Self::Mod(Box::new(node))),
+                    None => BasicFeature::from_json(json).map(Self::Basic),
+                }
+            }
         }
     }
     pub fn place<W: FeatureWorld + PlacementContext>(
@@ -851,6 +865,7 @@ impl FeatureDefinition {
     ) -> Result<bool, FeatureExecutionError<W::Error>> {
         let mut placer = FeaturePlacer::new();
         match self {
+            Self::Mod(node) => place_mod(node, world, random, origin, run),
             Self::Basic(feature) => feature
                 .place(world, random, origin, run.blocks)
                 .map_err(FeatureExecutionError::Basic),
@@ -1103,4 +1118,94 @@ impl FeatureDefinition {
             }
         }
     }
+}
+
+/// A mod feature's access: the world's writes, and its placed features run by this graph's own
+/// runner on the same random and work budget. A nested failure is kept whole and ends the run
+/// once the mod returns.
+struct ModAccess<'a, E> {
+    children: &'a [PlacedFeatureDefinition],
+    run: &'a Run,
+    failure: std::cell::RefCell<Option<FeatureExecutionError<E>>>,
+}
+impl<W, R, E> super::mod_features::TargetAccess<W, R> for ModAccess<'_, E>
+where
+    W: FeatureWorld<Error = E> + PlacementContext,
+    R: RandomSource,
+{
+    fn block(&self, world: &mut W, position: [i32; 3]) -> Option<crate::registry::BlockStateId> {
+        FeatureWorld::block(world, position).ok()
+    }
+    fn set_block(
+        &self,
+        world: &mut W,
+        position: [i32; 3],
+        state: crate::registry::BlockStateId,
+        flags: i32,
+    ) -> bool {
+        match FeatureWorld::set_block(world, position, state, flags) {
+            Ok(written) => written,
+            Err(error) => {
+                self.failure
+                    .borrow_mut()
+                    .get_or_insert(FeatureExecutionError::Basic(FeatureError::World(error)));
+                false
+            }
+        }
+    }
+    fn place_nested(
+        &self,
+        index: usize,
+        world: &mut W,
+        random: &mut R,
+        position: [i32; 3],
+    ) -> Result<bool, String> {
+        let child = self
+            .children
+            .get(index)
+            .ok_or_else(|| format!("no placed feature {index}"))?;
+        if self.failure.borrow().is_some() {
+            return Err("an earlier call failed".into());
+        }
+        child
+            .place_in(&mut FeaturePlacer::new(), world, random, position, self.run)
+            .map_err(|error| {
+                self.failure.borrow_mut().get_or_insert(error);
+                "a placed feature failed".to_owned()
+            })
+    }
+}
+
+fn place_mod<W: FeatureWorld + PlacementContext>(
+    node: &super::mod_features::ModFeatureNode,
+    world: &mut W,
+    random: &mut impl RandomSource,
+    origin: [i32; 3],
+    run: &Run,
+) -> Result<bool, FeatureExecutionError<W::Error>> {
+    let access = ModAccess {
+        children: &node.children,
+        run,
+        failure: std::cell::RefCell::new(None),
+    };
+    let mut target = super::mod_features::Target {
+        world,
+        random,
+        biomes: &node.biomes,
+        access: &access,
+        remaining: &run.remaining,
+        error: None,
+    };
+    let result = node.feature.place(&mut target, origin);
+    let query = target.error.take();
+    if let Some(failure) = access.failure.into_inner() {
+        return Err(failure);
+    }
+    if let Some(error) = query {
+        return Err(FeatureExecutionError::Query(error));
+    }
+    if run.remaining.get() == 0 {
+        return Err(FeatureExecutionError::WorkLimit);
+    }
+    result.map_err(|message| FeatureExecutionError::Mod(format!("{}: {message}", node.id)))
 }

@@ -1,0 +1,3 @@
+ids = ["handle:Registrar::register_feature_type", "handle:Registrar::register_placement_modifier_type", "handle:FeaturesRegistrar::add_feature_type", "handle:FeaturesRegistrar::add_placement_modifier_type", "trait:FeatureType", "trait:Feature", "trait:PlacementModifierType", "trait:PlacementModifier", "trait:FeatureContext", "type:DecodedFeature", "type:DecodedPlacementModifier"]
+why = "Mods register their own feature and placement modifier types, which the game's feature graph runs on the worldgen workers."
+migrate = "Nothing to change: the additions are new. Rebuild against this SDK to use them."

@@ -303,6 +303,10 @@ impl LiveFeatures {
     pub(crate) fn tree_blocks(&self) -> Option<Arc<super::tree_blocks::TreeBlocks>> {
         self.bindings.tree_blocks().ok()
     }
+    /// The block registry the live features' states belong to.
+    pub fn registry(&self) -> &crate::registry::BlockRegistry {
+        self.bindings.registry()
+    }
     pub fn biome_id(&self, name: &str) -> Option<BiomeId> {
         self.data.biome_id(name)
     }

@@ -284,6 +284,11 @@ pub trait PlacementContext {
     fn unobstructed_block(&mut self, _position: [i32; 3]) -> Result<bool, PlacementQueryError> {
         Err(PlacementQueryError::Unavailable)
     }
+    /// The block registry this world's states belong to, for a mod's feature or placement
+    /// modifier to convert them; `None` where the world has none at hand.
+    fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
+        None
+    }
     fn biome_identity(
         &mut self,
         _position: [i32; 3],

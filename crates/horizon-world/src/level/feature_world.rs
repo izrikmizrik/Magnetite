@@ -142,6 +142,9 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
     ) -> Result<bool, PlacementQueryError> {
         Ok(self.sim.b.full_collision(state))
     }
+    fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
+        Some(self.features.registry())
+    }
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         Ok(self.sim.level.world_seed())
     }

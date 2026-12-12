@@ -80,6 +80,15 @@ impl<C: PlacementContext> PlacementContext for Queries<'_, C> {
     fn outside_build_height(&mut self, y: i32) -> Result<bool, PlacementQueryError> {
         self.world.outside_build_height(y)
     }
+    fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
+        self.world.block_registry()
+    }
+    fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
+        self.world.world_seed()
+    }
+    fn sea_level(&mut self) -> Result<i32, PlacementQueryError> {
+        self.world.sea_level()
+    }
 }
 
 #[derive(Debug)]

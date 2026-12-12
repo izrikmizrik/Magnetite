@@ -308,7 +308,21 @@ impl FeatureCatalog {
                     object.insert("default".into(), raw(child)?);
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(children) = super::mod_features::feature_children(&kind, value.get())? {
+                    let expanded = children
+                        .iter()
+                        .map(|child| {
+                            let child = serde_json::value::RawValue::from_string(child.clone())?;
+                            raw(self.expand_placed(&child, depth + 1, work)?)
+                        })
+                        .collect::<Result<Vec<_>, DecodeError>>()?;
+                    object.insert(
+                        super::mod_features::EXPANDED_CHILDREN.into(),
+                        raw(serde_json::to_string(&expanded)?)?,
+                    );
+                }
+            }
         }
         Ok(serde_json::to_string(&object)?)
     }
