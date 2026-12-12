@@ -75,6 +75,7 @@ pub mod spike;
 pub mod spring;
 pub mod state_provider;
 pub mod structure;
+pub mod surface_rule_injection;
 pub mod tags;
 pub mod terrain;
 pub mod tree;
