@@ -655,6 +655,24 @@ where
     fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
         self.region.block_registry()
     }
+    fn sample_noise(&mut self, id: &str, at: [f64; 3]) -> Result<f64, PlacementQueryError> {
+        self.region.sample_noise(id, at)
+    }
+    fn sample_router(
+        &mut self,
+        field: &str,
+        position: [i32; 3],
+    ) -> Result<f64, PlacementQueryError> {
+        self.region.sample_router(field, position)
+    }
+    fn structure_near(
+        &mut self,
+        position: [i32; 3],
+        range: i32,
+        structures: &[&str],
+    ) -> Result<bool, PlacementQueryError> {
+        self.region.structure_near(position, range, structures)
+    }
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         self.region.world_seed()
     }

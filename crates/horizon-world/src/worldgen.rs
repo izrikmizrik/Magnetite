@@ -85,6 +85,7 @@ pub mod value_provider;
 pub mod vegetation;
 pub mod vines;
 pub mod weighted;
+pub mod world_noise;
 pub mod write_zone;
 use horizon_core::noise::{NoiseBuildError, NormalNoise, Normalization};
 use serde_json::value::RawValue;

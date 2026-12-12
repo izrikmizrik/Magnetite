@@ -160,6 +160,16 @@ impl FeatureContext for Context<'_> {
     fn biome_in(&mut self, set: u32, pos: [i32; 3]) -> bool {
         self.target.biome_in(set as usize, pos)
     }
+    fn noise(&mut self, id: &str, x: f64, y: f64, z: f64) -> Option<f64> {
+        self.target.sample_noise(id, [x, y, z])
+    }
+    fn noise_router(&mut self, field: &str, pos: [i32; 3]) -> Option<f64> {
+        self.target.sample_router(field, pos)
+    }
+    fn in_structure(&mut self, pos: [i32; 3], search_range: u32, structures: &[&str]) -> bool {
+        let range = i32::try_from(search_range.min(64)).unwrap_or(64);
+        self.target.structure_near(pos, range, structures)
+    }
     fn place_feature(&mut self, index: u32, pos: [i32; 3]) -> Result<bool, String> {
         self.target.place_feature(index as usize, pos)
     }
