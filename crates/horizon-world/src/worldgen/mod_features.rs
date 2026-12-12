@@ -101,6 +101,14 @@ pub trait ModWorldgenTarget {
     /// Whether the biome at `position` is in the node's biome set `set`.
     fn biome_in(&mut self, set: usize, position: [i32; 3]) -> bool;
     fn block_matches_tag(&mut self, position: [i32; 3], tag: &str) -> bool;
+    /// The world's seeded noise `id` at `at`; `None` where the world has no such noise or none
+    /// at hand (`world_noise`).
+    fn sample_noise(&mut self, id: &str, at: [f64; 3]) -> Option<f64>;
+    /// The dimension's noise router field `field` at `position`.
+    fn sample_router(&mut self, field: &str, position: [i32; 3]) -> Option<f64>;
+    /// Whether a structure piece (of `structures`, or any) is within `range` blocks of
+    /// `position`; `false` where the world cannot tell.
+    fn structure_near(&mut self, position: [i32; 3], range: i32, structures: &[&str]) -> bool;
     /// Place the node's placed feature `index` at `position`, on the same random and budget.
     fn place_feature(&mut self, index: usize, position: [i32; 3]) -> Result<bool, String>;
     /// Spend `units` of the run's work budget; `false` once it is spent (the call should stop).
@@ -393,6 +401,18 @@ where
     fn block_matches_tag(&mut self, position: [i32; 3], tag: &str) -> bool {
         let matches = self.world.block_matches_tag(position, tag);
         self.keep(matches).unwrap_or(false)
+    }
+    fn sample_noise(&mut self, id: &str, at: [f64; 3]) -> Option<f64> {
+        let value = self.world.sample_noise(id, at);
+        self.keep(value)
+    }
+    fn sample_router(&mut self, field: &str, position: [i32; 3]) -> Option<f64> {
+        let value = self.world.sample_router(field, position);
+        self.keep(value)
+    }
+    fn structure_near(&mut self, position: [i32; 3], range: i32, structures: &[&str]) -> bool {
+        let near = self.world.structure_near(position, range, structures);
+        self.keep(near).unwrap_or(false)
     }
     fn place_feature(&mut self, index: usize, position: [i32; 3]) -> Result<bool, String> {
         self.access

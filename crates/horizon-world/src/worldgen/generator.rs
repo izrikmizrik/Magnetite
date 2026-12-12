@@ -365,6 +365,8 @@ struct Pipeline<R: RandomSource> {
     source: ResolvedBiomeSource,
     surface: MaterialSurface<R::Positional>,
     noises: BTreeMap<String, Arc<dyn Noise>>,
+    /// The noises and router again, for mods' features to sample (`world_noise`).
+    world_noise: super::world_noise::SeededNoise,
     extensions: MaterialExtensions<R::Positional>,
     picker: GlobalFluidPicker,
     zoom: BiomeZoom,
@@ -554,7 +556,9 @@ where
             default("minecraft:lava")?,
             default("minecraft:air")?,
         );
+        let world_noise = super::world_noise::SeededNoise::new(&noises, &router);
         let mut pipeline = Self {
+            world_noise,
             zoom: BiomeZoom::new(obfuscate_seed(seed)),
             data,
             seed,
@@ -2054,6 +2058,7 @@ where
                     region,
                     &mut random,
                     self.structures.as_ref(),
+                    Some(&self.world_noise),
                 )
             }
             // A mod's level that asks for neither structures nor features has nothing to place.

@@ -151,6 +151,21 @@ pub trait FeatureContext {
     /// Whether the biome at `pos` is in the decoded biome set `set`
     /// ([`DecodedFeature::biome_sets`]); `false` for an unknown index.
     fn biome_in(&mut self, set: u32, pos: [i32; 3]) -> bool;
+    /// The world's noise `id` (a `worldgen/noise` entry such as `"minecraft:temperature"`,
+    /// seeded as vanilla's `RandomState.getOrCreateNoise` seeds it) at `(x, y, z)`: what
+    /// Lithostitched's `noise_slope` reads. `None` for an unknown id, or where the world has no
+    /// noises at hand (growth and commands on the live level).
+    fn noise(&mut self, id: &str, x: f64, y: f64, z: f64) -> Option<f64>;
+    /// The dimension's noise router field `field` (`"temperature"`, `"vegetation"`,
+    /// `"continents"`, `"erosion"`, `"depth"`, `"ridges"`, `"final_density"`) at the block `pos`:
+    /// what Lithostitched's `sample_noise_router` reads. `None` for another field, or where the
+    /// world has no router at hand.
+    fn noise_router(&mut self, field: &str, pos: [i32; 3]) -> Option<f64>;
+    /// Whether a piece of a structure (one of `structures` by id, such as
+    /// `"minecraft:village_plains"`, or any when empty) lies within `search_range` blocks of `pos`
+    /// (at most 64): Lithostitched's `in_structure`. During decoration it sees the structures
+    /// whose starts the decorated chunk references; elsewhere it answers `false`.
+    fn in_structure(&mut self, pos: [i32; 3], search_range: u32, structures: &[&str]) -> bool;
     /// Place the decoded placed feature `index` ([`DecodedFeature::placed_features`]) at
     /// `pos`, modifiers and all, on this call's random and work budget: whether it placed
     /// anything. An `Err` (an unknown index, or a nested failure) is best returned as is: the

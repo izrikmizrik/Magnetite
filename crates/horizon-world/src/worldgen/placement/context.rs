@@ -295,6 +295,31 @@ pub trait PlacementContext {
     ) -> Result<crate::worldgen::biome::BiomeId, PlacementQueryError> {
         Err(PlacementQueryError::Unavailable)
     }
+    /// The world's seeded noise `id` at `at` (`world_noise::WorldNoise::noise`), for mods'
+    /// features and placement modifiers.
+    fn sample_noise(&mut self, _id: &str, _at: [f64; 3]) -> Result<f64, PlacementQueryError> {
+        Err(PlacementQueryError::Unavailable)
+    }
+    /// The dimension's noise router field `field` at `position`
+    /// (`world_noise::WorldNoise::router`).
+    fn sample_router(
+        &mut self,
+        _field: &str,
+        _position: [i32; 3],
+    ) -> Result<f64, PlacementQueryError> {
+        Err(PlacementQueryError::Unavailable)
+    }
+    /// Whether a piece of a structure whose start this region holds (one of `structures`, by id,
+    /// or any when empty) is within `range` blocks of `position` (Lithostitched's
+    /// `in_structure`).
+    fn structure_near(
+        &mut self,
+        _position: [i32; 3],
+        _range: i32,
+        _structures: &[&str],
+    ) -> Result<bool, PlacementQueryError> {
+        Err(PlacementQueryError::Unavailable)
+    }
     fn top_feature(&self) -> Option<FeatureIdentity> {
         None
     }

@@ -404,6 +404,7 @@ impl Decoration {
         region: &mut [ProtoChunk; 9],
         level_random: &mut dyn super::structure::legacy::PieceRandom,
         structures: Option<&super::generator_structures::StructureState>,
+        noise: Option<&dyn super::world_noise::WorldNoise>,
     ) -> Result<DecorateStats, GeneratorError> {
         let center = region[4].position();
         for (i, chunk) in region.iter().enumerate() {
@@ -464,6 +465,7 @@ impl Decoration {
             level_random,
             structure_mobs: worker.structure_mobs.clone(),
             starts: references.clone(),
+            noise,
             biome_names: data.biome_names(),
             blocks: data
                 .feature_resources
@@ -772,6 +774,8 @@ struct World<'a> {
     level_random: &'a mut dyn super::structure::legacy::PieceRandom,
     structure_mobs: Option<Arc<dyn super::generator::StructureMobs>>,
     starts: Vec<Arc<super::structure::start::StructureStart>>,
+    /// The dimension's seeded noises and router, for mods' features (`world_noise`).
+    noise: Option<&'a dyn super::world_noise::WorldNoise>,
     biome_names: &'a [Arc<str>],
     blocks: Option<&'a BlockBehavior>,
     region: TerrainRegion<'static, GenBlockStates>,
@@ -1418,6 +1422,38 @@ impl PlacementContext for World<'_> {
     }
     fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
         Some(self.decoration.bindings.registry())
+    }
+    fn sample_noise(&mut self, id: &str, at: [f64; 3]) -> Result<f64, PlacementQueryError> {
+        (self.noise.as_ref())
+            .and_then(|noise| noise.noise(id, at))
+            .ok_or(PlacementQueryError::Unavailable)
+    }
+    fn sample_router(
+        &mut self,
+        field: &str,
+        position: [i32; 3],
+    ) -> Result<f64, PlacementQueryError> {
+        (self.noise.as_ref())
+            .and_then(|noise| noise.router(field, position))
+            .ok_or(PlacementQueryError::Unavailable)
+    }
+    fn structure_near(
+        &mut self,
+        position: [i32; 3],
+        range: i32,
+        structures: &[&str],
+    ) -> Result<bool, PlacementQueryError> {
+        let range = range.clamp(0, 64);
+        Ok(self.starts.iter().any(|start| {
+            (structures.is_empty() || structures.contains(&start.name.as_str()))
+                && start.pieces.iter().any(|piece| {
+                    let b = piece.bounding_box();
+                    (0..3).all(|i| {
+                        position[i] >= b.min[i].saturating_sub(range)
+                            && position[i] <= b.max[i].saturating_add(range)
+                    })
+                })
+        }))
     }
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         self.region.world_seed()

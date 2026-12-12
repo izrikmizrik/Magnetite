@@ -52,6 +52,34 @@ impl PlacementContext for Blocks {
     fn height(&mut self, _: HeightmapType, _: i32, _: i32) -> Result<i32, PlacementQueryError> {
         Ok(64)
     }
+    /// `test:flowers` is 0.5 everywhere; no other noise exists.
+    fn sample_noise(&mut self, id: &str, _: [f64; 3]) -> Result<f64, PlacementQueryError> {
+        match id {
+            "test:flowers" => Ok(0.5),
+            _ => Err(PlacementQueryError::Unavailable),
+        }
+    }
+    /// Temperature rises a tenth a block eastward.
+    fn sample_router(
+        &mut self,
+        field: &str,
+        [x, ..]: [i32; 3],
+    ) -> Result<f64, PlacementQueryError> {
+        match field {
+            "temperature" => Ok(f64::from(x) / 10.0),
+            _ => Err(PlacementQueryError::Unavailable),
+        }
+    }
+    /// One `test:hut`, its piece spanning x 8 to 10.
+    fn structure_near(
+        &mut self,
+        [x, ..]: [i32; 3],
+        range: i32,
+        structures: &[&str],
+    ) -> Result<bool, PlacementQueryError> {
+        Ok((structures.is_empty() || structures.contains(&"test:hut"))
+            && (8 - range..=10 + range).contains(&x))
+    }
 }
 use crate::worldgen::feature::FeatureWorld;
 
@@ -175,6 +203,44 @@ impl ModPlacement for TwiceEast {
     }
 }
 
+/// `test:litho`: Lithostitched's `in_structure`, `sample_noise_router` and `noise_slope` in one:
+/// nothing within 4 blocks of a structure or outside temperature 0.2 to 0.55, else
+/// `ceil(flowers × 3)` copies of the position.
+struct LithoType;
+struct Litho;
+impl ModPlacementType for LithoType {
+    fn owner(&self) -> &str {
+        "test"
+    }
+    fn decode(&self, _: &str) -> Result<ModPlacementDecoded, String> {
+        Ok(ModPlacementDecoded {
+            modifier: Arc::new(Litho),
+            needs: ModNeeds::default(),
+        })
+    }
+}
+impl ModPlacement for Litho {
+    fn modify(
+        &self,
+        target: &mut dyn ModWorldgenTarget,
+        position: [i32; 3],
+    ) -> Result<Vec<[i32; 3]>, String> {
+        if target.structure_near(position, 4, &[]) {
+            return Ok(Vec::new());
+        }
+        let temperature = target.sample_router("temperature", position);
+        if !temperature.is_some_and(|t| (0.2..=0.55).contains(&t)) {
+            return Ok(Vec::new());
+        }
+        let at = position.map(f64::from);
+        let flowers = target.sample_noise("test:flowers", at).ok_or("no noise")?;
+        if target.sample_noise("test:missing", at).is_some() {
+            return Err("an unknown noise answered".into());
+        }
+        Ok(vec![position; (flowers * 3.0).ceil() as usize])
+    }
+}
+
 fn install() {
     let _ = install_mod_feature_types(ModFeatureTypes::from([
         (
@@ -184,10 +250,13 @@ fn install() {
         ("test:composite".to_owned(), Arc::new(CompositeType) as _),
         ("test:fail".to_owned(), Arc::new(FailType) as _),
     ]));
-    let _ = install_mod_placement_types(ModPlacementTypes::from([(
-        "test:twice_east".to_owned(),
-        Arc::new(TwiceEastType) as Arc<dyn ModPlacementType>,
-    )]));
+    let _ = install_mod_placement_types(ModPlacementTypes::from([
+        (
+            "test:twice_east".to_owned(),
+            Arc::new(TwiceEastType) as Arc<dyn ModPlacementType>,
+        ),
+        ("test:litho".to_owned(), Arc::new(LithoType) as _),
+    ]));
 }
 
 fn blocks() -> FeatureBlocks {
@@ -336,4 +405,28 @@ fn a_type_no_mod_registered_is_still_refused() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_mod_placement_modifier_reads_noise_the_router_and_structures() {
+    install();
+    let placed = PlacedFeatureDefinition::from_json(
+        r#"{"feature": {"type": "test:pillar", "height": 1, "state": 3},
+            "placement": [{"type": "test:litho"}]}"#,
+    )
+    .unwrap();
+    let writes = |x: i32| {
+        let mut world = Blocks::default();
+        placed
+            .place(&mut world, &mut LegacyRandom::new(0), [x, 64, 0], blocks())
+            .unwrap();
+        world.writes.len()
+    };
+    // Temperature 0.3, no structure near: ceil(0.5 × 3) = 2 placements.
+    assert_eq!(writes(3), 2);
+    // Temperature 0.1 and -2: none.
+    assert_eq!(writes(1), 0);
+    assert_eq!(writes(-20), 0);
+    // Temperature 0.5 but within 4 blocks of the hut at x 8 to 10: none.
+    assert_eq!(writes(5), 0);
 }
