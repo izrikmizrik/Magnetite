@@ -99,6 +99,12 @@ pub struct TreePartNeeds {
     pub state_providers: Vec<String>,
     /// Biome sets, tested with [`FeatureContext::biome_in`] on [`TreeContext::world`].
     pub biome_sets: Vec<String>,
+    /// A trunk's blocks it grows through beside the tree's replaceable ones, as a block set
+    /// (`["minecraft:snow"]`, `"#minecraft:mangrove_logs_can_grow_through"`): vanilla's
+    /// `UpwardsBranchingTrunkPlacer.validTreePos`. [`TreeContext::valid_tree_pos`],
+    /// [`TreeContext::is_free`] and [`TreeContext::place_log`] accept them. Only a trunk may
+    /// name them; another part's refuses the tree.
+    pub can_grow_through: Option<String>,
 }
 
 /// Where foliage grows on a trunk: vanilla's `FoliagePlacer.FoliageAttachment`.
@@ -145,6 +151,129 @@ pub trait TreeContext {
     fn leaves(&mut self) -> Vec<[i32; 3]>;
     /// The tree's roots, sorted by Y, as a decorator sees them; empty for other parts.
     fn roots(&mut self) -> Vec<[i32; 3]>;
+}
+
+/// Vanilla's `FoliagePlacer.placeLeavesRow`: one square layer of leaves at height `y` above
+/// `origin`, `radius` out (one more on the positive sides for a double trunk), each position
+/// tried with [`TreeContext::place_leaf`] unless `should_skip` says to skip it.
+///
+/// `should_skip` is the placer's `shouldSkipLocation`: it is asked with the distances from the
+/// trunk (`shouldSkipLocationSigned`'s folding, the nearer of the two trunk columns for a
+/// double trunk), then `y`, `radius` and `double_trunk`, in the same order as vanilla, so a
+/// placer that draws from the tree's random in it draws as vanilla's does.
+pub fn place_leaves_row(
+    context: &mut dyn TreeContext,
+    origin: [i32; 3],
+    radius: i32,
+    y: i32,
+    double_trunk: bool,
+    should_skip: &mut dyn FnMut(&mut dyn TreeContext, i32, i32, i32, i32, bool) -> bool,
+) {
+    let offset = i32::from(double_trunk);
+    let fold = |d: i32| {
+        if double_trunk {
+            d.wrapping_abs().min(d.wrapping_sub(1).wrapping_abs())
+        } else {
+            d.wrapping_abs()
+        }
+    };
+    let mut dx = radius.wrapping_neg();
+    while dx <= radius.wrapping_add(offset) {
+        let mut dz = radius.wrapping_neg();
+        while dz <= radius.wrapping_add(offset) {
+            if !should_skip(context, fold(dx), y, fold(dz), radius, double_trunk) {
+                let [x, oy, z] = origin;
+                context.place_leaf([
+                    x.wrapping_add(dx),
+                    oy.wrapping_add(y),
+                    z.wrapping_add(dz),
+                ]);
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Records the leaves a helper places.
+    #[derive(Default)]
+    struct Leaves(Vec<[i32; 3]>);
+    impl TreeContext for Leaves {
+        fn world(&mut self) -> &mut dyn FeatureContext {
+            unreachable!("the helper reads no world")
+        }
+        fn sample_int(&mut self, _: u32) -> Option<i32> {
+            None
+        }
+        fn sample_state(&mut self, _: u32, _: [i32; 3]) -> Option<BlockState> {
+            None
+        }
+        fn valid_tree_pos(&mut self, _: [i32; 3]) -> bool {
+            true
+        }
+        fn is_free(&mut self, _: [i32; 3]) -> bool {
+            true
+        }
+        fn place_log(&mut self, _: [i32; 3], _: Option<char>) -> bool {
+            false
+        }
+        fn place_below_trunk(&mut self, _: [i32; 3]) {}
+        fn place_leaf(&mut self, pos: [i32; 3]) -> bool {
+            self.0.push(pos);
+            true
+        }
+        fn place_root(&mut self, _: [i32; 3]) {}
+        fn can_place_root(&mut self, _: [i32; 3]) -> bool {
+            false
+        }
+        fn set_decoration(&mut self, _: [i32; 3], _: BlockState) -> bool {
+            false
+        }
+        fn logs(&mut self) -> Vec<[i32; 3]> {
+            Vec::new()
+        }
+        fn leaves(&mut self) -> Vec<[i32; 3]> {
+            Vec::new()
+        }
+        fn roots(&mut self) -> Vec<[i32; 3]> {
+            Vec::new()
+        }
+    }
+
+    /// The row covers vanilla's square in vanilla's order, asks with folded distances, and
+    /// places what the placer keeps: blob foliage's corner skip leaves a plus.
+    #[test]
+    fn a_leaves_row_is_vanillas() {
+        let mut context = Leaves::default();
+        let mut asked = Vec::new();
+        place_leaves_row(&mut context, [10, 64, -5], 1, 2, false, &mut |_, x, y, z, r, d| {
+            asked.push((x, y, z, r, d));
+            x == r && z == r
+        });
+        assert_eq!(asked.len(), 9);
+        assert_eq!(asked[0], (1, 2, 1, 1, false));
+        assert_eq!(
+            context.0,
+            [[9, 66, -5], [10, 66, -6], [10, 66, -5], [10, 66, -4], [11, 66, -5]]
+        );
+        // A double trunk reaches one further on the positive sides, and both trunk columns
+        // are at distance 0.
+        let mut context = Leaves::default();
+        let mut distances = Vec::new();
+        place_leaves_row(&mut context, [0, 0, 0], 1, 0, true, &mut |_, x, _, z, _, _| {
+            distances.push((x, z));
+            false
+        });
+        assert_eq!(context.0.len(), 16);
+        assert_eq!(context.0.last(), Some(&[2, 0, 2]));
+        assert_eq!(distances[0], (1, 1));
+        assert_eq!(distances[5], (0, 0));
+        assert_eq!(distances[15], (1, 1));
+    }
 }
 
 /// A mod's trunk placer type. The game decodes the trunk placer's `base_height`,

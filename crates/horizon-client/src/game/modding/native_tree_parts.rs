@@ -16,6 +16,7 @@ fn needs(needs: TreePartNeeds) -> ModTreeNeeds {
         int_providers: needs.int_providers,
         state_providers: needs.state_providers,
         biome_sets: needs.biome_sets,
+        can_grow_through: needs.can_grow_through,
     }
 }
 

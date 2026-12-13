@@ -117,6 +117,23 @@ update read:
 `leaves` and `roots`, each sorted by Y. As in vanilla, the block below the trunk counts among
 the logs.
 
+A foliage placer that lays square layers, as most of vanilla's do, calls `place_leaves_row`:
+vanilla's `placeLeavesRow`. It walks one layer, a double trunk's included, in vanilla's order.
+It asks your `should_skip` closure with the folded distances, as `shouldSkipLocation` is asked,
+and places each kept position with `place_leaf`. A closure that draws from `world()`'s random
+draws as vanilla's placer does.
+
+```rust
+place_leaves_row(context, attachment.pos, radius, y, attachment.double_trunk, &mut |_, x, _, z, r, _| {
+    x == r && z == r // blob foliage's corners
+});
+```
+
+A trunk that grows through blocks other than the tree's replaceable ones names them in its
+needs' `can_grow_through`: a block set, as in `minecraft:upwards_branching_trunk_placer`.
+`valid_tree_pos`, `is_free` and `place_log` then accept those blocks. Only a trunk may name
+them.
+
 ## Data-pack surface rules and carvers
 
 These need no code; they are read from data packs and mods' data.
