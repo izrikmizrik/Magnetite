@@ -158,6 +158,21 @@ fn install() {
             };
             (ModTreePart::Decorator(Arc::new(Marker)), needs)
         }),
+        ty(ModTreePartKind::Trunk, "test:burrow", || {
+            let needs = ModTreeNeeds {
+                can_grow_through: Some(r#"["minecraft:stone"]"#.into()),
+                ..ModTreeNeeds::default()
+            };
+            (ModTreePart::Trunk(Arc::new(Column)), needs)
+        }),
+        ty(ModTreePartKind::Foliage, "test:rooted_cap", || {
+            let needs = ModTreeNeeds {
+                int_providers: vec!["2".into()],
+                can_grow_through: Some(r#"["minecraft:stone"]"#.into()),
+                ..ModTreeNeeds::default()
+            };
+            (ModTreePart::Foliage(Arc::new(Cap)), needs)
+        }),
         ty(ModTreePartKind::Root, "test:stilt", || {
             (ModTreePart::Root(Arc::new(Stilt)), ModTreeNeeds::default())
         }),
@@ -293,6 +308,40 @@ fn a_mod_part_type_is_only_its_registrys() {
     let json = tree(
         r#"{"type": "test:cap", "base_height": 3, "height_rand_a": 0, "height_rand_b": 0}"#,
         r#"{"type": "test:cap", "radius": 0, "offset": 0}"#,
+        "",
+        "",
+    );
+    assert!(features.decode_inline(&json).is_err());
+}
+
+/// A mod trunk's `can_grow_through` blocks are valid tree positions for it, as an upwards
+/// branching trunk's are: its log replaces them, where a plain mod trunk's cannot. Only a trunk
+/// may name them.
+#[test]
+fn a_mod_trunk_grows_through_its_blocks() {
+    let Some(features) = features() else { return };
+    let grown = |trunk: &str| {
+        let json = tree(
+            &format!(
+                r#"{{"type": "{trunk}", "base_height": 3, "height_rand_a": 0, "height_rand_b": 0}}"#
+            ),
+            r#"{"type": "test:cap", "radius": 0, "offset": 0}"#,
+            "",
+            "",
+        );
+        let feature = features.decode_inline(&json).expect("decodes");
+        let mut world = World::new(features);
+        let stone = world.registry.default_state("minecraft:stone").unwrap();
+        world.blocks.insert([0, 65, 0], stone);
+        let mut random = LegacyRandom::new(1);
+        features.place_definition(&feature, "tree", &mut world, &mut random, [0, 64, 0]);
+        world.name([0, 65, 0]).to_owned()
+    };
+    assert_eq!(grown("test:burrow"), "minecraft:oak_log");
+    assert_eq!(grown("test:column"), "minecraft:stone");
+    let json = tree(
+        r#"{"type": "test:column", "base_height": 3, "height_rand_a": 0, "height_rand_b": 0}"#,
+        r#"{"type": "test:rooted_cap", "radius": 0, "offset": 0}"#,
         "",
         "",
     );

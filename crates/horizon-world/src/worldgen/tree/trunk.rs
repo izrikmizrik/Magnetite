@@ -199,6 +199,7 @@ impl TrunkPlacer {
     pub(super) fn valid_tree_pos(&self, blocks: &TreeBlocks, state: BlockStateId) -> bool {
         blocks.valid_tree_pos(state)
             || matches!(&self.kind, Kind::UpwardsBranching { can_grow_through, .. } if can_grow_through.contains(&state))
+            || matches!(&self.kind, Kind::Mod(node) if node.grow_through.as_ref().is_some_and(|set| set.contains(&state)))
     }
     pub(super) fn is_free(&self, blocks: &TreeBlocks, state: BlockStateId) -> bool {
         self.valid_tree_pos(blocks, state) || blocks.has(state, tb::LOGS)
