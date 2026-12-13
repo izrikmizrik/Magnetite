@@ -871,6 +871,23 @@ pub fn biome_modifiers_over_packs(
         None
     })
 }
+/// `overrides` with the noise router wrappers code mods declared, as the worldgen modifiers
+/// the packs' would be; `overrides` itself when no mod declared one.
+fn with_router_wrappers(overrides: &WorldgenOverrides) -> std::borrow::Cow<'_, WorldgenOverrides> {
+    let declared = mod_api::__private::noise_router_wrapper_declarations();
+    if declared.is_empty() {
+        return std::borrow::Cow::Borrowed(overrides);
+    }
+    let mut with = overrides.clone();
+    for declaration in declared {
+        with.set(
+            horizon_world::worldgen::surface_rule_injection::WORLDGEN_MODIFIERS,
+            &declaration.id,
+            declaration.wrapper.json(),
+        );
+    }
+    std::borrow::Cow::Owned(with)
+}
 /// A bundle directory, the data packs over it, and what loading them gave.
 type SharedEntry = (std::path::PathBuf, WorldgenOverrides, Arc<GeneratorData>);
 static SHARED_DATA: std::sync::Mutex<Vec<SharedEntry>> = std::sync::Mutex::new(Vec::new());
@@ -945,7 +962,8 @@ pub fn shared_data_with(
     }
     let started = std::time::Instant::now();
     let modified = biome_modifiers_over_packs(dir, overrides);
-    let data = GeneratorData::load_with(dir, registry, modified.as_ref().unwrap_or(overrides))?;
+    let wrapped = with_router_wrappers(modified.as_ref().unwrap_or(overrides));
+    let data = GeneratorData::load_with(dir, registry, &wrapped)?;
     log::info!("Horizon: worldgen data loaded in {:?}", started.elapsed());
     for warning in data.warnings() {
         log::warn!("Horizon: data pack worldgen: {warning}");

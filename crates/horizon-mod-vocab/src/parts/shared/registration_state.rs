@@ -24,6 +24,7 @@ pub(crate) struct Installed {
     pub(crate) entity_part_states: Vec<crate::entity::part_state::EntityPartStateDeclaration>,
     pub(crate) biome_modifiers: Vec<BiomeModifierDeclaration>,
     pub(crate) biome_regions: Vec<BiomeRegionDeclaration>,
+    pub(crate) noise_router_wrappers: Vec<NoiseRouterWrapperDeclaration>,
     pub(crate) datapack_registries:
         Vec<crate::world::datapack_registry::DatapackRegistryDeclaration>,
     pub(crate) registry_keys: horizon_mod_runtime::registry_keys::Requests,

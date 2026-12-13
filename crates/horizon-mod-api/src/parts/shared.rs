@@ -40,6 +40,7 @@ pub(crate) fn with_registering_keys<T>(
 pub struct PartRegistrar {
     pub(crate) biome_modifiers: Vec<BiomeModifierDeclaration>,
     pub(crate) biome_regions: Vec<BiomeRegionDeclaration>,
+    pub(crate) noise_router_wrappers: Vec<NoiseRouterWrapperDeclaration>,
     pub(crate) datapack_registries: Vec<crate::DatapackRegistryDeclaration>,
     pub(crate) menu_recipe_books: HashMap<String, MenuBookDeclaration>,
     pub(crate) self_refusal: Option<String>,
@@ -101,6 +102,7 @@ impl PartRegistrar {
             warnings: Vec::new(),
             biome_modifiers: Vec::new(),
             biome_regions: Vec::new(),
+            noise_router_wrappers: Vec::new(),
             datapack_registries: Vec::new(),
             recipe_book_types: HashMap::new(),
             game_rule_categories: Vec::new(),
@@ -295,6 +297,7 @@ pub(crate) fn install_registrar(
             regions.sort_by(|a, b| (&a.mod_id, &a.id).cmp(&(&b.mod_id, &b.id)));
             regions
         },
+        noise_router_wrappers: registrar.noise_router_wrappers,
         datapack_registries: registrar.datapack_registries,
         menu_recipe_books: registrar.menu_recipe_books,
         recipe_book_types: registrar.recipe_book_types,

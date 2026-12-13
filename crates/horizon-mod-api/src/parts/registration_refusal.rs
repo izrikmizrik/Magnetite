@@ -66,6 +66,7 @@ impl PartRegistrar {
             spawn_placements,
             entity_part_states,
             biome_regions,
+            noise_router_wrappers,
             controllers,
             arm_poses,
             structure_types,
