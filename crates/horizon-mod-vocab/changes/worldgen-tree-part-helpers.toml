@@ -1,0 +1,3 @@
+ids = ["fn:place_leaves_row", "type:TreePartNeeds.can_grow_through"]
+why = "A foliage placer lays vanilla's square leaf layers with place_leaves_row instead of rewriting placeLeavesRow, and a trunk names the blocks it grows through, as an upwards branching trunk does."
+migrate = "A TreePartNeeds written field by field adds can_grow_through: None, or ends with ..Default::default()."
