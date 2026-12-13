@@ -298,6 +298,47 @@ biomes refuses to open, naming the source and the biome, as does a level stem na
 is gone. A wasm mod's registrar refuses `register_biome_source`, naming the source: `BiomeSource`
 is not bound by the generated wasm worker interface.
 
+### Noise router wrappers
+
+A mod can wrap one field of a level's noise settings in its own density function, as
+Lithostitched's `wrapNoiseRouter` does. The field is one of the noise router's (`final_density`,
+`depth`, `continents`, and the others) or the aquifers' (`fluid_level_floodedness`, `lava`, and
+the others). The function names `{"type": "horizon:wrapped_marker"}` where the field's own
+function goes. This keeps aquifers out of an area that a density function marks:
+
+```rust,ignore
+registrar.declare_noise_router_wrapper(
+    "dry_caves",
+    NoiseRouterWrapper {
+        dimension: "minecraft:overworld".into(),
+        target: "fluid_level_floodedness".into(),
+        function: r#"{"type": "minecraft:range_choice", "input": "mymod:dry_weight",
+            "min_inclusive": 0.001, "max_exclusive": 64.0, "when_in_range": 0.0,
+            "when_out_of_range": {"type": "horizon:wrapped_marker"}}"#.into(),
+        priority: 1000,
+    },
+)?;
+```
+
+A data pack writes the same wrapper as a worldgen modifier,
+`data/<ns>/lithostitched/worldgen_modifier/<name>.json`:
+`{"type": "horizon:wrap_noise_router", "levels": [...], "target": ..., "priority": ...,
+"wrapper_function": ...}`.
+
+Wrappers apply when the worldgen data loads. Lower priority goes first, ties by id, and each
+wraps what the earlier ones left. A level whose settings lack the field (the Nether has no
+aquifers) is left alone, and so is a level no wrapper names.
+
+Registration refuses the mods, naming the mod, for:
+- an id outside the mod's namespace, or a repeated id;
+- a level that is not namespaced;
+- a target that is not a field of the router or the aquifers;
+- a function that is not JSON.
+
+A function that names a density function the world lacks stops that level from loading, and
+the message names the wrapper. A wrapper is not saved with the world: removing the mod changes
+the terrain of new chunks.
+
 ### Density function types
 
 A density function type is a mod's code for a node of the density graph: any density JSON, a data
