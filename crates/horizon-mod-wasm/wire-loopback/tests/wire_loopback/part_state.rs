@@ -210,6 +210,7 @@ fn wire_loopback_part_state_edits_cross_and_keep_their_revision() {
             &mut world,
             &mut BlockEntityTickEvent {
                 pos: [1, 64, 1],
+                level,
                 reply: &mut mod_api::BlockEntityTickReply::Changed,
                 entity: mod_api::ModBlockEntityView::new(&mut data),
             },
