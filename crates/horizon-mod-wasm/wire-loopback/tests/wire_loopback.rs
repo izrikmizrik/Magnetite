@@ -287,6 +287,10 @@ fn wire_loopback_machine_tick_uses_checked_snapshot_writeback() {
         &mut guest::Guest,
         &mut mod_api::BlockEntityTickEvent {
             pos: [1, 2, 3],
+            level: mod_api::LevelRef::new(
+                mod_api::WorldEpoch::new(1),
+                mod_api::DimensionKey::OVERWORLD,
+            ),
             reply: &mut mod_api::BlockEntityTickReply::Changed,
             entity: mod_api::ModBlockEntityView::new(&mut entity),
         },
@@ -308,6 +312,10 @@ fn wire_loopback_machine_tick_uses_checked_snapshot_writeback() {
         &mut guest::Guest,
         &mut mod_api::BlockEntityTickEvent {
             pos: [1, 2, 3],
+            level: mod_api::LevelRef::new(
+                mod_api::WorldEpoch::new(1),
+                mod_api::DimensionKey::OVERWORLD,
+            ),
             reply: &mut mod_api::BlockEntityTickReply::Changed,
             entity: mod_api::ModBlockEntityView::new(&mut entity),
         },
@@ -321,6 +329,10 @@ fn wire_loopback_machine_tick_uses_checked_snapshot_writeback() {
         &mut guest::Guest,
         &mut mod_api::BlockEntityTickEvent {
             pos: [1, 2, 3],
+            level: mod_api::LevelRef::new(
+                mod_api::WorldEpoch::new(1),
+                mod_api::DimensionKey::OVERWORLD,
+            ),
             reply: &mut reply,
             entity: mod_api::ModBlockEntityView::new(&mut entity),
         },
