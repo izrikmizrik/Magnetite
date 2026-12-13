@@ -117,6 +117,9 @@ pub struct ModTreeNeeds {
     pub int_providers: Vec<String>,
     pub state_providers: Vec<String>,
     pub biome_sets: Vec<String>,
+    /// A trunk's blocks it may grow through beside the tree's own replaceable ones (a block
+    /// set, as `minecraft:upwards_branching_trunk_placer`'s `can_grow_through`).
+    pub can_grow_through: Option<String>,
 }
 
 /// A decoded mod tree part.
