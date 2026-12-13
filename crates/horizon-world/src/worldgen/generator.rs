@@ -2995,6 +2995,12 @@ impl OverworldGenerator {
         ) {
             stem["generator"][crate::worldgen::surface_rule_injection::INJECTED] = injected;
         }
+        // Mods' noise router wrappers for this level ride its generator the same way.
+        if let Some(wrappers) =
+            crate::worldgen::noise_router_wrap::for_level(&data.router_wrappers, dimension)
+        {
+            stem["generator"][crate::worldgen::noise_router_wrap::WRAPPERS] = wrappers;
+        }
         Self::from_stem(data, seed, &stem, with_structures, regions, None)
     }
     /// The pipeline of level `stem` over its noise settings, with a mod's `terrain` in place of
@@ -3022,6 +3028,9 @@ impl OverworldGenerator {
         };
         if let Some(injected) = generator.get(crate::worldgen::surface_rule_injection::INJECTED) {
             settings_json[crate::worldgen::surface_rule_injection::INJECTED] = injected.clone();
+        }
+        if let Some(wrappers) = generator.get(crate::worldgen::noise_router_wrap::WRAPPERS) {
+            crate::worldgen::noise_router_wrap::wrap(&mut settings_json, wrappers)?;
         }
         // NoiseSettings.clampToHeightAccessor: noise past the build height
         // (a data pack's taller terrain over a dimension type it left as it
@@ -3367,6 +3376,8 @@ impl GeneratorWorker {
 mod mod_density_tests;
 #[cfg(test)]
 mod region_tests;
+#[cfg(test)]
+mod router_wrap_tests;
 #[cfg(test)]
 mod tests {
     use super::super::biome_chunks::CACHE_LIMIT;

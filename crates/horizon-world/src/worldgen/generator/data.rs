@@ -34,6 +34,8 @@ pub struct GeneratorData {
     /// The packs' `lithostitched:add_surface_rule` modifiers, in the order they apply.
     pub(super) surface_rule_injections:
         Vec<crate::worldgen::surface_rule_injection::SurfaceRuleInjection>,
+    /// The packs' and mods' `horizon:wrap_noise_router` modifiers, in the order they apply.
+    pub(super) router_wrappers: Vec<crate::worldgen::noise_router_wrap::RouterWrapper>,
     pub(super) settings: BTreeMap<String, String>,
     pub(super) presets: BTreeMap<String, String>,
     pub(super) world_presets: BTreeMap<String, String>,
@@ -406,6 +408,19 @@ impl GeneratorData {
                         ),
                     },
                 )?,
+            router_wrappers: crate::worldgen::noise_router_wrap::router_wrappers(
+                &match read_optional_bundle(
+                    dir,
+                    ov,
+                    crate::worldgen::surface_rule_injection::WORLDGEN_MODIFIERS,
+                )? {
+                    Some(bundle) => bundle,
+                    None => ov.apply(
+                        crate::worldgen::surface_rule_injection::WORLDGEN_MODIFIERS,
+                        BTreeMap::new(),
+                    ),
+                },
+            )?,
             settings: read_bundle(dir, ov, "settings")?,
             world_presets: read_bundle(dir, ov, "world_presets")?,
             dimensions: ov.apply(overrides::DIMENSIONS, BTreeMap::new()),
