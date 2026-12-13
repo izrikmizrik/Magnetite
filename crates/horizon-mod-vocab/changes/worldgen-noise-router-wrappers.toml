@@ -1,0 +1,3 @@
+ids = ["handle:Registrar::declare_noise_router_wrapper", "handle:NoiseRoutersRegistrar::declare_noise_router_wrapper", "type:NoiseRouterWrapper", "type:NoiseRouterWrapperError", "const:WRAPPED_MARKER"]
+why = "A mod wraps one field of a level's noise router or aquifers in its own density function, as Lithostitched's wrapNoiseRouter does (Regions Unexplored keeps aquifers out of its Inferno)."
+migrate = "Nothing to change: the additions are new. Rebuild against this SDK to use them."
