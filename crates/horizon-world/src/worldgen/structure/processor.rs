@@ -28,6 +28,7 @@ use {
 
 mod litho;
 mod pillars;
+use crate::worldgen::mod_processors::ModProcessedBlock;
 mod sea_level;
 
 /// The draws processors make from StructurePlaceSettings' random.
@@ -35,6 +36,13 @@ pub trait ProcessorRandom {
     fn float(&mut self) -> f32;
     fn int(&mut self, bound: i32) -> i32;
     fn long(&mut self) -> i64;
+    /// Only mods' processors draw these, and only from the placement's own random.
+    fn mod_double(&mut self) -> f64 {
+        f64::from(self.float())
+    }
+    fn mod_boolean(&mut self) -> bool {
+        self.int(2) == 1
+    }
 }
 impl<R: RandomSource> ProcessorRandom for R {
     fn float(&mut self) -> f32 {
@@ -45,6 +53,12 @@ impl<R: RandomSource> ProcessorRandom for R {
     }
     fn long(&mut self) -> i64 {
         self.next_long()
+    }
+    fn mod_double(&mut self) -> f64 {
+        self.next_double()
+    }
+    fn mod_boolean(&mut self) -> bool {
+        self.next_boolean()
     }
 }
 
@@ -360,6 +374,8 @@ pub enum Processor {
     /// `horizon:mineshaft_sky_view` (Repurposed Structures' mineshafts):
     /// nothing above the ocean floor but rails on solid ground.
     MineshaftSkyView,
+    /// A processor type a mod registered.
+    Mod(Box<crate::worldgen::mod_processors::ModProcessorNode>),
 }
 #[derive(Clone, Debug, Default)]
 pub struct ProcessorList(pub Vec<Processor>);
@@ -873,7 +889,10 @@ impl Processor {
             "lithostitched:condition" => Self::Condition(Box::new(litho::Conditional::decode(
                 value, resources, bindings,
             )?)),
-            _ => return Err(DecodeError::Field("structure processor type")),
+            other => match crate::worldgen::mod_processors::decode_processor(other, value) {
+                Some(node) => Self::Mod(Box::new(node?)),
+                None => return Err(DecodeError::Field("structure processor type")),
+            },
         })
     }
     fn evaluates_entire_piece(&self) -> bool {
@@ -1234,17 +1253,28 @@ fn process_block<W: PlacementContext>(
             let location = world.block_state(info.pos)?;
             let passed =
                 c.condition
-                    .test(info.state, location, registry, &mut random, &mut |piece| {
-                        world
-                            .biome_identity(if piece { position } else { info.pos })
-                            .ok()
-                    });
+                    .test(&info, location, position, world, registry, &mut random)?;
             let list = if passed { &c.then } else { &c.otherwise };
             return process_list(
                 list, world, resources, position, reference, relative, info, settings,
             );
         }
         Processor::Pillar(p) => return p.process(world, resources, position, info, settings),
+        Processor::Mod(node) => {
+            let block = ModProcessedBlock {
+                pos: info.pos,
+                state: info.state,
+                nbt: info.nbt.map(|nbt| *nbt),
+            };
+            let processed = settings.with_random(block.pos, |random| {
+                node.process(world, random, position, block)
+            })?;
+            processed.map(|block| BlockInfo {
+                pos: block.pos,
+                state: block.state,
+                nbt: block.nbt.map(Box::new),
+            })
+        }
         Processor::BottomPillar(p) => {
             return p.process(world, resources, position, relative, info, settings);
         }
