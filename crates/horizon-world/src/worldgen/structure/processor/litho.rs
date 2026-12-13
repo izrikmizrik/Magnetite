@@ -161,10 +161,9 @@ pub(super) enum Condition {
         biomes: std::sync::Arc<BTreeSet<crate::worldgen::biome::BiomeId>>,
         piece: bool,
     },
+    /// A condition type a mod registered.
+    Mod(crate::worldgen::mod_processors::ModConditionNode),
 }
-/// The biome at the processed block (`false`) or at its piece's position (`true`), for
-/// `matching_biomes`; `None` where the world cannot tell.
-pub(super) type BiomeAt<'a> = dyn FnMut(bool) -> Option<crate::worldgen::biome::BiomeId> + 'a;
 impl Condition {
     /// One condition, or a list of them that must all pass (`if_true`).
     pub(super) fn decode(
@@ -223,43 +222,67 @@ impl Condition {
                     },
                 }
             }
-            _ => return Err(DecodeError::Field("lithostitched condition type")),
+            other => match crate::worldgen::mod_processors::decode_condition(other, value) {
+                Some(node) => Self::Mod(node?),
+                None => return Err(DecodeError::Field("lithostitched condition type")),
+            },
         })
     }
-    pub(super) fn test(
+    /// Whether the template's block `input`, going where the world holds `location`, passes.
+    pub(super) fn test<W: crate::worldgen::placement::PlacementContext>(
         &self,
-        input: BlockStateId,
+        input: &super::BlockInfo,
         location: BlockStateId,
+        piece_pos: [i32; 3],
+        world: &mut W,
         registry: &crate::registry::BlockRegistry,
         random: &mut impl ProcessorRandom,
-        biome_at: &mut BiomeAt<'_>,
-    ) -> bool {
-        match self {
+    ) -> Result<bool, crate::worldgen::placement::PlacementQueryError> {
+        Ok(match self {
             Self::True => true,
-            Self::AllOf(all) => all
-                .iter()
-                .all(|c| c.test(input, location, registry, random, biome_at)),
-            Self::AnyOf(any) => any
-                .iter()
-                .any(|c| c.test(input, location, registry, random, biome_at)),
-            Self::Not(c) => !c.test(input, location, registry, random, biome_at),
-            Self::MatchingBiomes { biomes, piece } => {
-                biome_at(*piece).is_some_and(|biome| biomes.contains(&biome))
+            Self::AllOf(all) => {
+                for c in all {
+                    if !c.test(input, location, piece_pos, world, registry, random)? {
+                        return Ok(false);
+                    }
+                }
+                true
             }
+            Self::AnyOf(any) => {
+                for c in any {
+                    if c.test(input, location, piece_pos, world, registry, random)? {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            Self::Not(c) => !c.test(input, location, piece_pos, world, registry, random)?,
+            Self::MatchingBiomes { biomes, piece } => world
+                .biome_identity(if *piece { piece_pos } else { input.pos })
+                .ok()
+                .is_some_and(|biome| biomes.contains(&biome)),
             Self::Chance(chance) => random.float() < *chance,
             Self::Matching {
                 blocks,
                 properties,
                 location: at_location,
             } => {
-                let Some(state) = registry.state(if *at_location { location } else { input })
+                let Some(state) = registry.state(if *at_location { location } else { input.state })
                 else {
-                    return false;
+                    return Ok(false);
                 };
                 blocks.contains(&state.name)
                     && (properties.iter()).all(|(k, v)| state.properties.get(k) == Some(v))
             }
-        }
+            Self::Mod(node) => {
+                let block = crate::worldgen::mod_processors::ModProcessedBlock {
+                    pos: input.pos,
+                    state: input.state,
+                    nbt: input.nbt.as_deref().cloned(),
+                };
+                node.test(world, random, &block, location)?
+            }
+        })
     }
 }
 /// A block set (an id, a list, `#tag`) by block name. Blocks the game does
@@ -988,6 +1011,133 @@ mod tests {
                 json!({"type": "minecraft:noise_provider"})
             )]))
             .is_err()
+        );
+    }
+
+    /// The types a test mod registers: a processor that takes the world's block (or drops the
+    /// template's), a condition answering its JSON, and a condition that fails to decode.
+    fn install_mod_types() {
+        use crate::worldgen::mod_features::ModWorldgenTarget;
+        use crate::worldgen::mod_processors::*;
+        use std::sync::Arc;
+        struct WorldBlock {
+            drop: bool,
+        }
+        impl ModProcessor for WorldBlock {
+            fn process(
+                &self,
+                target: &mut dyn ModWorldgenTarget,
+                piece: [i32; 3],
+                block: ModProcessedBlock,
+            ) -> Result<Option<ModProcessedBlock>, String> {
+                assert_eq!(piece, [16, 64, 16]);
+                assert!(!target.set_block(block.pos, block.state, 2));
+                if self.drop {
+                    return Ok(None);
+                }
+                let state = target.block(block.pos).ok_or("no world block")?;
+                Ok(Some(ModProcessedBlock { state, ..block }))
+            }
+        }
+        struct Answer(bool);
+        impl ModCondition for Answer {
+            fn test(
+                &self,
+                _: &mut dyn ModWorldgenTarget,
+                _: &ModProcessedBlock,
+                _: BlockStateId,
+            ) -> Result<bool, String> {
+                Ok(self.0)
+            }
+        }
+        struct Processors;
+        impl ModProcessorType for Processors {
+            fn owner(&self) -> &str {
+                "[test]"
+            }
+            fn decode(&self, json: &str) -> Result<Arc<dyn ModProcessor>, String> {
+                let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+                let drop = value["drop"].as_bool().unwrap_or(false);
+                Ok(Arc::new(WorldBlock { drop }))
+            }
+        }
+        struct Conditions;
+        impl ModConditionType for Conditions {
+            fn owner(&self) -> &str {
+                "[test]"
+            }
+            fn decode(&self, json: &str) -> Result<Arc<dyn ModCondition>, String> {
+                let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+                let answer = value["answer"].as_bool().ok_or("no answer")?;
+                Ok(Arc::new(Answer(answer)))
+            }
+        }
+        let _ = install_mod_processor_types(BTreeMap::from([(
+            "test:world_block".to_owned(),
+            Arc::new(Processors) as Arc<dyn ModProcessorType>,
+        )]));
+        let _ = install_mod_condition_types(BTreeMap::from([(
+            "test:answer".to_owned(),
+            Arc::new(Conditions) as Arc<dyn ModConditionType>,
+        )]));
+    }
+
+    #[test]
+    fn mod_processors_and_conditions_run_in_lists() {
+        install_mod_types();
+        let lists = Lists::new(&[]);
+        let when = |answer: Value, then: Value| {
+            json!([{"processor_type": "lithostitched:condition",
+                "if_true": {"type": "test:answer", "answer": answer}, "then": then}])
+        };
+        let world = (7, "minecraft:deepslate");
+        let at = |list: Value| {
+            let list = lists.decode(list).unwrap();
+            let info = lists.run(
+                &list,
+                world,
+                [16, 64, 16],
+                [17, 65, 18],
+                "minecraft:cobblestone",
+            );
+            lists.name(info)
+        };
+        let takes = json!({"processor_type": "test:world_block"});
+        assert_eq!(at(when(json!(true), takes.clone())), "minecraft:deepslate");
+        assert_eq!(
+            at(when(json!(false), takes.clone())),
+            "minecraft:cobblestone"
+        );
+        assert_eq!(at(json!([takes])), "minecraft:deepslate");
+        let drops = json!({"processor_type": "test:world_block", "drop": true});
+        assert_eq!(at(json!([drops])), "none");
+        // A condition the mod refuses fails the list, naming the type and its mod.
+        let refused = lists.decode(when(json!("yes"), json!([]))).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("test:answer of [test]: no answer"),
+            "{refused}"
+        );
+        // Types nobody registered stay unknown.
+        assert!(
+            lists
+                .decode(json!([{"processor_type": "test:nope"}]))
+                .is_err()
+        );
+        assert!(
+            lists
+                .decode(
+                    when(json!(true), json!([]))
+                        .pointer("/0")
+                        .cloned()
+                        .map(|mut c| {
+                            c["if_true"]["type"] = json!("test:nope");
+                            json!([c])
+                        })
+                        .unwrap()
+                )
+                .is_err()
         );
     }
 }
