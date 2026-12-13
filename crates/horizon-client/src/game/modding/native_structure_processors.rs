@@ -25,7 +25,10 @@ impl ModProcessorType for ProcessorTypeAdapter {
 }
 
 /// The template block as the mod's, or an error naming a state the mods' table lacks.
-fn to_api(context: &Context<'_>, block: &ModProcessedBlock) -> Result<ProcessedBlock, String> {
+fn to_api<T: ?Sized + ModWorldgenTarget>(
+    context: &Context<'_, T>,
+    block: &ModProcessedBlock,
+) -> Result<ProcessedBlock, String> {
     Ok(ProcessedBlock {
         pos: block.pos,
         state: (context.worker.index.to_api(block.state))
