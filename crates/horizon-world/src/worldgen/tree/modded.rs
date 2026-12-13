@@ -335,6 +335,15 @@ impl<W: FeatureWorld + PlacementContext, R: RandomSource> ModWorldgenTarget for 
     fn block_matches_tag(&mut self, position: [i32; 3], tag: &str) -> bool {
         self.target.block_matches_tag(position, tag)
     }
+    fn sample_noise(&mut self, id: &str, at: [f64; 3]) -> Option<f64> {
+        self.target.sample_noise(id, at)
+    }
+    fn sample_router(&mut self, field: &str, position: [i32; 3]) -> Option<f64> {
+        self.target.sample_router(field, position)
+    }
+    fn structure_near(&mut self, position: [i32; 3], range: i32, structures: &[&str]) -> bool {
+        self.target.structure_near(position, range, structures)
+    }
     fn place_feature(&mut self, index: usize, position: [i32; 3]) -> Result<bool, String> {
         self.target.place_feature(index, position)
     }
