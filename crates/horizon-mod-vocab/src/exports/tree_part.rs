@@ -1,6 +1,7 @@
 pub use world::tree_part::{
     FoliageAttachment, FoliagePlacer, FoliagePlacerType, RootPlacer, RootPlacerType,
     TreeContext, TreeDecorator, TreeDecoratorType, TreePartNeeds, TrunkPlacer, TrunkPlacerType,
+    place_leaves_row,
 };
 mod __private {
     /// The tree part types the mods registered, for the executable to hand to the engine
