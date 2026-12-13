@@ -53,6 +53,10 @@ pub(crate) struct Installed {
     pub(crate) foliage_placer_types: Vec<crate::world::tree_part::FoliagePlacerTypeInfo>,
     pub(crate) root_placer_types: Vec<crate::world::tree_part::RootPlacerTypeInfo>,
     pub(crate) tree_decorator_types: Vec<crate::world::tree_part::TreeDecoratorTypeInfo>,
+    pub(crate) structure_processor_types:
+        Vec<crate::world::structure_processor::StructureProcessorTypeInfo>,
+    pub(crate) processor_condition_types:
+        Vec<crate::world::structure_processor::ProcessorConditionTypeInfo>,
     /// Loading warnings, by owning mod id, in registration order.
     pub(crate) warnings: Vec<(String, crate::LoadingMessage)>,
     pub(crate) hook_bits: Vec<bool>,

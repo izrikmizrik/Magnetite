@@ -88,6 +88,8 @@ pub struct PartRegistrar {
     pub(crate) foliage_placer_types: Vec<FoliagePlacerTypeInfo>,
     pub(crate) root_placer_types: Vec<RootPlacerTypeInfo>,
     pub(crate) tree_decorator_types: Vec<TreeDecoratorTypeInfo>,
+    pub(crate) structure_processor_types: Vec<StructureProcessorTypeInfo>,
+    pub(crate) processor_condition_types: Vec<ProcessorConditionTypeInfo>,
     pub(crate) refused: Vec<String>,
     /// The Part state keys this mod declared, with their types' Wire layouts and names.
     pub(crate) part_states: HashMap<(&'static str, &'static str), (u64, &'static str)>,
@@ -142,6 +144,8 @@ impl PartRegistrar {
             foliage_placer_types: Vec::new(),
             root_placer_types: Vec::new(),
             tree_decorator_types: Vec::new(),
+            structure_processor_types: Vec::new(),
+            processor_condition_types: Vec::new(),
             refused: Vec::new(),
             part_states: HashMap::new(),
         }
@@ -342,6 +346,8 @@ pub(crate) fn install_registrar(
         foliage_placer_types: registrar.foliage_placer_types,
         root_placer_types: registrar.root_placer_types,
         tree_decorator_types: registrar.tree_decorator_types,
+        structure_processor_types: registrar.structure_processor_types,
+        processor_condition_types: registrar.processor_condition_types,
         warnings: registrar.warnings,
     };
     mod_vocab::__private::parts_installation::install(installed);
