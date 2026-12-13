@@ -100,3 +100,79 @@ metadata snapshot that worker contexts borrow.
 Mod pieces participate in start caching, cross-chunk placement, terrain blending through the
 beardifier, and `/locate structure`. A data pack structure whose `"type"` has no registered
 implementation places nothing.
+
+## Structure processors
+
+A structure processor type is a mod's own entry for processor lists. Any list can name it as
+`{"processor_type": "mymod:mossy", ...}`, whether it is a data pack's list, a jigsaw pool
+element's or a structure's. It changes each template block on the way into the world.
+Register it once, at startup:
+
+```rust,ignore
+/// `from` and `to` are block keys the mod looked up at registration.
+struct Mossy {
+    from: BlockKey,
+    to: BlockKey,
+    chance: f32,
+}
+impl StructureProcessor for Mossy {
+    fn process(
+        &self,
+        context: &mut dyn FeatureContext,
+        _piece: [i32; 3],
+        block: ProcessedBlock,
+    ) -> Result<Option<ProcessedBlock>, String> {
+        if block.state != context.state(self.from) || context.random().next_float() >= self.chance
+        {
+            return Ok(Some(block));
+        }
+        let state = context.state(self.to);
+        Ok(Some(ProcessedBlock { state, ..block }))
+    }
+}
+struct MossyType {
+    from: BlockKey,
+    to: BlockKey,
+}
+impl StructureProcessorType for MossyType {
+    fn decode(&self, json: &str) -> Result<Arc<dyn StructureProcessor>, String> {
+        let value: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let chance = value["chance"].as_f64().ok_or("mossy needs a chance")? as f32;
+        let (from, to) = (self.from, self.to);
+        Ok(Arc::new(Mossy { from, to, chance }))
+    }
+}
+
+// In `register`:
+registrar.register_structure_processor_type("mossy", MossyType { from, to });
+```
+
+`process` gets the block as the earlier processors of the list left it. It answers the block to
+place, or `None` to place nothing there, and the next processor gets that answer.
+
+The context reads the world and draws from the placement's random, seeded as vanilla's
+`StructurePlaceSettings.getRandom(pos)`. Its `set_block` answers `false`, and nested features
+are refused. The function must be pure in its config, the random and the blocks it reads.
+Structures place on the worldgen worker threads, so the type keeps no mutable state.
+
+A processor condition type works the same way for Lithostitched's `lithostitched:condition`. Its
+`if_true` and the conditions inside `all_of`, `any_of` and `not` can then be
+`{"type": "mymod:enabled", ...}`:
+
+```rust,ignore
+registrar.register_processor_condition_type("enabled", EnabledType);
+```
+
+`ProcessorCondition::test` gets the template's block and the world's block where it goes. It
+draws from the condition's own random, the one `random_chance` uses. Use it, for example, for a
+condition read from the mod's own config: the game has no conditions of any particular mod.
+
+Registration refuses the mods, naming the mod, for:
+- a name outside the mod's namespace;
+- a name that is not an id;
+- a name registered twice.
+
+Errors:
+- An `Err` from `decode` refuses the processor list that names the type, with its id and mod.
+- An `Err` from `process` or `test` fails the placement.
+- A type nobody registered stays the error it is for any unknown type.

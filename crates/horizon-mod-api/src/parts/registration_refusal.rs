@@ -81,6 +81,8 @@ impl PartRegistrar {
             foliage_placer_types,
             root_placer_types,
             tree_decorator_types,
+            structure_processor_types,
+            processor_condition_types,
             refused
         )
     }

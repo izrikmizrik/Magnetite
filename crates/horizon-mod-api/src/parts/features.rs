@@ -5,7 +5,7 @@ use horizon_core::level_id::valid_level_id;
 impl PartRegistrar {
     /// The registered id for a worldgen type `name`, or the refusal: the namespace must be the
     /// mod's own, the name an id's, and the id not taken by `taken`.
-    fn worldgen_type_id(
+    pub(super) fn worldgen_type_id(
         &mut self,
         what: &str,
         name: &str,
