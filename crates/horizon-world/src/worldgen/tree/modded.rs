@@ -40,6 +40,8 @@ pub(crate) struct ModTreeNode {
     ints: Vec<IntProvider>,
     states: Vec<BlockStateProvider>,
     biomes: Arc<[Arc<BTreeSet<crate::worldgen::biome::BiomeId>>]>,
+    /// A trunk's blocks it grows through beside the replaceable ones.
+    pub(super) grow_through: Option<Arc<BTreeSet<BlockStateId>>>,
 }
 impl std::fmt::Debug for ModTreeNode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -77,7 +79,16 @@ pub(super) fn decode(
         int_providers,
         state_providers,
         biome_sets,
+        can_grow_through,
     } = needs;
+    if can_grow_through.is_some() && registry != ModTreePartKind::Trunk {
+        return Err(DecodeError::Field(
+            "can_grow_through of a part other than a trunk",
+        ));
+    }
+    let grow_through = can_grow_through
+        .map(|json| decoder.block_set(&RawValue::from_string(json)?))
+        .transpose()?;
     if int_providers.len() > MAX_NEEDS
         || state_providers.len() > MAX_NEEDS
         || biome_sets.len() > MAX_NEEDS
@@ -103,6 +114,7 @@ pub(super) fn decode(
         ints,
         states,
         biomes,
+        grow_through,
     })))
 }
 
